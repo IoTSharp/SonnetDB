@@ -22,6 +22,21 @@ internal static partial class SonnetDbEndpoints
     {
         var diagnostics = app.Services.GetRequiredService<SlowQueryDiagnostics>();
         var grants = app.Services.GetRequiredService<GrantsStore>();
+        var modelProbes = app.Services.GetRequiredService<ModelProbeService>();
+
+        app.MapGet("/v1/diagnostics/model-probes", (HttpContext ctx) =>
+        {
+            if (!DatabaseAccessEvaluator.IsServerAdmin(ctx))
+                return ForbiddenResult("仅 admin 可读取实例的模型探测结果。");
+
+            var rows = modelProbes.GetSnapshot()
+                .Select(static result => new ModelProbeDiagnosticRow(
+                    result.Model, result.Database, result.Status, result.LastCompletedUnixSeconds))
+                .ToArray();
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Json(new ModelProbeDiagnosticsResponse(modelProbes.Enabled, modelProbes.IntervalSeconds, rows),
+                ServerJsonContext.Default.ModelProbeDiagnosticsResponse);
+        });
 
         var dumpEnabled = app.Services.GetRequiredService<IOptions<ServerOptions>>()
             .Value.Observability.DiagnosticDump.Enabled;

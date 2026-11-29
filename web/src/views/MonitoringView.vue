@@ -2,10 +2,11 @@
   <div>
     <DatabaseDiagnostics />
     <template v-if="auth.isSuperuser">
+    <InstanceObservation />
     <n-alert
       v-if="!otelAvailable && !loading"
       type="info"
-      title="Prometheus 指标端点未启用"
+      title="当前使用基础指标集"
       style="margin-bottom:16px;"
     >
       当前 /metrics 为最小指标集。要启用完整监控面板，请在 appsettings.json 中设置
@@ -48,6 +49,7 @@ import {
 } from 'naive-ui';
 import { useAuthStore } from '@/stores/auth';
 import DatabaseDiagnostics from '@/components/DatabaseDiagnostics.vue';
+import InstanceObservation from '@/components/InstanceObservation.vue';
 import {
   collectHistogram, fetchPromSnapshot, histogramQuantile, sumByLabel, sumSamples,
   type PromSnapshot,

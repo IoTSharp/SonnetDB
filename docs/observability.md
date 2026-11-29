@@ -122,6 +122,73 @@ HTTP POST /v1/copilot/chat                    ASP.NET Core server span
 
 远程 provider 的结果缓存 30 秒，探测超时被限制在 1 至 5 秒。存储检查失败会使 readiness 为 `Unhealthy`；Copilot provider 降级只表示 AI 能力不可用。
 
+## 九种模型探针
+
+Server 管理员可以在 Web Admin 的「监控」中查看进程存活、服务就绪和实例模型探测。`GET /v1/diagnostics/model-probes` 返回同一份探测快照，适用于基础和完整指标模式。诊断快照只向 Server 管理员提供。
+
+在 `SonnetDBServer:Observability:ModelProbes` 下开启 `Enabled`，并配置已有的探测目标。下例探测 `sample` 数据库和实例上的一个 SonnetMQ topic。
+
+```json
+{
+  "SonnetDBServer": {
+    "Observability": {
+      "ModelProbes": {
+        "Enabled": true,
+        "IntervalSeconds": 60,
+        "TimeoutMilliseconds": 1000,
+        "Databases": [
+          {
+            "Database": "sample",
+            "TimeSeriesId": 123,
+            "TimeSeriesField": "value",
+            "Table": "device_status",
+            "TableKey": 1,
+            "KvKeyspace": "devices",
+            "KvKey": "heartbeat",
+            "DocumentCollection": "documents",
+            "DocumentId": "1",
+            "FullTextCollection": "documents",
+            "FullTextIndex": "by_body",
+            "VectorCollection": "documents",
+            "VectorIndex": "by_embedding",
+            "ObjectBucket": "health",
+            "ObjectKey": "sample",
+            "Graph": "devices",
+            "GraphVertexId": 1
+          }
+        ],
+        "MqTopic": "heartbeat"
+      }
+    }
+  }
+}
+```
+
+| 模型标签 | 检查内容 |
+| --- | --- |
+| `timeseries` | 读取指定序列和字段的一点。查询最多涉及 8192 个源点、128 个同类来源或 4 MiB 源数据。 |
+| `relational` | 从已打开的默认 schema 关系表按单列 Int64 主键读取一行。 |
+| `kv` | 从已打开的 keyspace 读取指定键。 |
+| `document` | 按 ID 读取已打开集合中的可见文档，按探测时刻检查 TTL。 |
+| `fulltext` | 已加载的文档全文索引包含可见文档。 |
+| `vector` | 已加载的文档向量图包含向量。 |
+| `object` | 在对象元数据已打开时校验当前对象正文的长度，并从非空正文读取一个字节。 |
+| `graph` | 在已打开的图上创建读快照，按正整数 ID 读取一个顶点。 |
+| `mq` | 指定 topic 有保留消息，通过实例级队列状态读取。 |
+
+探针默认关闭。每轮顺序检查最多八个数据库，再检查实例级 SonnetMQ，共最多 65 项。完成后等待配置的间隔（10～3600 秒）。单项时限为 50～5000 毫秒，超时上报失败并取消探针。若同步引擎点读仍在等待 I/O，后台等待原操作结束，避免探测重叠。采集端可用完成时刻识别因此停滞的后续探针。
+
+冷对象和空对象返回无数据。首次业务访问加载对象后，后续轮次读取已有状态。检测按指定目标点读、检查加载状态或读取定量正文。它独立于 `/healthz/live` 和 `/healthz/ready`，开启后不产生样本数据、不触发索引重建、TTL 清理或对象读审计。
+
+兼容和完整 `/metrics` 输出都包含 `sonnetdb_model_probe_status` 和完成探测的 `sonnetdb_model_probe_last_completed_timestamp_seconds`。两种指标共用 `model` 和 `database` 标签。SonnetMQ 的 `database` 为空，启用且未指定数据库时八个数据库级模型也使用空值。指标不输出索引名、主键或内容。
+
+| 状态 | 含义 |
+| --- | --- |
+| `1` | 指定目标通过；请结合完成时间判断数据新鲜度。 |
+| `0` | 读路径出错、超出内部预算或超时。 |
+| `-1` | 缺少该模型探测所需参数，无完成时间。 |
+| `-2` | 尚未完成首次检查，或已完成并发现目标不存在、尚未加载或没有样本。通过完成时间区分。 |
+
 ## Prometheus
 
 启用 Server 自带的完整 Prometheus exporter：
@@ -174,6 +241,8 @@ docker compose --env-file deploy/observability/compose.env --profile observabili
 - Trace 调试输出：`docker compose logs -f otel-collector`
 
 Grafana 已自动配置名为 `SonnetDB Prometheus` 的默认数据源。此本地栈把 trace 输出到 Collector 日志，未附带生产级 trace 存储。
+
+SonnetDB Grafana App 由 `extensions/sonnetdb-grafana` 子模块单独维护。插件的 README 和 Compose 示例提供独立安装、实例总览、模型健康仪表盘和 Prometheus 告警规则。
 
 Compose 中这些主机端口与 SonnetDB 的 HTTP、Frame、MQTT 端口均默认绑定 `127.0.0.1`；容器之间继续使用服务名通信。远程 SonnetDB 部署须先完成 [管理员初始化与认证验证](releases/docker-image.md#首次初始化与远程部署)，观测栈则在配置各自认证后按需开放目标接口。
 

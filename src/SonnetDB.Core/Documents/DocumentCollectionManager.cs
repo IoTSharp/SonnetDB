@@ -728,6 +728,16 @@ public sealed class DocumentCollectionManager : IDisposable
         }
     }
 
+    internal DocumentCollectionStore? TryGetOpened(string name)
+    {
+        SqlRagResourceScope.Demand(name);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            return _stores.GetValueOrDefault(name);
+        }
+    }
+
     /// <summary>
     /// 为所有文档集合主数据创建 KV 快照，确保备份可独立恢复最近写入。
     /// </summary>

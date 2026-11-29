@@ -1543,6 +1543,15 @@ public sealed partial class TableManager : IDisposable
     public TableStore? TryOpen(string name)
         => TryOpen(new TableObjectName(name));
 
+    internal TableStore? TryGetOpened(TableObjectName name)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            return _stores.GetValueOrDefault(name);
+        }
+    }
+
     /// <summary>按完整身份尝试打开关系表。</summary>
     /// <param name="objectName">schema 与表名组成的身份。</param>
     public TableStore? TryOpen(TableObjectName objectName)

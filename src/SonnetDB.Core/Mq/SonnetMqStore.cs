@@ -618,6 +618,17 @@ public sealed partial class SonnetMqStore : IDisposable
             return SnapshotStats(state);
     }
 
+    internal bool HasRetainedMessages(string topic)
+    {
+        EnsureNotDisposed();
+        ValidateTopic(topic);
+        if (!_topics.TryGetValue(topic, out var state))
+            return false;
+
+        lock (state.SyncRoot)
+            return state.NextOffset > state.TrimmedBeforeOffset;
+    }
+
     /// <summary>
     /// 获取 Topic 的积压、重投和死信诊断信息。
     /// </summary>

@@ -606,6 +606,9 @@ public sealed class ObservabilityOptions
     /// <summary>Prometheus 拉取端点配置。</summary>
     public PrometheusOptions Prometheus { get; set; } = new();
 
+    /// <summary>九种模型的定时只读检测配置。</summary>
+    public ModelProbeOptions ModelProbes { get; set; } = new();
+
     /// <summary>慢查询日志与 Top-N 统计配置。</summary>
     public SlowQueryLogOptions SlowQueryLog { get; set; } = new();
 

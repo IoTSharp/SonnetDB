@@ -24,6 +24,7 @@ internal static partial class SonnetDbEndpoints
     {
         var registry = app.Services.GetRequiredService<TsdbRegistry>();
         var metrics = app.Services.GetRequiredService<ServerMetrics>();
+        var modelProbes = app.Services.GetRequiredService<ModelProbeService>();
         var copilotReadiness = app.Services.GetRequiredService<CopilotReadiness>();
 
         app.MapGet("/healthz", () =>
@@ -56,7 +57,9 @@ internal static partial class SonnetDbEndpoints
             app.MapGet("/metrics", (HttpContext ctx) =>
             {
                 ctx.Response.ContentType = "text/plain; version=0.0.4; charset=utf-8";
-                return ctx.Response.WriteAsync(PrometheusFormatter.Render(metrics, registry));
+                return ctx.Response.WriteAsync(
+                    PrometheusFormatter.Render(metrics, registry) + modelProbes.RenderPrometheus(),
+                    ctx.RequestAborted);
             });
         }
     }

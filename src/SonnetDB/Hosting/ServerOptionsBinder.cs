@@ -123,6 +123,7 @@ internal static class ServerOptionsBinder
             options.Observability.SlowQueryLog.AggregateCapacity,
             16,
             16_384);
+        ModelProbeService.ValidateOptions(options.Observability.ModelProbes);
 
         options.SqlHttpAdmission.PermitLimit = Math.Clamp(
             options.SqlHttpAdmission.PermitLimit,

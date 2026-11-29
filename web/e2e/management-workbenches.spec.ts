@@ -198,6 +198,34 @@ test('top bar exposes the four readiness checks', async ({ page }) => {
   await expect(details).toContainText('chat.api_key_missing');
 });
 
+test('monitoring shows instance readiness and model probes without the full exporter', async ({ page }) => {
+  await page.route('**/healthz/live', (route) => json(route, { status: 'Healthy', entries: {} }));
+  await page.route('**/metrics', (route) => route.fulfill({ body: 'sonnetdb_uptime_seconds 60\n', contentType: 'text/plain' }));
+  const completed = Math.floor(Date.parse(now) / 1000);
+  const probe = (model: string, status: number, lastCompletedUnixSeconds: number | null, scope = database) =>
+    ({ model, database: scope, status, lastCompletedUnixSeconds });
+  await page.route('**/v1/diagnostics/model-probes', (route) => json(route, {
+    enabled: true,
+    intervalSeconds: 60,
+    rows: [
+      probe('timeseries', 1, completed),
+      probe('relational', 0, completed),
+      probe('kv', -2, completed),
+      probe('document', -2, null),
+      probe('mq', -1, null, ''),
+    ],
+  }));
+  await page.goto('/admin/app/monitoring');
+  await expect(page.getByText('当前使用基础指标集')).toBeVisible();
+  const health = page.getByLabel('模型探测结果');
+  await expect(health.getByRole('row', { name: /时序.*通过/ })).toBeVisible();
+  await expect(health.getByRole('row', { name: /关系表.*失败/ })).toBeVisible();
+  await expect(health.getByRole('row', { name: /KV.*无数据/ })).toBeVisible();
+  await expect(health.getByRole('row', { name: /JSON 文档.*等待首次探测/ })).toBeVisible();
+  await expect(health.getByRole('row', { name: /SonnetMQ.*服务器实例.*未配置/ })).toBeVisible();
+  await expect(page.getByText('服务就绪').filter({ hasText: '降级' }).last()).toBeVisible();
+});
+
 const workbenches = [
   { tool: '', testId: 'workbench-sql', identity: 'SELECT * FROM sensor_readings' },
   { tool: 'measurement', testId: 'workbench-measurement', identity: 'sensor_readings' },

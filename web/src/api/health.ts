@@ -15,8 +15,8 @@ export interface ReadinessReport {
   entries: Record<string, ReadinessEntry>;
 }
 
-export async function loadReadiness(api: AxiosInstance): Promise<ReadinessReport> {
-  const response = await api.get('/healthz/ready', { validateStatus: () => true });
+export async function loadReadiness(api: AxiosInstance, signal?: AbortSignal): Promise<ReadinessReport> {
+  const response = await api.get('/healthz/ready', { signal, validateStatus: () => true });
   const payload = response.data as {
     status?: unknown;
     totalDuration?: unknown;

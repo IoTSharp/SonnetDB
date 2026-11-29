@@ -76,9 +76,15 @@ internal static class OpenTelemetryBootstrap
         builder.Services.ConfigureOpenTelemetryMeterProvider((services, metrics) =>
         {
             var currentHostMeter = services.GetRequiredService<ServerRuntimeMetrics>().Meter;
+            var modelProbeMeter = services.GetRequiredService<ModelProbeService>().Meter;
             metrics.AddMeter(ServerRuntimeMetrics.MeterName);
+            metrics.AddMeter(ModelProbeService.MeterName);
             metrics.AddView(instrument => instrument.Meter.Name == ServerRuntimeMetrics.MeterName
                 && !ReferenceEquals(instrument.Meter, currentHostMeter)
+                ? MetricStreamConfiguration.Drop
+                : null);
+            metrics.AddView(instrument => instrument.Meter.Name == ModelProbeService.MeterName
+                && !ReferenceEquals(instrument.Meter, modelProbeMeter)
                 ? MetricStreamConfiguration.Drop
                 : null);
         });

@@ -1180,6 +1180,14 @@ public sealed partial class DocumentCollectionStore : IDisposable
         }
     }
 
+    internal int? TryGetLoadedFullTextDocumentCount(string indexName)
+    {
+        lock (_sync)
+        {
+            return _fullTextStores.TryGetValue(indexName, out var store) ? store.DocumentCount : null;
+        }
+    }
+
     /// <summary>
     /// 返回指定全文索引当前可见字段词项数量。
     /// </summary>

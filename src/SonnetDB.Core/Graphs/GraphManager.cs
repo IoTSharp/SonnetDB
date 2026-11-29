@@ -475,6 +475,15 @@ public sealed class GraphManager : IDisposable
         }
     }
 
+    internal GraphStore? TryGetOpened(string name)
+    {
+        lock (_sync)
+        {
+            ThrowIfUnavailable();
+            return _stores.GetValueOrDefault(name);
+        }
+    }
+
     /// <summary>
     /// 关闭并重新打开指定图，用于显式验证 marker 与 KV 恢复路径。
     /// </summary>

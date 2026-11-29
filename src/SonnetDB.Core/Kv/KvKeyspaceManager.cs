@@ -47,6 +47,17 @@ public sealed class KvKeyspaceManager : IDisposable
     public KvKeyspace Open(string name)
         => OpenCore(name);
 
+    internal KvKeyspace? TryGetOpened(string name)
+    {
+        ValidateName(name);
+        SqlRagResourceScope.Demand(name);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            return _opened.TryGetValue(name, out var keyspace) && !keyspace.IsDisposed ? keyspace : null;
+        }
+    }
+
     internal KvKeyspace OpenMeasurementVectorReplacements()
     {
         lock (_sync)

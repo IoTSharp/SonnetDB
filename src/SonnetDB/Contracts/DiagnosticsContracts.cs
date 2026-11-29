@@ -1,5 +1,18 @@
 namespace SonnetDB.Contracts;
 
+/// <summary>实例最近一次完成的只读模型探测结果。</summary>
+/// <param name="Enabled">是否启用实例探测。</param>
+/// <param name="IntervalSeconds">探测周期，单位为秒。</param>
+/// <param name="Rows">按模型及数据库列出的探测结果。</param>
+public sealed record ModelProbeDiagnosticsResponse(bool Enabled, int IntervalSeconds, ModelProbeDiagnosticRow[] Rows);
+
+/// <summary>指定模型与作用域的探测结果。</summary>
+/// <param name="Model">稳定的模型标识。</param>
+/// <param name="Database">数据库名。空字符串用于实例级探测或未配置数据库的模型。</param>
+/// <param name="Status">1 为通过，0 为失败，-1 为未配置，-2 为无数据或首次探测待完成。</param>
+/// <param name="LastCompletedUnixSeconds">最近完成的 UTC Unix 秒。尚未完成时为空。</param>
+public sealed record ModelProbeDiagnosticRow(string Model, string Database, int Status, long? LastCompletedUnixSeconds);
+
 /// <summary>
 /// 单条慢查询诊断记录。
 /// </summary>

@@ -66,6 +66,30 @@ public sealed class SlowQueryDiagnosticsEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ModelProbeDiagnostics_DisabledSnapshotRequiresServerAdmin()
+    {
+        const string path = "/v1/diagnostics/model-probes";
+        using var anonymous = new HttpClient { BaseAddress = new Uri(_baseUrl!) };
+        using var unauthorized = await anonymous.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+
+        using var admin = CreateClient(AdminToken);
+        await CreateDatabaseAsync(admin, VisibleDatabase);
+        await ExecuteSqlAsync(admin, VisibleDatabase, "CREATE USER model_probe_reader WITH PASSWORD 'p'");
+        using var reader = CreateClient(await LoginAsync("model_probe_reader", "p"));
+        using var forbidden = await reader.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        using var response = await admin.GetAsync(path);
+        response.EnsureSuccessStatusCode();
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var snapshot = await response.Content.ReadFromJsonAsync(ServerJsonContext.Default.ModelProbeDiagnosticsResponse);
+        Assert.NotNull(snapshot);
+        Assert.False(snapshot.Enabled);
+        Assert.Empty(snapshot.Rows);
+    }
+
+    [Fact]
     public async Task PasswordMaintenance_DiagnosticsNeverReturnPasswordLiterals()
     {
         using var admin = CreateClient(AdminToken);

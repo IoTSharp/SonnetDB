@@ -43,16 +43,46 @@ public sealed partial class SndbObjectStore
     /// <summary>
     /// 构造对象存储门面。
     /// </summary>
-    public SndbObjectStore(Tsdb tsdb)
+    public SndbObjectStore(Tsdb tsdb) : this(tsdb, OpenMetadata(tsdb))
     {
-        ArgumentNullException.ThrowIfNull(tsdb);
-        _metadata = tsdb.Keyspaces.Open(MetadataKeyspace);
+        Directory.CreateDirectory(_contentRoot);
+    }
+
+    private SndbObjectStore(Tsdb tsdb, KvKeyspace metadata)
+    {
+        _metadata = metadata;
         // 同一 keyspace 的多个存储门面共享 bucket gate，避免不同 bucket 的生命周期互相阻塞。
         _objectMutationState = ObjectMutationStates.GetValue(_metadata, static _ => new ObjectMutationState());
         // 对象正文目录可独立挂载到容量更大的卷，桶 KV 元数据仍由数据库管理。
         _contentRoot = tsdb.ObjectStorageRootDirectory;
         _legacyContentRoot = tsdb.LegacyObjectStorageRootDirectory;
-        Directory.CreateDirectory(_contentRoot);
+    }
+
+    private static KvKeyspace OpenMetadata(Tsdb tsdb)
+    {
+        ArgumentNullException.ThrowIfNull(tsdb);
+        return tsdb.Keyspaces.Open(MetadataKeyspace);
+    }
+
+    internal static async Task<bool> ProbeReadAsync(Tsdb database, string bucket, string key, CancellationToken cancellationToken)
+    {
+        ValidateBucket(bucket);
+        ValidateObjectKey(key);
+        if (database.Keyspaces.TryGetOpened(MetadataKeyspace) is not { } metadata)
+            return false;
+
+        var store = new SndbObjectStore(database, metadata);
+        var record = store.LoadObjectRecord(bucket, key, versionId: null);
+        if (record is null || record.IsDeleteMarker)
+            return false;
+
+        string path = store.ResolveStoragePath(record.StoragePath);
+        await using var stream = File.OpenRead(path);
+        if (stream.Length != record.SizeBytes)
+            throw new InvalidDataException("Unexpected object size.");
+        if (stream.Length > 0 && await stream.ReadAsync(new byte[1], cancellationToken).ConfigureAwait(false) != 1)
+            throw new EndOfStreamException();
+        return true;
     }
 
     /// <summary>

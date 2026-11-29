@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### 可观测性
+
+- Server 可按配置定时执行九种模型的只读探测，兼容与完整 Prometheus 端点均公开状态和最近完成时间。Web Admin 的监控页显示实例存活、服务就绪及模型探测状态。
+- 在 `extensions/sonnetdb-grafana` 跟踪独立 Grafana App，提供实例总览、模型健康仪表盘和 Prometheus 告警示例。插件版本由独立仓库的 Git 标签触发打包和发行。
+
 ### 依赖
 
 - `SonnetDB.Quartz` 升级至 Quartz.NET 4.8.1。`UseSonnetDB` 使用 Quartz 4 的 `IPersistentStoreBuilder`。升级现有作业库时先停机备份，再运行可重复调用的 `EnsureCreatedAsync`，补齐 Quartz 4 的表和列。
