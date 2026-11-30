@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### EF Core
+
+- 修复 owned JSON 和 JSON `ComplexProperty` 的固定属性路径投影。带过滤条件的 `AsNoTracking().Select(x => x.ContactDetails.Address)` 可直接读取并物化内嵌对象。[GH-Issue #463](https://github.com/IoTSharp/SonnetDB/issues/463)
+
 ### 可观测性
 
 - Server 可按配置定时执行九种模型的只读探测，兼容与完整 Prometheus 端点均公开状态和最近完成时间。Web Admin 的监控页显示实例存活、服务就绪及模型探测状态。

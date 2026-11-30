@@ -137,11 +137,14 @@ public sealed class SonnetDbQuerySqlGenerator : QuerySqlGenerator
         if (jsonScalarExpression.Path.Count == 0)
             return Visit(jsonScalarExpression.Json);
 
+        // EF 为嵌套 JSON 对象投影保留容器映射。json_value 返回对象的原始 JSON，
+        // 由该映射交给 EF 的 JSON 物化器。
         var clrType = Nullable.GetUnderlyingType(jsonScalarExpression.Type) ?? jsonScalarExpression.Type;
         if (jsonScalarExpression.TypeMapping is null
             || jsonScalarExpression.TypeMapping.Converter is not null
             || jsonScalarExpression.Path.Any(static segment => segment.ArrayIndex is not null)
-            || (clrType != typeof(string) && clrType != typeof(bool)
+            || (jsonScalarExpression.TypeMapping is not SonnetDbJsonTypeMapping
+                && clrType != typeof(string) && clrType != typeof(bool)
                 && clrType != typeof(byte) && clrType != typeof(short)
                 && clrType != typeof(int) && clrType != typeof(long)
                 && clrType != typeof(float) && clrType != typeof(double))

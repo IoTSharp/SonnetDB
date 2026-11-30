@@ -100,6 +100,54 @@ public sealed partial class SonnetDbJsonAggregateModelTests
         Assert.Equal(0, blocker.OpenAttempts);
     }
 
+    /// <summary>验证 JSON 子对象投影的 SQL 生成、物化和可空容器。</summary>
+    [Theory]
+    [InlineData("embedded", true)]
+    [InlineData("rest", true)]
+    [InlineData("h2c", true)]
+    [InlineData("embedded", false)]
+    [InlineData("rest", false)]
+    [InlineData("h2c", false)]
+    public async Task ToJson_NestedProjection_ActualTransportMaterializesOnlyTheSelectedObject(string profile, bool owned)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var cancellationToken = timeout.Token;
+        await using var fixture = new JsonFixture(profile, _output);
+        await fixture.StartAsync(cancellationToken);
+
+        var expected = InitialAggregate();
+        var other = InitialAggregate();
+        other.Child.Label = "other";
+        var capture = new JsonCommandCapture();
+        await using (var context = fixture.CreateContext(owned, capture))
+        {
+            await context.Database.EnsureCreatedAsync(cancellationToken);
+            context.AddRange(
+                new AggregateRow { Id = 1, Data = expected },
+                new AggregateRow { Id = 2, Data = other });
+            if (owned)
+                context.Add(new AggregateRow { Id = 3 });
+            await context.SaveChangesAsync(cancellationToken);
+        }
+
+        await using var read = fixture.CreateContext(owned, capture);
+        var rows = read.Set<AggregateRow>().AsNoTracking();
+        var projection = rows.Where(row => row.Data.Child.Label == expected.Child.Label)
+            .Select(row => row.Data.Child);
+        var sql = projection.ToQueryString();
+        Assert.Contains("SELECT json_value(", sql);
+        Assert.Contains("'$[''Child'']')", sql);
+        Assert.Contains("WHERE (json_value(", sql);
+
+        var child = await projection.SingleAsync(cancellationToken);
+        Assert.Equal(expected.Child.Label, child.Label);
+        Assert.Equal(expected.Child.Counter, child.Counter);
+        if (owned)
+            Assert.Null(await rows.Where(row => row.Id == 3).Select(row => row.Data.Child).SingleAsync(cancellationToken));
+        Assert.Empty(read.ChangeTracker.Entries());
+        fixture.AssertTransport();
+    }
+
     /// <summary>在三种真实连接模式验证完整聚合及整根替换，不把局部 Owned 更新伪装成整根更新。</summary>
     [Theory]
     [InlineData("embedded", false)]
@@ -247,7 +295,6 @@ public sealed partial class SonnetDbJsonAggregateModelTests
                 .Select(row => row.Data.Optional).SingleAsync(cancellationToken));
             await AssertExistsRawAsync(context, owned, cancellationToken);
             var executedBefore = capture.Commands.Count;
-            Assert.ThrowsAny<Exception>(() => context.Set<AggregateRow>().Select(row => row.Data.Child).ToQueryString());
             Assert.ThrowsAny<Exception>(() => context.Set<AggregateRow>().Select(row => row.Data.Tags).ToQueryString());
             Assert.ThrowsAny<Exception>(() => context.Set<AggregateRow>().Select(row => row.Data.Tags[0]).ToQueryString());
             var dynamicIndex = 1;

@@ -37,7 +37,8 @@ var online = await context.Devices
 - `UseSonnetDB(...)` 支持连接字符串和已有 `DbConnection`。
 - 支持关系表基础 CRUD、类型映射、SQL 生成和 `ToQueryString()`。
 - 支持 migrations SQL、默认 `__EFMigrationsHistory` 和自定义 history table。
-- `ToJson` 支持整容器读写和固定标量路径查询。根 `OwnsOne(...).ToJson(...)` 容器只修改一个直接标量属性时，`SaveChanges` 使用 `json_set_value` 保留其它成员；支持 `string`、`bool`、`byte`、`short`、`int`、`long`、有限 `float`/`double` 及其可空形式。值沿用 EF 参数绑定，属性名按模型的 JSON 名称精确转义；可添加缺失的末端属性，但容器必须已经是有效对象。
+- `ToJson` 支持整容器读写、固定标量路径查询，以及使用 `AsNoTracking().Select(...)` 投影固定属性路径上的嵌套 `OwnsOne` 或 `ComplexProperty` 对象。
+- 根 `OwnsOne(...).ToJson(...)` 容器只修改一个直接标量属性时，`SaveChanges` 使用 `json_set_value` 保留其它成员；支持 `string`、`bool`、`byte`、`short`、`int`、`long`、有限 `float`/`double` 及其可空形式。值沿用 EF 参数绑定，属性名按模型的 JSON 名称精确转义；可添加缺失的末端属性，但容器必须已经是有效对象。
 - 嵌套 `OwnsOne` 的属性也支持上述更新；每一级属性名均取自唯一 ownership 链的模型元数据，固定路径最多 64 个属性片段和 1024 字符，现有父级必须为对象。数组、Guid、日期、二进制和带转换器的属性使用 EF 自身的 JSON metadata writer 生成完整片段并参数化写入；数组支持整替及 EF 检测到的原地元素修改。没有 JSON writer 的类型与非有限浮点值仍拒绝。
 - 同一嵌套 `OwnsOne` 多属性变化时支持 EF 生成的子树替换；只从当前修改命令的最多 1024 个 entry/type 及 ownership 祖先解析路径，歧义及无法匹配模型的路径拒绝。替换保留目标外的兄弟，目标子树内部及整容器替换中的模型外成员不承诺保留。EF Provider 不声明 Native AOT 兼容；源码验证不代表公开包或官方 BookStore/Passkey 已验收。
 - `OwnsMany` 支持根/嵌套对象数组的跟踪属性、子树与整集合更新，数组序号只在模型集合位置有界解析。JSON null/缺失集合由当前 EF 物化为 null，与空数组不同。含嵌套集合的父数组结构变化后，继续变更前须显式清理跟踪并重新加载；保留 EF 10 的 identifying key 拒绝及无下一次写入回归，不自动修补 EF 内部身份或读改写。三协议、转换器、回滚和重开范围见 `docs/audits/issue-394-20261105.md`，新公开包与实际应用仍待验收。
