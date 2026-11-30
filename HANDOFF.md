@@ -1,3 +1,11 @@
+## 2026-11-30（Asia/Shanghai）#461 EF Core 默认事务迁移脚本
+
+- 共享 `main` 基准 `40202909babc1721736e9a51f1dff81fa8d10bbe`。在 `SndbCommand` 将单条 `START TRANSACTION`、`COMMIT` 和 `ROLLBACK` 接入已有连接事务。脚本逐条使用同一连接，命令失败后阻止继续和提交，显式回滚或关闭连接撤销当前事务块。更新 ADO.NET、SQL 参考、EF 包说明与 Unreleased。[Issue #461](https://github.com/IoTSharp/SonnetDB/issues/461)
+- 修复前两条嵌入式回归复现 `START TRANSACTION` 位置 0 解析失败。最终 `SonnetDbMigrationTransactionTests` 和 `GenerateScript` 筛选共 20/20 PASS，含真实嵌入式、REST 和 `Protocol=frame-http2` 的逐条脚本，失败 DDL 后的回滚、数据和迁移历史，以及显式 ADO.NET 事务与文本事务互斥。`SonnetDB.Data` Release 在 net10.0 和 net11.0 均构建 PASS，零警告零错误。solution restore、CI 格式命令和 `git diff --check` PASS。格式工具退出 0，报告工作区加载警告。
+- 以当前源码重放 A06 原 EF CLI 生成的 BookStore `full.sql`，145 条语句，初始 95 条、增量 50 条。空库重放得到两条准确历史和 AppBooks。旧库运行第一条 ALTER 后注入缺表错误，拒绝提交，回滚重开后列类型、作者原值及初始迁移历史一致。此后原增量脚本执行成功，重开读回两条历史、目标列类型和原作者时间。输入 SHA-256 为 `7d10e6f2295b27cb42084d7da5dc8b342670c7b8ddae23492b933bbc0f1d9886`。本轮 BookStore 验收范围为脚本，官方 DbMigrator 初始化与应用流程为 NOT_RUN。
+- 全量 EF 测试的共享输出被另一个进程锁定。使用隔离构建目录重跑后，完整测试在 270 秒边界到期，结果 UNKNOWN。同一隔离目录重跑定向测试已通过。修改保留在本地工作树，提交、推送、GitHub 写回、CI 与修复包发布为 NOT_RUN。下一步为提交前核对本轮变更归属，然后按授权交付。
+- Cordonix 已回收全量尝试、定向测试、BookStore 探针、双目标构建、restore 与 format 的进程树。最终定向、BookStore、双目标构建、restore、format 根 PID 依次为 16276、9892、24272、29648、49624。BookStore 探针自清理用库，任务专用输出目录已回收。全量测试超时后，通用临时目录缺少可区分所有权的凭据。
+
 ## 2026-11-28（Asia/Shanghai）四项 SonnetDB 任务分支集成
 
 - 从 GitHub `main` 的 `c42e7044b6661027a1570c91a23bc09ddf71344d` 核对并集成 #437 `25e2c95dcdafae61e797ef391dd9268ccd1035ae`、#440 `bc36a03bdc3b095c73f1c4418d4b1c8e1f961f2a`、#439 `5197f691191c8ff68f9c7a28109f8dcf96487fb1` 和 #425 `29cac2c20b2358d83c2dceef4cd663051ae21974`。所有任务提交保留在合并历史中。

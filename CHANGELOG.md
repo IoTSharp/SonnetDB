@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- ADO.NET 支持逐条执行 EF Core 默认迁移脚本的 `START TRANSACTION`、`COMMIT` 和 `ROLLBACK`。事务内执行失败后只能回滚或关闭连接，可撤销尚未提交的关系 DDL、DML 和迁移历史。
+
 ### EF Core
 
 - 修复 owned JSON 和 JSON `ComplexProperty` 的固定属性路径投影。带过滤条件的 `AsNoTracking().Select(x => x.ContactDetails.Address)` 可直接读取并物化内嵌对象。[GH-Issue #463](https://github.com/IoTSharp/SonnetDB/issues/463)

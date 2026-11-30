@@ -251,12 +251,12 @@ public sealed class SndbConnection : DbConnection
         IsolationLevel isolationLevel, CancellationToken cancellationToken)
         => await BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
 
-    private SndbTransaction SetCurrentTransaction(IsolationLevel isolationLevel, object state)
+    private SndbTransaction SetCurrentTransaction(IsolationLevel isolationLevel, object state, bool sqlControlled = false)
     {
         var effectiveIsolation = isolationLevel == IsolationLevel.Unspecified
             ? IsolationLevel.ReadCommitted
             : isolationLevel;
-        _currentTransaction = new SndbTransaction(this, effectiveIsolation, state);
+        _currentTransaction = new SndbTransaction(this, effectiveIsolation, state, sqlControlled);
         return _currentTransaction;
     }
 
@@ -273,9 +273,19 @@ public sealed class SndbConnection : DbConnection
         => BeginTransactionAsync(IsolationLevel.Unspecified, cancellationToken);
 
     /// <summary>异步开始一段 SonnetDB 轻事务。</summary>
-    public new async ValueTask<SndbTransaction> BeginTransactionAsync(
+    public new ValueTask<SndbTransaction> BeginTransactionAsync(
         IsolationLevel isolationLevel,
         CancellationToken cancellationToken = default)
+        => BeginTransactionAsync(isolationLevel, sqlControlled: false, cancellationToken);
+
+    internal SndbTransaction? SqlTransaction
+        => _currentTransaction is { IsSqlControlled: true, IsCompleted: false } transaction ? transaction : null;
+
+    internal ValueTask<SndbTransaction> BeginSqlTransactionAsync(CancellationToken cancellationToken)
+        => BeginTransactionAsync(IsolationLevel.Unspecified, sqlControlled: true, cancellationToken);
+
+    private async ValueTask<SndbTransaction> BeginTransactionAsync(
+        IsolationLevel isolationLevel, bool sqlControlled, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         EnterTransactionStart();
@@ -283,7 +293,7 @@ public sealed class SndbConnection : DbConnection
         {
             var impl = GetOpenImpl();
             var state = await impl.BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
-            return SetCurrentTransaction(isolationLevel, state);
+            return SetCurrentTransaction(isolationLevel, state, sqlControlled);
         }
         finally
         {

@@ -37,6 +37,7 @@ var online = await context.Devices
 - `UseSonnetDB(...)` 支持连接字符串和已有 `DbConnection`。
 - 支持关系表基础 CRUD、类型映射、SQL 生成和 `ToQueryString()`。
 - 支持 migrations SQL、默认 `__EFMigrationsHistory` 和自定义 history table。
+- 用同一个打开的 `SndbConnection` 逐条执行 `dotnet ef migrations script` 的普通脚本。默认生成的 `START TRANSACTION` 和 `COMMIT` 控制对应的迁移事务块。执行失败时停止脚本，发送 `ROLLBACK` 或关闭连接，再核对迁移历史。EF 的 `--no-transactions` 仍可生成逐条提交的脚本。
 - `ToJson` 支持整容器读写、固定标量路径查询，以及使用 `AsNoTracking().Select(...)` 投影固定属性路径上的嵌套 `OwnsOne` 或 `ComplexProperty` 对象。
 - 根 `OwnsOne(...).ToJson(...)` 容器只修改一个直接标量属性时，`SaveChanges` 使用 `json_set_value` 保留其它成员；支持 `string`、`bool`、`byte`、`short`、`int`、`long`、有限 `float`/`double` 及其可空形式。值沿用 EF 参数绑定，属性名按模型的 JSON 名称精确转义；可添加缺失的末端属性，但容器必须已经是有效对象。
 - 嵌套 `OwnsOne` 的属性也支持上述更新；每一级属性名均取自唯一 ownership 链的模型元数据，固定路径最多 64 个属性片段和 1024 字符，现有父级必须为对象。数组、Guid、日期、二进制和带转换器的属性使用 EF 自身的 JSON metadata writer 生成完整片段并参数化写入；数组支持整替及 EF 检测到的原地元素修改。没有 JSON writer 的类型与非有限浮点值仍拒绝。

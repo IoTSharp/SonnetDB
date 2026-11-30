@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using SonnetDB.Configuration;
 using SonnetDB.EntityFrameworkCore.Extensions;
@@ -23,6 +24,116 @@ public sealed class SonnetDbMigrationTransactionTests : IDisposable
 
     /// <summary>仅回收本用例建立的临时数据库。</summary>
     public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    /// <summary>默认脚本可逐条执行，且失败的增量迁移不能提交此前的 DDL 或 DML。</summary>
+    [Theory]
+    [InlineData("embedded", false)]
+    [InlineData("embedded", true)]
+    [InlineData("rest", false)]
+    [InlineData("frame-http2", false)]
+    public async Task GenerateScript_Default_AppliesAndRollsBackFailedUpgrade(string protocol, bool closeToRollback)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = deadline.Token;
+        const string adminToken = "issue461-admin";
+        await using var server = protocol == "embedded" ? null : EfTestServerHost.Build(new ServerOptions
+        {
+            DataRoot = Path.Combine(_root, "server"),
+            Tokens = new Dictionary<string, string> { [adminToken] = ServerRoles.Admin },
+        }, extraArgs: protocol == "frame-http2" ? ["--Kestrel:Endpoints:Http:Protocols=Http2"] : null);
+        var connectionString = "Data Source=" + Path.Combine(_root, "default-script");
+        if (server is not null)
+        {
+            await server.StartAsync(token);
+            var addresses = server.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()
+                ?? throw new InvalidOperationException("Kestrel 未暴露监听地址。");
+            var address = new Uri(Assert.Single(addresses.Addresses));
+            connectionString = $"Data Source=sonnetdb+http://{address.Authority}/migration;Token={adminToken};Protocol={protocol}";
+        }
+        var options = new DbContextOptionsBuilder<AtomicMigrationContext>()
+            .UseSonnetDB(connectionString)
+            .Options;
+        await using (var context = new AtomicMigrationContext(options))
+        {
+            var migrator = context.GetService<IMigrator>();
+            if (server is not null)
+                await context.GetService<IRelationalDatabaseCreator>().CreateAsync(token);
+            await context.Database.OpenConnectionAsync(token);
+            await using var command = context.Database.GetDbConnection().CreateCommand();
+
+            await ApplyScriptAsync(migrator.GenerateScript(toMigration: AtomicMigrationInitial.Id));
+            Assert.Equal([AtomicMigrationInitial.Id], await context.Database.GetAppliedMigrationsAsync(token));
+            await ExecuteAsync("INSERT INTO \"Nodes\" (\"Id\", \"ParentId\", \"Name\") VALUES (1, 1, '重复'), (2, 1, '重复')");
+            await ExecuteAsync("INSERT INTO \"Children\" (\"Id\", \"NodeId\") VALUES (10, 2)");
+            await ApplyScriptAsync(migrator.GenerateScript(AtomicMigrationInitial.Id, AtomicMigrationEvolve.Id));
+
+            // 在失败的唯一索引前插入一条合法 DML，检查它与先前 DDL 一起撤销。
+            var upgrade = migrator.GenerateScript(AtomicMigrationEvolve.Id, AtomicMigrationFail.Id);
+            const string index = "CREATE UNIQUE INDEX";
+            Assert.Contains(index, upgrade, StringComparison.Ordinal);
+            upgrade = upgrade.Replace(index,
+                "INSERT INTO \"Labels\" (\"Id\", \"Name\") VALUES (2, 'transient');\n" + index, StringComparison.Ordinal);
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() => ApplyScriptAsync(upgrade));
+            Assert.Contains("UQ_Nodes_Name", failure.Message, StringComparison.Ordinal);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => ExecuteAsync("COMMIT;"));
+            if (closeToRollback)
+                await context.Database.CloseConnectionAsync();
+            else
+            {
+                await ExecuteAsync("ROLLBACK;");
+                await AssertCommittedStateAsync(context, token);
+            }
+
+            Task<int> ExecuteAsync(string sql)
+            {
+                command.CommandText = sql;
+                return command.ExecuteNonQueryAsync(token);
+            }
+
+            async Task ApplyScriptAsync(string script)
+            {
+                // 本夹具只包含固定 SQL，字符串字面量内无分号。
+                var statements = script.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                Assert.InRange(statements.Length, 1, 16);
+                foreach (var statement in statements)
+                    await ExecuteAsync(statement);
+            }
+        }
+
+        await using var reopened = new AtomicMigrationContext(options);
+        await AssertCommittedStateAsync(reopened, token);
+        Assert.Equal(1L, await ScalarAsync(reopened, "SELECT COUNT(*) FROM \"Labels\"", token));
+    }
+
+    /// <summary>文本事务可在不同同步命令间回滚，并和显式 ADO.NET 事务互斥。</summary>
+    [Fact]
+    public void ScriptTransaction_SynchronousCommands_KeepTransactionOwnership()
+    {
+        using var connection = new SonnetDB.Data.SndbConnection("Data Source=" + Path.Combine(_root, "transaction-owner"));
+        connection.Open();
+        using var control = connection.CreateCommand();
+        control.CommandText = "COMMIT";
+        Assert.Throws<InvalidOperationException>(() => control.ExecuteNonQuery());
+
+        using (var explicitTransaction = connection.BeginTransaction())
+        {
+            control.CommandText = "START TRANSACTION";
+            Assert.Throws<InvalidOperationException>(() => control.ExecuteNonQuery());
+            control.CommandText = "ROLLBACK";
+            Assert.Throws<InvalidOperationException>(() => control.ExecuteNonQuery());
+            explicitTransaction.Rollback();
+        }
+
+        control.CommandText = "-- EF script\nstart /* boundary */ transaction;";
+        control.ExecuteNonQuery();
+        Assert.Throws<InvalidOperationException>(() => connection.BeginTransaction());
+        using var create = connection.CreateCommand();
+        create.CommandText = "CREATE TABLE Items (Id INT NOT NULL, PRIMARY KEY (Id))";
+        create.ExecuteNonQuery();
+        control.CommandText = "ROLLBACK";
+        control.ExecuteNonQuery();
+        create.ExecuteNonQuery();
+    }
 
     /// <summary>历史行写入失败也必须撤销此前的整个迁移，并可在同一连接修正后重试。</summary>
     [Fact]

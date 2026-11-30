@@ -14,11 +14,12 @@ public sealed class SndbTransaction : DbTransaction
     private bool _completed;
     private bool _disposed;
 
-    internal SndbTransaction(SndbConnection connection, IsolationLevel isolationLevel, object transactionState)
+    internal SndbTransaction(SndbConnection connection, IsolationLevel isolationLevel, object transactionState, bool sqlControlled)
     {
         _connection = connection;
         IsolationLevel = isolationLevel;
         _transactionState = transactionState;
+        IsSqlControlled = sqlControlled;
     }
 
     /// <inheritdoc />
@@ -37,6 +38,10 @@ public sealed class SndbTransaction : DbTransaction
     }
 
     internal bool IsCompleted => _completed || _disposed;
+
+    internal bool IsSqlControlled { get; }
+
+    internal bool HasFailedSqlCommand { get; set; }
 
     internal bool SupportsDmlBatch => !IsCompleted
         && _transactionState is RemoteTransactionState { SupportsDmlBatch: true };

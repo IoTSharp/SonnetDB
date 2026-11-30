@@ -1,5 +1,6 @@
 ﻿using System.Data;
 using System.Data.Common;
+using SonnetDB.Data.Embedded;
 using SonnetDB.Data.Internal;
 using SonnetDB.Exceptions;
 using SonnetDB.Sql;
@@ -247,6 +248,7 @@ public sealed class SndbCommand : DbCommand
         Func<CancellationToken, ExecutionLease, Task<TResult>> operation)
     {
         var lease = AcquireExecutionLease();
+        var sqlTransaction = _connection?.SqlTransaction;
         try
         {
             if (CommandTimeout <= 0 && !callerCancellationToken.CanBeCanceled)
@@ -263,6 +265,11 @@ public sealed class SndbCommand : DbCommand
 
             return await ExecuteWithCancellationAsync(executionCancellation.Token, lease, timeoutCancellation?.Token ?? CancellationToken.None)
                 .ConfigureAwait(false);
+        }
+        catch when (sqlTransaction is not null)
+        {
+            sqlTransaction.HasFailedSqlCommand = true;
+            throw;
         }
         finally
         {
@@ -392,7 +399,15 @@ public sealed class SndbCommand : DbCommand
             throw new InvalidOperationException("CommandText 为空。");
 
         var impl = _connection.GetOpenImpl();
-        var transactionState = _connection.GetTransactionStateForCommand(_transaction);
+        var sqlTransaction = _connection.SqlTransaction;
+        var control = _commandType == CommandType.Text ? GetSqlTransactionControl(_commandText) : null;
+        if (sqlTransaction is { HasFailedSqlCommand: true } && control != TokenKind.KeywordRollback)
+            throw new InvalidOperationException("SQL 事务中的命令已失败，请执行 ROLLBACK 或关闭连接。");
+
+        if (control is { } kind)
+            return await ExecuteTransactionControlAsync(kind, sqlTransaction, cancellationToken).ConfigureAwait(false);
+
+        var transactionState = _connection.GetTransactionStateForCommand(_transaction ?? sqlTransaction);
         if (_commandType == CommandType.StoredProcedure)
         {
             var call = ProcedureCallSnapshot.Create(_commandText, _parameters);
@@ -410,10 +425,8 @@ public sealed class SndbCommand : DbCommand
 
         // #213：不再在此处做字符串字面量替换。原始 SQL + 参数下沉给具体连接实现：
         // 嵌入式走 Core AST 值绑定（防注入 + 复用解析缓存）；远程仍在其 impl 内按需绑定。
-        if (IsSqlTransactionControl(_commandText))
-            throw new InvalidOperationException("请通过 SndbConnection.BeginTransaction()/SndbTransaction 控制事务。");
         var batch = SqlSelectBatch.TryCreate(
-            _commandText, _parameters, impl is Embedded.EmbeddedConnectionImpl,
+            _commandText, _parameters, impl is EmbeddedConnectionImpl,
             cancellationToken, out var frozenParameters);
         if (batch is not null)
         {
@@ -446,17 +459,52 @@ public sealed class SndbCommand : DbCommand
         }
     }
 
-    private static bool IsSqlTransactionControl(string sql)
+    private async Task<IExecutionResult> ExecuteTransactionControlAsync(
+        TokenKind control, SndbTransaction? sqlTransaction, CancellationToken cancellationToken)
     {
-        var text = sql.Trim();
-        while (text.EndsWith(';'))
-            text = text[..^1].TrimEnd();
+        if (_transaction is not null || control == TokenKind.KeywordBegin)
+            throw new InvalidOperationException("请通过 SndbConnection.BeginTransaction()/SndbTransaction 控制显式事务。");
 
-        return text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase)
-            || text.Equals("BEGIN TRANSACTION", StringComparison.OrdinalIgnoreCase)
-            || text.Equals("COMMIT", StringComparison.OrdinalIgnoreCase)
-            || text.Equals("COMMIT TRANSACTION", StringComparison.OrdinalIgnoreCase)
-            || text.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase)
-            || text.Equals("ROLLBACK TRANSACTION", StringComparison.OrdinalIgnoreCase);
+        if (control == TokenKind.KeywordTransaction)
+            await _connection!.BeginSqlTransactionAsync(cancellationToken).ConfigureAwait(false);
+        else if (sqlTransaction is null)
+            throw new InvalidOperationException("当前连接没有通过 START TRANSACTION 开始的 SQL 事务。");
+        else if (control == TokenKind.KeywordCommit)
+            await sqlTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        else
+            await sqlTransaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+
+        return MaterializedExecutionResult.NonQuery(0);
+    }
+
+    private static TokenKind? GetSqlTransactionControl(string sql)
+    {
+        // 仅预检事务关键字及可能含前导注释的 SQL。其它 SQL 仍由原执行路径解析。
+        var text = sql.AsSpan().TrimStart();
+        if (text.IsEmpty || (text[0] is not ('-' or '/')
+            && !text.StartsWith("START", StringComparison.OrdinalIgnoreCase)
+            && !text.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase)
+            && !text.StartsWith("COMMIT", StringComparison.OrdinalIgnoreCase)
+            && !text.StartsWith("ROLLBACK", StringComparison.OrdinalIgnoreCase)))
+            return null;
+
+        var lexer = new SqlLexer(sql);
+        var first = lexer.NextToken();
+        bool start = first.Kind == TokenKind.IdentifierLiteral && !first.IsQuotedIdentifier
+            && first.Text.Equals("START", StringComparison.OrdinalIgnoreCase);
+        if (!start && first.Kind is not (TokenKind.KeywordBegin or TokenKind.KeywordCommit or TokenKind.KeywordRollback))
+            return null;
+
+        var next = lexer.NextToken();
+        if (start && next.Kind != TokenKind.KeywordTransaction)
+            return null;
+        if (next.Kind == TokenKind.KeywordTransaction)
+            next = lexer.NextToken();
+        while (next.Kind == TokenKind.Semicolon)
+            next = lexer.NextToken();
+        if (next.Kind != TokenKind.EndOfFile)
+            return null;
+
+        return start ? TokenKind.KeywordTransaction : first.Kind;
     }
 }

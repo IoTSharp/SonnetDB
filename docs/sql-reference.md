@@ -164,7 +164,7 @@ COUNT、空结果、索引/点读、JOIN、CTE、子查询、UPDATE/DELETE 候�
 
 实现限制为最多 4096 张读集/最终依赖表，最多检查 16384 张 catalog schema 与 16384 项外键定义，最多 100000 项最终行变更及有界生成级联行。提交准备在元数据遍历、打开实际依赖和锁等待期间检查取消及请求提交期限；锁等待采用每次至多 50ms、最多 2401 次、总计至多 120 秒的有界等待，并受更严格的请求提交期限约束。数据源校验最多 16384 节点、64 层和三秒。逻辑视图、物化视图、其它模型、外部源及没有对应保护的 catalog 语句显式拒绝。未指定隔离级别时继续使用 ReadCommitted。
 
-远程 ADO.NET 的 Serializable 事务创建专用事务会话，发送 `X-SonnetDB-Isolation-Level: serializable`；Server 响应必须包含一致的 `isolationLevel` 确认，客户端不会静默降级。旧 Server 的 404、错误或缺失确认均拒绝创建 Serializable 事务；已取得合法新 session ID 却未确认的会话只尝试一次、最长五秒的 rollback。SQL 文本的 `BEGIN`（包括 `SqlExecutor.ExecuteScript(...)`）和 `/v1/db/{db}/sql/batch` 没有选择隔离级别的语法，始终按默认 `ReadCommitted` 运行；嵌入式 ADO 命令不接受 `BEGIN`/`COMMIT`/`ROLLBACK` 控制语句，应调用 `SndbConnection.BeginTransaction` API；不能从这些入口推断 ADO.NET 的 `Serializable` 能力。真实验证覆盖 REST HTTP/1.1 与 h2c HTTP/2 的 NDJSON 事务会话路径；这不是 Native Frame 事务验收。
+远程 ADO.NET 的 Serializable 事务创建专用事务会话，发送 `X-SonnetDB-Isolation-Level: serializable`；Server 响应必须包含一致的 `isolationLevel` 确认，客户端不会静默降级。旧 Server 的 404、错误或缺失确认均拒绝创建 Serializable 事务；已取得合法新 session ID 却未确认的会话只尝试一次、最长五秒的 rollback。`SqlExecutor.ExecuteScript(...)` 和 `/v1/db/{db}/sql/batch` 的 `BEGIN` 使用默认 `ReadCommitted`。ADO.NET 逐条执行的 `START TRANSACTION` 也使用默认隔离级别，请求 `Serializable` 时调用 `SndbConnection.BeginTransaction`。真实验证覆盖 REST HTTP/1.1 与 h2c HTTP/2 的 NDJSON 事务会话路径。
 
 本节描述的是当前 `main` 源码及随附的 `SqlSerializableTransactionTests`、`SndbAdoApiTests`、`SqlSerializableTransportTests` 和 `RemoteAdoEndToEndTests` 所覆盖的行为；这不等同于本次文档变更重新运行了这些测试，也不为已发布的 NuGet 或 Server 包设定最低版本。发布版本是否包含该能力须按其自身版本和测试结果核对。
 
@@ -668,7 +668,7 @@ COMMIT;
 - 每个事件捕获自己的 OLD/NEW，包括 BEFORE 改写及对应 ROWVERSION。`WHEN` 在 COMMIT 求值，但读取捕获图像；body 查询读取当时已提交基线、本事务最终缓冲和前面延迟动作的变更。已有 FK 级联先展开到缓冲，之后新增删除会再展开；自动级联动作仍不派发合成 SQL 行事件。延迟 body 随后重插父行不会恢复已执行 CASCADE/SET NULL 的子行变化。
 - 无显式事务的 DML 自动入队并提交。已有事务中的源语句或过程失败，其内部保存点同时撤销新增 mutation、事件和内存计费，保留更早成功语句。事务内支持用户可见保存点：`SAVEPOINT name` 创建保存点，`ROLLBACK TO [SAVEPOINT] name` 撤销该保存点之后的关系表 DML、延迟触发器事件和序列预留并保留保存点，`RELEASE [SAVEPOINT] name` 释放该保存点及其之后创建的保存点。关系表 DDL 使用独立 workspace，保存点可以在 DDL 前后创建，但不能撤销保存点之后的 DDL workspace 变更；这种情况返回明确错误，必须执行完整 `ROLLBACK`。保存点只存在于当前轻事务内，不能在事务外创建、回滚或释放；名称按现有 SQL 标识符规则匹配，未加引号时大小写不敏感，加双引号时按原文精确匹配。重复 `SAVEPOINT` 名称允许存在，回滚或释放解析最近的同名保存点；回滚会丢弃其后的保存点，释放会同时丢弃目标及其后的保存点。保存点不释放显式行锁，锁保持到 COMMIT 或完整 ROLLBACK；COMMIT 期间的 body、预算、取消、依赖或约束失败仍回滚整笔事务，ROLLBACK 和被放弃的脚本清空队列。
 
-SQL 保存点由嵌入式 Core、ADO.NET `SndbCommand`（绑定 `SndbTransaction` 时）和远程 SQL 会话执行。`SndbConnection.BeginTransaction()` 仍是 ADO.NET 建立事务的入口，SQL `BEGIN`、`COMMIT` 和完整 `ROLLBACK` 继续要求使用 `SndbTransaction` API。远程无会话事务会把保存点语句按原顺序加入提交批次，提交前的预览结果对保存点语句报告零影响行，最终语义由服务端批次执行；网络响应未知时不得自动重放。保存点不跨连接、连接关闭、事务提交或回滚，也不构成跨进程协调协议。
+SQL 保存点由嵌入式 Core、在事务内的 ADO.NET `SndbCommand` 和远程 SQL 会话执行。ADO.NET 显式事务通过 `SndbTransaction` 提交和回滚，逐条执行的文本事务通过 `START TRANSACTION`、`COMMIT` 和完整 `ROLLBACK` 控制。远程无会话事务会把保存点语句按原顺序加入提交批次，提交前的预览结果对保存点语句报告零影响行，最终语义由服务端批次执行；网络响应未知时不得自动重放。保存点不跨连接、连接关闭、事务提交或回滚，也不构成跨进程协调协议。
 
 远程 ADO.NET 的单个 `SndbCommand.CommandText` 可以包含以分号分隔的多条 SQL。客户端会把可解析脚本发送到 `/v1/db/{db}/sql/batch`，并通过 `DbDataReader.NextResult` 顺序消费每条语句的结果。脚本可以包含 `BEGIN`、保存点、`ROLLBACK TO`、`RELEASE` 和 `COMMIT`，不能同时绑定 `SndbTransaction`。脚本结果流在首条 `BEGIN` 或 DML 返回非负影响数时仍必须完整消费，否则后续提交可能尚未执行就被连接关闭。脚本发送后取消、连接断开或响应损坏时，提交状态为 `UNKNOWN`，客户端不自动重发。
 - 已入队事件保留定义、原 caller 和调用祖先链。随后启停、重命名、排序或删除定义只影响后续 DML；依赖表 schema 被替换、删除或重建时，提交以 `routine_dependency` 拒绝过期依赖。
@@ -875,7 +875,7 @@ COMMIT;
 - 同一轻事务内的后续 `UPDATE` 会读取并合并已缓冲变更，连续两次 `SET value = value + 1` 会累计两次。在未指定或显式 `ReadCommitted` 下，跨事务读取看到已提交数据；事务队列的 UPDATE/DELETE 保留最初读取的行状态，即使没有 ROWVERSION，也会在提交前拒绝已变化或消失的行并返回 `table_concurrency_conflict`。调用方应重试整个业务事务；跨请求的编辑冲突仍建议用 ROWVERSION 和显式版本谓词检测。
 - 同一轻事务内的 `INSERT` / `UPDATE` / `DELETE` 会按主键归并最终净变化，例如 `INSERT→DELETE` 不产生提交写入，`UPDATE→DELETE` 只提交删除，`DELETE→INSERT` 提交替换；每条多行 INSERT/DELETE 只有在全部行求值和校验成功后才写入事务缓冲。
 - 稳定约束错误码：`table_unique_violation`、`table_foreign_key_violation`、`table_check_violation`、`table_concurrency_conflict`。
-- 隔离级别边界：ADO.NET `BeginTransaction()`/`BeginTransactionAsync()` 的默认值或 `IsolationLevel.Unspecified` 映射为 `ReadCommitted`，也可显式请求 `ReadCommitted` 或关系基表专用的 `Serializable`。后者使用上文的表级首次读乐观校验，冲突以 `table_serialization_conflict` 终止整笔事务，调用方必须从 BEGIN 重新读取并重试；它不是 MVCC/可重复读快照，也不是悲观行锁。SQL 文本 `BEGIN`（`SqlExecutor.ExecuteScript` 或 `/v1/db/{db}/sql/batch`）仅启动默认 `ReadCommitted`，不能请求 `Serializable`；嵌入式 ADO 命令须使用 `SndbConnection.BeginTransaction` 而不是文本控制语句；远程 ADO.NET 的显式 `Serializable` 则通过事务会话和 `X-SonnetDB-Isolation-Level` 协商并要求 Server 回执确认。
+- 隔离级别边界：ADO.NET `BeginTransaction()`/`BeginTransactionAsync()` 的默认值或 `IsolationLevel.Unspecified` 映射为 `ReadCommitted`，也可显式请求 `ReadCommitted` 或关系基表专用的 `Serializable`。后者使用上文的表级首次读乐观校验，冲突以 `table_serialization_conflict` 终止整笔事务，调用方必须从事务开始重新读取并重试。脚本 `BEGIN`（`SqlExecutor.ExecuteScript` 或 `/v1/db/{db}/sql/batch`）和逐条执行的 ADO.NET `START TRANSACTION` 使用默认 `ReadCommitted`。远程 ADO.NET 的显式 `Serializable` 通过事务会话和 `X-SonnetDB-Isolation-Level` 协商并要求 Server 回执确认。
 
 ### 时序 JOIN 关系维表
 
