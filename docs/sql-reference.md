@@ -374,7 +374,8 @@ ALTER TABLE table_name ALTER [COLUMN] column_name
 - `SET DEFAULT` 只影响之后省略该列的 `INSERT`，不会回填存量行；`DROP DEFAULT` 只移除后续插入的默认行为。目标类型或空值约束发生变化时，保留或新设的默认表达式也会按新定义重新校验。
 - PRIMARY KEY 列的类型变更与入站外键转换遵循 [持久主键迁移](sql-primary-key-migration.md)；主键仍不能改为可空。ROWVERSION 列不能修改类型、空值约束或默认值；其它受外键依赖的列继续按现有依赖规则拒绝不支持的变更。
 - 被逻辑视图、物化视图、存储过程或触发器依赖的表仍受既有依赖保护，必须先移除依赖对象再修改 schema。
-- `ADD COLUMN ... NOT NULL` 当前即使目标表为空也要求 `DEFAULT`；有入站外键引用的父表不能 `RENAME TABLE` 或 `DROP TABLE`，必须先删除子表外键。
+- `ADD COLUMN ... NOT NULL` 当前即使目标表为空也要求 `DEFAULT`。
+- `DROP TABLE` 会随表删除自引用外键。有其他表通过外键引用目标表时，必须先移除其他表上的引用。`RENAME TABLE` 仍要求先删除所有引用目标表的外键，包括自引用外键。
 
 现有关系表可在事务外追加生成列，并通过持久迁移重定义主键：
 

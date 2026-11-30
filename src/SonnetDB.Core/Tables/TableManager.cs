@@ -954,7 +954,7 @@ public sealed partial class TableManager : IDisposable
                     if (existingSchema is null)
                         return false;
                     TableObjectName objectName = existingSchema.ObjectName;
-                    EnsureTableIsNotReferencedByForeignKeyLocked(objectName, "删除");
+                    EnsureTableIsNotReferencedByForeignKeyLocked(objectName, "删除", ignoreSelfReferences: true);
                     _ = _catalog.Remove(name);
                     _tableLockTokens.Remove(objectName);
 
@@ -2493,10 +2493,14 @@ public sealed partial class TableManager : IDisposable
         => _catalog.Snapshot().Any(schema => schema.ForeignKeys.Any(foreignKey =>
             string.Equals(foreignKey.PrincipalTable, tableName, StringComparison.Ordinal)));
 
-    private void EnsureTableIsNotReferencedByForeignKeyLocked(TableObjectName tableName, string operation)
+    private void EnsureTableIsNotReferencedByForeignKeyLocked(
+        TableObjectName tableName, string operation, bool ignoreSelfReferences = false)
     {
         foreach (var schema in _catalog.Snapshot())
         {
+            if (ignoreSelfReferences && schema.ObjectName == tableName)
+                continue;
+
             foreach (var foreignKey in schema.ForeignKeys)
             {
                 if (foreignKey.PrincipalObjectName != tableName)

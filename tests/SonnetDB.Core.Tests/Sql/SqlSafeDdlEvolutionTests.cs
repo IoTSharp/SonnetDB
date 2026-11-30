@@ -161,6 +161,64 @@ public sealed class SqlSafeDdlEvolutionTests : IDisposable
         Assert.Equal(1L, Assert.Single(Select(db, "SELECT id FROM isolated WHERE code='one'").Rows)[0]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DropTable_WithSelfReferentialForeignKey_RemovesTableAndRows(bool insertRows)
+    {
+        using (var db = Open())
+        {
+            SqlExecutor.Execute(db, """
+                CREATE TABLE "Nodes" (
+                    id INT,
+                    parent_id INT,
+                    PRIMARY KEY (id),
+                    CONSTRAINT fk_nodes_parent FOREIGN KEY (parent_id) REFERENCES "Nodes" (id)
+                )
+                """);
+            if (insertRows)
+            {
+                SqlExecutor.Execute(db, "INSERT INTO nodes (id) VALUES (1)");
+                SqlExecutor.Execute(db, "INSERT INTO nodes (id, parent_id) VALUES (2, 1)");
+            }
+
+            var renameError = Assert.Throws<InvalidOperationException>(() => SqlExecutor.Execute(
+                db, "ALTER TABLE nodes RENAME TO renamed_nodes"));
+            Assert.Contains("fk_nodes_parent", renameError.Message, StringComparison.Ordinal);
+            SqlExecutor.Execute(db, "DROP TABLE nodes");
+        }
+
+        using var reopened = Open();
+        Assert.Null(reopened.Tables.Catalog.TryGet("Nodes"));
+        var missing = Assert.IsType<RowsAffectedExecutionResult>(SqlExecutor.Execute(
+            reopened, "DROP TABLE IF EXISTS nodes"));
+        Assert.Equal(0, missing.RowsAffected);
+        SqlExecutor.Execute(reopened, "CREATE TABLE \"Nodes\" (id INT, PRIMARY KEY (id))");
+        Assert.Empty(Select(reopened, "SELECT id FROM nodes").Rows);
+    }
+
+    [Fact]
+    public void DropTable_WithSameNamedReferencingTableInAnotherSchema_RejectsUntilItIsDropped()
+    {
+        using var db = Open();
+        SqlExecutor.Execute(db, "CREATE TABLE inventory.nodes (id INT, parent_id INT, PRIMARY KEY (id), "
+            + "CONSTRAINT fk_nodes_parent FOREIGN KEY (parent_id) REFERENCES inventory.nodes (id))");
+        SqlExecutor.Execute(db, "CREATE TABLE audit.nodes (id INT, node_id INT, PRIMARY KEY (id), "
+            + "CONSTRAINT fk_audit_inventory FOREIGN KEY (node_id) REFERENCES inventory.nodes (id))");
+        SqlExecutor.Execute(db, "INSERT INTO inventory.nodes (id) VALUES (1)");
+        SqlExecutor.Execute(db, "INSERT INTO audit.nodes (id, node_id) VALUES (2, 1)");
+
+        var dropError = Assert.Throws<InvalidOperationException>(() => SqlExecutor.Execute(
+            db, "DROP TABLE IF EXISTS inventory.nodes"));
+        Assert.Contains("fk_audit_inventory", dropError.Message, StringComparison.Ordinal);
+        Assert.Equal(1L, Assert.Single(Select(db, "SELECT id FROM inventory.nodes").Rows)[0]);
+        Assert.Equal(1L, Assert.Single(Select(db, "SELECT node_id FROM audit.nodes").Rows)[0]);
+
+        SqlExecutor.Execute(db, "DROP TABLE audit.nodes");
+        SqlExecutor.Execute(db, "DROP TABLE inventory.nodes");
+        Assert.Null(db.Tables.Catalog.TryGet(new TableObjectName("inventory", "nodes")));
+    }
+
     [Fact]
     public void AlterPrimaryKey_WithCompositeKey_PersistsCustomNameAndSupportsNativeDrop()
     {
