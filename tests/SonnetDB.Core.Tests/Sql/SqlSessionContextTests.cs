@@ -29,6 +29,35 @@ public sealed class SqlSessionContextTests : IDisposable
         Assert.Throws<ObjectDisposedException>(() => first.EnterScope());
     }
 
+    /// <summary>从普通连接发布在线索引，持久目录落盘时不能混入连接临时表。</summary>
+    [Fact]
+    public void OnlineIndex_WithTemporaryTable_PublishesOnlyPersistentCatalog()
+    {
+        using (var database = Open())
+        using (var session = new SqlSessionContext(database))
+        {
+            SqlExecutor.Execute(database, "CREATE TABLE Events(Id INT, Rank INT, PRIMARY KEY(Id))");
+            SqlExecutor.Execute(database, "INSERT INTO Events(Id, Rank) VALUES (1, 2)");
+            Create(session, 10);
+
+            using (session.EnterScope())
+            {
+                TableStore store = database.Tables.Open("Events");
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var result = database.Tables.CreateIndexOnline("Events",
+                    new TableIndexDefinition("IxRank", ["Rank"], IsUnique: false), deadline.Token);
+                Assert.True(result.Completed);
+                Assert.NotNull(database.Tables.Catalog.TryGet("Stage"));
+                Assert.Equal("IxRank", Assert.Single(store.Schema.Indexes).Name);
+            }
+            Assert.Equal(10L, Read(session));
+            Assert.Equal("Events", Assert.Single(database.Tables.Catalog.Snapshot()).Name);
+        }
+
+        using var reopened = Open();
+        Assert.Equal("IxRank", Assert.Single(Assert.Single(reopened.Tables.Catalog.Snapshot()).Indexes).Name);
+    }
+
     /// <summary>一万行真实存储工作副本只在明确发布后可见，丢弃副本保留原表。</summary>
     [Fact]
     public void TemporaryWorkspace_TenThousandRows_FailedStatementLeavesCommittedRows()

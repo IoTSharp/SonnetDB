@@ -68,7 +68,8 @@ public sealed partial class TableManager
                 using (EnterOnlineIndexLock(_sync, pageBudget.Token))
                 {
                     ThrowIfDisposed();
-                    var schema = Catalog.TryGet(tableName)
+                    // ONLINE 维护持久关系表，构建与发布必须使用同一份持久目录。
+                    var schema = _catalog.TryGet(tableName)
                         ?? throw new InvalidOperationException($"table '{tableName}' 不存在。");
                     if (!_stores.TryGetValue(schema.ObjectName, out var store))
                     {
@@ -92,7 +93,7 @@ public sealed partial class TableManager
                         }
                         if ((definition.Descending.Any(static value => value) || definition.IncludedColumns.Count != 0)
                             && TableSchemaCodec.ReadFormatVersion(SchemaPath) < 16)
-                            TableSchemaCodec.SaveWithMaintenanceBarrier(SchemaPath, Catalog.Snapshot());
+                            TableSchemaCodec.SaveWithMaintenanceBarrier(SchemaPath, _catalog.Snapshot());
                         var progress = store.AdvanceOnlineIndexBuild(definition, pageBudget.Token);
                         if (progress.WaitingForCheckpoint)
                             return new(DisplayName(tableName), definition.Name, false, pages, rows, "waiting_checkpoint");
@@ -103,11 +104,11 @@ public sealed partial class TableManager
                             store.PublishOnlineIndexBuild(updated =>
                             {
                                 // 索引 WAL 先同步，候选目录完整落盘后才发布内存目录，失败时保留可恢复进度。
-                                var candidateSchemas = Catalog.Snapshot()
+                                var candidateSchemas = _catalog.Snapshot()
                                     .Select(item => item.ObjectName == tableName ? updated : item).ToArray();
                                 TableSchemaCodec.Save(SchemaPath, candidateSchemas);
                                 AfterCatalogPersistedBeforePublishTestHook?.Invoke();
-                            }, updated => Catalog.LoadOrReplace(updated), pageBudget.Token);
+                            }, updated => _catalog.LoadOrReplace(updated), pageBudget.Token);
                             return new(DisplayName(tableName), definition.Name, true, pages, rows, "complete");
                         }
                     }
