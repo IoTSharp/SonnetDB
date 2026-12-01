@@ -194,7 +194,8 @@ public sealed class SigLip2OnnxEmbeddingProvider : IMultimodalEmbeddingProvider,
         }
     }
 
-    private static InferenceSession CreateSession(string modelPath, string inputName, string outputName)
+    /// <summary>按独立图文检索实例的 CPU 配额配置推理会话。</summary>
+    private InferenceSession CreateSession(string modelPath, string inputName, string outputName)
     {
         // 默认 session 只使用 ONNX Runtime CPU execution provider，避免把 CUDA/DirectML
         // 等平台专用 provider 变成部署前提；ORT 本身仍是随包发布的原生 AOT 兼容边界。
@@ -206,6 +207,16 @@ public sealed class SigLip2OnnxEmbeddingProvider : IMultimodalEmbeddingProvider,
             EnableCpuMemArena = true,
             EnableMemoryPattern = true,
         };
+        if (_options.IntraOpThreads > 0)
+        {
+            sessionOptions.IntraOpNumThreads = Math.Clamp(_options.IntraOpThreads, 1, 32);
+            sessionOptions.InterOpNumThreads = 1;
+        }
+        if (_options.DisableThreadSpinning)
+        {
+            sessionOptions.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+            sessionOptions.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
+        }
         var session = new InferenceSession(modelPath, sessionOptions);
         if (!session.InputMetadata.ContainsKey(inputName))
         {

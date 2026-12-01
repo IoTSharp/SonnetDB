@@ -119,7 +119,8 @@ internal sealed class SemanticImageSearchService : IDisposable
         ValidateEmbedding(embedding);
         string sha256 = Convert.ToHexString(SHA256.HashData(image.Span)).ToLowerInvariant();
         string profileKey = ProfileKey();
-        string objectKey = $"profiles/{profileKey}/{HashText(id)}/{sha256}";
+        // 只保存派生索引的部署以空键表示无托管正文，原图仍由业务存储提供。
+        string objectKey = _options.StoreIngestedImageContent ? $"profiles/{profileKey}/{HashText(id)}/{sha256}" : string.Empty;
         var gate = _databaseGates.GetOrAdd(database, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -127,19 +128,23 @@ internal sealed class SemanticImageSearchService : IDisposable
             var store = EnsureCollection(tsdb);
             SemanticImageDocument? previous = ReadDocument(store.Get(id));
             var objectStore = new SndbObjectStore(tsdb);
-            objectStore.CreateBucket(ObjectBucket, "semantic-image-source");
-
-            SndbObjectInfo? storedObject = objectStore.HeadObject(ObjectBucket, objectKey);
-            bool objectCreated = storedObject is null;
-            if (objectCreated)
+            SndbObjectInfo? storedObject = null;
+            bool objectCreated = false;
+            if (objectKey.Length != 0)
             {
-                using var content = new MemoryStream(image.ToArray(), writable: false);
-                storedObject = await objectStore.PutObjectAsync(
-                    ObjectBucket,
-                    objectKey,
-                    content,
-                    contentType,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                objectStore.CreateBucket(ObjectBucket, "semantic-image-source");
+                storedObject = objectStore.HeadObject(ObjectBucket, objectKey);
+                if (storedObject is null)
+                {
+                    using var content = new MemoryStream(image.ToArray(), writable: false);
+                    storedObject = await objectStore.PutObjectAsync(
+                        ObjectBucket,
+                        objectKey,
+                        content,
+                        contentType,
+                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    objectCreated = true;
+                }
             }
 
             DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -191,7 +196,7 @@ internal sealed class SemanticImageSearchService : IDisposable
                     objectStore.DeleteObject(ObjectBucket, objectKey);
                 throw;
             }
-            if (previous is not null && !string.Equals(previous.ObjectKey, objectKey, StringComparison.Ordinal))
+            if (previous is not null && OwnsImageContent(previous) && !string.Equals(previous.ObjectKey, objectKey, StringComparison.Ordinal))
             {
                 try
                 {
@@ -435,7 +440,7 @@ internal sealed class SemanticImageSearchService : IDisposable
         if (schema is null)
             return null;
         var document = ReadDocument(tsdb.Documents.Open(schema.Name).Get(id));
-        return document is null
+        return document is null || document.ObjectKey.Length == 0
             ? null
             : new SndbObjectStore(tsdb).OpenRead(
                 document.ObjectBucket ?? ObjectBucket,
@@ -544,8 +549,7 @@ internal sealed class SemanticImageSearchService : IDisposable
             try
             {
                 RemoveFromUSearch(database, store, id);
-                if (document.ObjectBucket is null
-                    || string.Equals(document.ObjectBucket, ObjectBucket, StringComparison.Ordinal))
+                if (OwnsImageContent(document))
                 {
                     new SndbObjectStore(tsdb).DeleteObject(ObjectBucket, document.ObjectKey);
                 }
@@ -564,6 +568,11 @@ internal sealed class SemanticImageSearchService : IDisposable
             gate.Release();
         }
     }
+
+    /// <summary>仅清理本服务实际存储的正文，外部桶和只含向量的文档不做对象删除。</summary>
+    private static bool OwnsImageContent(SemanticImageDocument document)
+        => document.ObjectKey.Length != 0
+            && (document.ObjectBucket is null || string.Equals(document.ObjectBucket, ObjectBucket, StringComparison.Ordinal));
 
     public void Dispose()
     {

@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using SkiaSharp;
 using SonnetDB.Configuration;
 using SonnetDB.Contracts;
@@ -132,6 +133,28 @@ public sealed class SemanticSearchEndpointTests : IAsyncLifetime
         using var readOnly = CreateClient("readonly-semantic-token");
         var response = await PutImageAsync(readOnly, "denied", [255], "denied.jpg");
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    /// <summary>仅索引模式支持检索和删除，并且不对客户端提供原图副本。</summary>
+    [Fact]
+    public async Task SemanticSearch_IndexOnlyKeepsVectorWithoutContent()
+    {
+        _app!.Services.GetRequiredService<IOptions<ServerOptions>>().Value.SemanticSearch.StoreIngestedImageContent = false;
+        using var client = CreateClient();
+        using var put = await PutImageAsync(client, "only-vector", [255, 1, 1], "red.jpg");
+        Assert.Equal(HttpStatusCode.Created, put.StatusCode);
+        using var content = await client.GetAsync("/v1/db/images/images/only-vector/content");
+        Assert.Equal(HttpStatusCode.NotFound, content.StatusCode);
+        using var textSearch = await client.PostAsJsonAsync(
+            "/v1/db/images/images/search/text",
+            new ImageTextSearchRequest("red vehicle", TopK: 1),
+            ServerJsonContext.Default.ImageTextSearchRequest);
+        var result = await textSearch.Content.ReadFromJsonAsync(ServerJsonContext.Default.ImageSearchResponse);
+        Assert.Equal("only-vector", Assert.Single(result!.Hits).Id);
+        using var delete = await client.DeleteAsync("/v1/db/images/images/only-vector");
+        Assert.Equal(HttpStatusCode.OK, delete.StatusCode);
+        using var missing = await client.GetAsync("/v1/db/images/images/only-vector");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
     }
 
     [Fact]

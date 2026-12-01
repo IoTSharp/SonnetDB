@@ -402,6 +402,15 @@ public sealed class MeasurementSchemaServerOptions
 /// </summary>
 public sealed class SemanticSearchOptions
 {
+    /// <summary>直接摄取时保留源图正文，默认保持原有行为。关闭后应用自行提供受权图像读取。</summary>
+    public bool StoreIngestedImageContent { get; set; } = true;
+
+    /// <summary>限制每个本地图文模型的计算线程数，零使用 ONNX Runtime 默认值。</summary>
+    public int IntraOpThreads { get; set; }
+
+    /// <summary>禁用 ONNX Runtime 空闲线程自旋，适用于共享业务主机。</summary>
+    public bool DisableThreadSpinning { get; set; }
+
     /// <summary>语义查询的 ANN、候选扫描、精确补偿与协作超时预算。</summary>
     public SemanticSearchQueryOptions Query { get; set; } = new();
 
