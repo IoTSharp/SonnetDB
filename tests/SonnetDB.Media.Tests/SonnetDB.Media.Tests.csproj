@@ -7,6 +7,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <PackageReference Include="coverlet.collector" PrivateAssets="all" />
     <ProjectReference Include="../../extensions/SonnetDB.Media/SonnetDB.Media.csproj" />
   </ItemGroup>
 </Project>
