@@ -14,8 +14,10 @@ import { createSqlLanguageServer } from './language/sqlLanguageServer';
 import { CopilotPanel } from './panels/copilotPanel';
 import { DocumentQueryPanel } from './panels/documentQueryPanel';
 import { QueryResultPanel } from './panels/queryResultPanel';
+import { WorkbenchPanel } from './panels/workbenchPanel';
 import { SonnetDbTreeDataProvider, TreeNode } from './tree/sonnetdbTreeDataProvider';
 import { ConnectionStatus } from './ui/connectionStatus';
+import { createAiCapabilityMapping, registerSonnetDbLanguageModelTool, renderAiCapabilityReport } from './ai/aiCapabilityMapping';
 
 export function activate(context: vscode.ExtensionContext): void {
   const connections = new ConnectionService(context);
@@ -40,6 +42,24 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(connections, managedServer, documentQueryPanel, new ConnectionStatus(connections));
   context.subscriptions.push(connections.onDidChange(() => tree.refresh()));
 
+  registerSonnetDbLanguageModelTool(context, getActiveProfile, createClient);
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('sonnetdb.showAiCapabilities', async (node?: TreeNode) => {
+      const profile = node && 'profile' in node ? node.profile : getActiveProfile();
+      const database = node?.kind === 'database'
+        ? node.name
+        : node && 'database' in node ? node.database : profile?.defaultDatabase;
+      if (!profile || !database) {
+        void vscode.window.showWarningMessage('Select an active SonnetDB database first.');
+        return;
+      }
+      const mapping = createAiCapabilityMapping(profile, database);
+      const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: renderAiCapabilityReport(mapping) });
+      await vscode.window.showTextDocument(document, vscode.ViewColumn.One, false);
+    }),
+  );
+
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('sonnetdb.explorer', tree),
   );
@@ -55,10 +75,11 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         const url = buildWorkbenchUrl(profile.baseUrl, target ?? { database });
-        const opened = await vscode.env.openExternal(vscode.Uri.parse(url));
-        if (!opened) {
-          void vscode.window.showWarningMessage('The SonnetDB Workbench link could not be opened.');
-        }
+        const parsed = new URL(url);
+        const server = new URL(profile.baseUrl);
+        server.search = '';
+        server.hash = '';
+        await WorkbenchPanel.show(context, server.toString().replace(/\/+$/u, ''), `${parsed.pathname}${parsed.search}`, `SonnetDB Workbench · ${database}`);
       } catch (error) {
         showCommandError('Workbench navigation failed', error);
       }

@@ -1,3 +1,5 @@
+import { subscribeVscodeServerEvents } from '@/bridge/vscodeBridge';
+
 /**
  * SSE 客户端封装：基于浏览器原生 EventSource，订阅服务端 `/v1/events`。
  *
@@ -52,6 +54,21 @@ export interface SseSubscribeOptions {
  * 订阅 SSE 流，返回一个关闭函数。
  */
 export function subscribeServerEvents(token: string, opts: SseSubscribeOptions): () => void {
+  const bridged = subscribeVscodeServerEvents(token, {
+    channels: opts.channels,
+    onEvent: (event) => {
+      let data: unknown = null;
+      try { data = JSON.parse(String(event.data)); } catch { data = event.data; }
+      opts.onEvent({
+        type: String(event.type || 'message') as ServerEventType,
+        timestampMs: Number(event.lastEventId) || 0,
+        data,
+      });
+    },
+    onOpen: opts.onOpen,
+    onError: opts.onError,
+  });
+  if (bridged) return bridged;
   const params = new URLSearchParams();
   params.set('access_token', token);
   if (opts.channels && opts.channels.length > 0) {

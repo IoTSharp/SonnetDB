@@ -1,5 +1,6 @@
 import type { AxiosInstance } from 'axios';
 import type { CopilotModelGroup } from './copilot';
+import { vscodeFetch } from '@/bridge/vscodeBridge';
 
 export interface AiStatusResponse {
   enabled: boolean;
@@ -88,7 +89,7 @@ export async function* streamAiChat(
   db?: string,
   mode = 'chat',
 ): AsyncGenerator<string, void, unknown> {
-  const resp = await fetch('/v1/ai/chat', {
+  const resp = await vscodeFetch('/v1/ai/chat', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

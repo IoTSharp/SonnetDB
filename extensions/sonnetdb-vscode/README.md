@@ -86,6 +86,12 @@ Run **SonnetDB: Open Copilot** or **SonnetDB: Ask Copilot About Current Query**.
 
 Copilot starts in `read-only` mode. Switching to `read-write` requires an explicit confirmation, and the Server still enforces the permissions of the current credential. Bulk import also shows the target and payload size in a native confirmation dialog before data is sent.
 
+## Use the shared Web Admin and AI integrations
+
+Run **SonnetDB: Open Workbench in Web Admin** from a database or Explorer resource. The extension loads the compiled Vue Web Admin inside a VS Code Webview, including its module rail, SQL workspace, multi-model workbenches, events, monitoring, AI/MCP, governance, and settings pages. Requests are routed through the extension host to the selected Server, so the same Vue frontend is used in VS Code and in the Server's browser deployment.
+
+Run **SonnetDB: Show AI Capability Mapping** to inspect detected Codex CLI, Claude Code CLI, and GitHub Copilot installations and to open the database-scoped MCP configuration for the active connection. On VS Code hosts with language-model tools, GitHub Copilot can call the read-only `sonnetdb_query_sql` tool. Codex and Claude Code use the same `/mcp/{database}` endpoint with their own client configuration.
+
 ## Use a managed local Server
 
 Run **SonnetDB: Start Managed Local Server**, choose a SonnetDB data directory, and select a Server executable, DLL, or project if auto-discovery cannot find one. The local Server then appears through the same Explorer and query experience as a remote connection.
@@ -119,6 +125,8 @@ Open the Command Palette and type `SonnetDB` to find all commands.
 | `SonnetDB: Explain Current Statement` | Inspect the current query plan. |
 | `SonnetDB: Show Query History` | Open recent local query history. |
 | `SonnetDB: Open Copilot` | Open the SonnetDB Copilot panel. |
+| `SonnetDB: Open Workbench in Web Admin` | Open the complete shared Vue Web Admin inside VS Code. |
+| `SonnetDB: Show AI Capability Mapping` | Detect supported AI clients and show the shared MCP mapping. |
 | `SonnetDB: Open SQL Reference` | Open the SonnetDB SQL reference. |
 
 ## Troubleshooting

@@ -2,7 +2,7 @@
   "name": "sonnetdb-vscode",
   "displayName": "SonnetDB",
   "description": "Connect to SonnetDB, explore multi-model schema, run SQL, chart and map results, and use read-only Copilot from VS Code.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "publisher": "iotsharp",
   "preview": true,
   "private": false,
@@ -48,6 +48,7 @@
     "onCommand:sonnetdb.explainQuery",
     "onCommand:sonnetdb.newQuery",
     "onCommand:sonnetdb.openWorkbench",
+    "onCommand:sonnetdb.showAiCapabilities",
     "onCommand:sonnetdb.openCopilot",
     "onCommand:sonnetdb.askCopilot",
     "onCommand:sonnetdb.queryDocumentCollection",
@@ -120,6 +121,11 @@
         "command": "sonnetdb.openWorkbench",
         "title": "SonnetDB: Open Workbench in Web Admin",
         "icon": "$(link-external)"
+      },
+      {
+        "command": "sonnetdb.showAiCapabilities",
+        "title": "SonnetDB: Show AI Capability Mapping",
+        "icon": "$(sparkle)"
       },
       {
         "command": "sonnetdb.openCopilot",
@@ -242,6 +248,11 @@
           "command": "sonnetdb.showRuntimeMonitor",
           "when": "view == sonnetdb.explorer",
           "group": "navigation"
+        },
+        {
+          "command": "sonnetdb.showAiCapabilities",
+          "when": "view == sonnetdb.explorer",
+          "group": "navigation"
         }
       ],
       "view/item/context": [
@@ -249,6 +260,11 @@
           "command": "sonnetdb.openWorkbench",
           "when": "view == sonnetdb.explorer && (viewItem == database || viewItem == measurement || viewItem == table || viewItem == documentCollection || viewItem == index || viewItem == backupStatus || viewItem == kvKeyspace || viewItem == vectorIndex || viewItem == fullTextIndex || viewItem == graph || viewItem == mqTopic || viewItem == objectBucket)",
           "group": "navigation@5"
+        },
+        {
+          "command": "sonnetdb.showAiCapabilities",
+          "when": "view == sonnetdb.explorer && (viewItem == database || viewItem == connection)",
+          "group": "navigation@6"
         },
         {
           "command": "sonnetdb.testConnection",
@@ -405,6 +421,25 @@
         }
       }
     },
+    "languageModelTools": [
+      {
+        "name": "sonnetdb_query_sql",
+        "displayName": "SonnetDB read-only SQL query",
+        "toolReferenceName": "sonnetdbQuerySql",
+        "userDescription": "Run a read-only SQL query against the active SonnetDB database.",
+        "modelDescription": "Run SELECT, SHOW, DESCRIBE, EXPLAIN, or read-only WITH SQL against the active SonnetDB database. Never use this tool for writes or administration.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "sql": { "type": "string", "description": "Read-only SonnetDB SQL statement." },
+            "database": { "type": "string", "description": "Optional database name. Defaults to the active database." },
+            "maxRows": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1000 }
+          },
+          "required": ["sql"]
+        }
+      }
+    ],
     "snippets": [
       {
         "language": "sql",
@@ -420,7 +455,8 @@
     "test:host": "npm run compile && node ./scripts/run-extension-host-smoke.mjs",
     "clean:language-server": "node -e \"require('node:fs').rmSync('language-server',{recursive:true,force:true})\"",
     "build:language-server": "npm run clean:language-server && dotnet publish ../../src/SonnetDB.LanguageServer/SonnetDB.LanguageServer.csproj --configuration Release --output language-server -p:UseAppHost=false",
-    "package:vsix": "npm run test && npm run build:language-server && node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && vsce package --no-dependencies --out dist/sonnetdb-vscode.vsix"
+    "build:web-admin": "node ./scripts/build-web-admin.mjs",
+    "package:vsix": "npm run build:web-admin && npm run test && npm run build:language-server && node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && vsce package --no-dependencies --out dist/sonnetdb-vscode.vsix"
   },
   "overrides": {
     "minimatch": "11.0.3"

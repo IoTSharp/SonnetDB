@@ -1,4 +1,5 @@
 import { previewEnabled, previewSupported } from './policy';
+import { vscodeFetch } from '@/bridge/vscodeBridge';
 
 /** Check the running native Server before mounting authentication or data views. */
 export async function verifyPreviewIdentity(): Promise<void> {
@@ -6,7 +7,7 @@ export async function verifyPreviewIdentity(): Promise<void> {
   const version = import.meta.env.VITE_WORKBENCH_VERSION;
   const source = import.meta.env.VITE_WORKBENCH_SOURCE_COMMIT;
   if (!previewSupported || !version || !source) throw new Error('Preview 身份未绑定。');
-  const response = await fetch('/workbench-preview/identity', {
+  const response = await vscodeFetch('/workbench-preview/identity', {
     cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5000),
   });
   if (!response.ok || Number(response.headers.get('content-length') ?? 0) > 4096) throw new Error('Server 身份不可核验。');

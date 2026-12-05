@@ -96,6 +96,7 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, onMounted, watch, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { getVscodeApiBaseUrl } from '@/bridge/vscodeBridge';
 import { NDropdown, type DropdownOption } from 'naive-ui';
 import {
   Activity,
@@ -271,8 +272,10 @@ function goHome(): void {
 }
 
 function openHelp(): void {
-  const popup = window.open('/help/', '_blank', 'noopener,noreferrer');
-  if (!popup) window.location.assign('/help/');
+  const base = getVscodeApiBaseUrl() ?? window.location.origin;
+  const target = `${base.replace(/\/+$/u, '')}/help/`;
+  const popup = window.open(target, '_blank', 'noopener,noreferrer');
+  if (!popup) window.location.assign(target);
 }
 
 function onUserAction(key: string | number): void {

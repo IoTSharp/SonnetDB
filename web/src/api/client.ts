@@ -1,4 +1,5 @@
 ﻿import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
+import { getVscodeApiBaseUrl, isVscodeWebview, vscodeAxiosAdapter } from '@/bridge/vscodeBridge';
 
 const STORAGE_KEY = 'sndb.auth';
 export const AuthExpiredEvent = 'sonnetdb:auth-expired';
@@ -36,7 +37,8 @@ export function loadAuth(): AuthState | null {
 export function createApiClient(getToken: () => string | null, onUnauthorized?: () => void): AxiosInstance {
   const profile = import.meta.env?.VITE_WORKBENCH_PROFILE;
   const client = axios.create({
-    baseURL: import.meta.env.BASE_URL,
+    baseURL: getVscodeApiBaseUrl() ?? import.meta.env.BASE_URL,
+    ...(isVscodeWebview() ? { adapter: vscodeAxiosAdapter } : {}),
     timeout: 30_000,
     ...(profile && profile !== 'full' ? { adapter: async (config: Parameters<import('axios').AxiosAdapter>[0]) =>
       (await import('../preview/transport')).previewAdapter(config) } : {}),

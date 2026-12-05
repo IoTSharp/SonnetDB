@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### VS Code 扩展
+
+- 发布 `iotsharp.sonnetdb-vscode` `0.4.2`，在 VS Code Webview 内嵌完整 Web Admin，并增加 Copilot 的只读 SQL 工具和 Codex、Claude Code、GitHub Copilot 能力映射。
+
 ### 修复
 
 - `DROP TABLE` 可以直接删除带自引用外键的表。其他表引用目标表时仍会阻止删除。[GH-Issue #462](https://github.com/IoTSharp/SonnetDB/issues/462)

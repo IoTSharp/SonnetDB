@@ -17,6 +17,7 @@
 [![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4)](https://dotnet.microsoft.com/)
 [![GitHub Release](https://img.shields.io/github/v/release/IoTSharp/SonnetDB?label=Release)](https://github.com/IoTSharp/SonnetDB/releases)
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/iotsharp.sonnetdb-vscode?label=VS%20Code)](https://marketplace.visualstudio.com/items?itemName=iotsharp.sonnetdb-vscode)
+[![VS Code Extension 0.4.2](https://img.shields.io/badge/VS%20Code%20Extension-0.4.2-007ACC)](https://marketplace.visualstudio.com/_apis/public/gallery/publishers/iotsharp/vsextensions/sonnetdb-vscode/0.4.2/vspackage)
 
 ## SonnetDB 是什么
 
@@ -171,7 +172,7 @@ sndb remote --url http://127.0.0.1:5080 --database metrics --token your-token --
 ### Docker、VS Code 和连接器
 
 - [Docker Hub](https://hub.docker.com/r/iotsharp/sonnetdb) · [GHCR](https://github.com/IoTSharp/SonnetDB/pkgs/container/sonnetdb)
-- [SonnetDB for VS Code](https://marketplace.visualstudio.com/items?itemName=iotsharp.sonnetdb-vscode)
+- [SonnetDB for VS Code 0.4.2](https://marketplace.visualstudio.com/items?itemName=iotsharp.sonnetdb-vscode) · [下载 VSIX](https://marketplace.visualstudio.com/_apis/public/gallery/publishers/iotsharp/vsextensions/sonnetdb-vscode/0.4.2/vspackage)
 - [C](connectors/c/README.md) · [Go](connectors/go/README.md) · [Rust](connectors/rust/README.md) · [Java](connectors/java/README.md)
 - [Python](connectors/python/README.md) · [VB6](connectors/vb6/README.md) · [PureBasic](connectors/purebasic/README.md)
 

@@ -2,6 +2,20 @@
 
 All notable changes to the SonnetDB VS Code extension are documented here.
 
+## [0.4.2] - 2026-12-05
+
+### Added
+
+- Add Workbench links for Explorer resources and a read-only Graph query entry point.
+- Add query history persistence, elapsed-time compatibility, and resource navigation support.
+- Embed the complete Web Admin SPA in a VS Code Workbench panel so its module rail, authentication, SQL workspace, multi-model workbenches, events, monitoring, AI/MCP, governance, and settings remain available from the extension.
+- Compile the shared Vue Web Admin into the VSIX and route its HTTP, binary, SSE, and multipart requests through the extension host for the active SonnetDB connection.
+- Detect Codex CLI, Claude Code CLI, and GitHub Copilot installations, expose a read-only `sonnetdb_query_sql` language-model tool to supported VS Code Copilot hosts, and generate the same database-scoped MCP mapping for Codex and Claude Code.
+
+### Changed
+
+- Keep the extension host aligned with the minimum supported VS Code API and package the portable language server with the hardened dependency set.
+
 ## [0.4.1] - 2026-07-14
 
 ### Changed
@@ -58,4 +72,5 @@ All notable changes to the SonnetDB VS Code extension are documented here.
 [0.3.0]: https://github.com/IoTSharp/SonnetDB/compare/vscode-v0.2.0...vscode-v0.3.0
 [0.4.0]: https://github.com/IoTSharp/SonnetDB/compare/vscode-v0.3.0...vscode-v0.4.0
 [0.4.1]: https://github.com/IoTSharp/SonnetDB/compare/vscode-v0.4.0...vscode-v0.4.1
+[0.4.2]: https://github.com/IoTSharp/SonnetDB/compare/vscode-v0.4.1...vscode-v0.4.2
 [0.1.0]: https://marketplace.visualstudio.com/items?itemName=iotsharp.sonnetdb-vscode

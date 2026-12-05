@@ -4,6 +4,7 @@ import type { AxiosInstance } from 'axios';
 import { AuthExpiredEvent, createApiClient, loadAuth, persistAuth, type AuthState } from '@/api/client';
 import { clearBrowserDirectAccessToken } from '@/copilot/browserDirectEntry';
 import { clearPreviewSession } from '@/preview/session';
+import { getVscodeApiBaseUrl } from '@/bridge/vscodeBridge';
 
 export const useAuthStore = defineStore('auth', () => {
   // 注意：state 必须用 shallowRef，否则 Pinia 会把 ref 内容做 reactive 代理；
@@ -42,7 +43,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function setApiBaseUrl(baseUrl: string): void {
-    api.value.defaults.baseURL = baseUrl || '/';
+    api.value.defaults.baseURL = /^https?:\/\//u.test(baseUrl)
+      ? baseUrl
+      : ((getVscodeApiBaseUrl() ?? baseUrl) || '/');
   }
 
   return { state, api, isAuthenticated, username, isSuperuser, apply, login, logout, expire, setApiBaseUrl };

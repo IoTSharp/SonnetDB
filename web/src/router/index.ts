@@ -1,9 +1,11 @@
-import { createRouter, createWebHistory } from 'vue-router';
+import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router';
 import WelcomeView from '@/views/WelcomeView.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useSetupStore } from '@/stores/setup';
 import { validatedLoginRedirect } from '@/utils/workbenchNavigation';
 import { previewEnabled, previewRouteAllowed } from '@/preview/policy';
+
+const vscodeWebview = import.meta.env.VITE_VSCODE_WEBVIEW === 'true';
 
 const SetupView = () => import('@/views/SetupView.vue');
 const LoginView = () => import('@/views/LoginView.vue');
@@ -25,7 +27,7 @@ const ModbusView = () => import('@/views/ModbusView.vue');
 const AboutView = previewEnabled ? () => import('@/preview/PreviewAbout.vue') : () => import('@/views/AboutView.vue');
 
 const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
+  history: vscodeWebview ? createWebHashHistory() : createWebHistory(import.meta.env.BASE_URL),
   routes: [
     // 产品官网首页（匿名可访问，单 SPA 单 base）
     { path: '/', name: 'home', component: WelcomeView, meta: { anon: true, marketing: true } },

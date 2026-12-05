@@ -17,6 +17,7 @@
 [![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4)](https://dotnet.microsoft.com/)
 [![GitHub Release](https://img.shields.io/github/v/release/IoTSharp/SonnetDB?label=Release)](https://github.com/IoTSharp/SonnetDB/releases)
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/iotsharp.sonnetdb-vscode?label=VS%20Code)](https://marketplace.visualstudio.com/items?itemName=iotsharp.sonnetdb-vscode)
+[![VS Code Extension 0.4.2](https://img.shields.io/badge/VS%20Code%20Extension-0.4.2-007ACC)](https://marketplace.visualstudio.com/_apis/public/gallery/publishers/iotsharp/vsextensions/sonnetdb-vscode/0.4.2/vspackage)
 
 ## Online demo and testing accounts
 
@@ -191,6 +192,7 @@ More CLI, ADO.NET, document-client, embedded, remote, and bulk-ingest examples a
 
 [![Marketplace Version](https://img.shields.io/visual-studio-marketplace/v/iotsharp.sonnetdb-vscode?label=SonnetDB)](https://marketplace.visualstudio.com/items?itemName=iotsharp.sonnetdb-vscode)
 [![Marketplace Installs](https://img.shields.io/visual-studio-marketplace/i/iotsharp.sonnetdb-vscode?label=Installs)](https://marketplace.visualstudio.com/items?itemName=iotsharp.sonnetdb-vscode)
+[![Download VSIX 0.4.2](https://img.shields.io/badge/Download%20VSIX-0.4.2-007ACC)](https://marketplace.visualstudio.com/_apis/public/gallery/publishers/iotsharp/vsextensions/sonnetdb-vscode/0.4.2/vspackage)
 
 Search for `SonnetDB` in the VS Code Extensions view, or run:
 

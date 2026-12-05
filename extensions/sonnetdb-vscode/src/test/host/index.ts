@@ -77,7 +77,7 @@ export async function run(): Promise<void> {
   await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
 }
 
-/** 在真实 Extension Host 调用导航命令，拦截外部开启以避免浏览器或网络副作用。 */
+/** 在真实 Extension Host 调用导航命令，拦截 Webview 创建以避免浏览器或网络副作用。 */
 async function verifyWorkbenchCommand(): Promise<void> {
   const profile: SonnetDbConnectionProfile = {
     id: 'wb16-host', label: 'Workbench Host fixture', kind: 'remote',
@@ -102,47 +102,44 @@ async function verifyWorkbenchCommand(): Promise<void> {
     { node: { ...base, kind: 'backup', backupStatus: null }, model: 'backup', routeNode: 'backup-status' },
     { node: { kind: 'database', profile, name: database, active: false } },
   ];
-  const descriptor = Object.getOwnPropertyDescriptor(vscode.env, 'openExternal');
-  assert.ok(descriptor?.configurable || descriptor?.writable, 'Extension Host openExternal must be replaceable for side-effect-free command evidence.');
-  const original = vscode.env.openExternal;
-  const captured: string[] = [];
-  const replacement = async (uri: vscode.Uri): Promise<boolean> => {
-    captured.push(uri.toString(true));
-    return true;
-  };
+  const descriptor = Object.getOwnPropertyDescriptor(vscode.window, 'createWebviewPanel');
+  assert.ok(descriptor?.configurable || descriptor?.writable, 'Extension Host createWebviewPanel must be replaceable for side-effect-free command evidence.');
+  const original = vscode.window.createWebviewPanel;
+  const captured: Array<{ panel: vscode.WebviewPanel }> = [];
+  const replacement: typeof original = ((...args: Parameters<typeof original>) => {
+    const panel = original(...args);
+    captured.push({ panel });
+    return panel;
+  }) as typeof original;
   const deadline = Date.now() + 30_000;
   try {
     if (descriptor.configurable) {
-      Object.defineProperty(vscode.env, 'openExternal', { configurable: true, enumerable: descriptor.enumerable, writable: true, value: replacement });
+      Object.defineProperty(vscode.window, 'createWebviewPanel', { configurable: true, enumerable: descriptor.enumerable, writable: true, value: replacement });
     } else {
-      (vscode.env as { openExternal: typeof original }).openExternal = replacement;
+      (vscode.window as { createWebviewPanel: typeof original }).createWebviewPanel = replacement;
     }
     assert.equal(fixtures.length, 13);
     for (const fixture of fixtures) {
       assert.ok(Date.now() < deadline, 'Workbench command fixtures exceeded the 30-second bound.');
       const before = captured.length;
       await withTimeout(vscode.commands.executeCommand('sonnetdb.openWorkbench', fixture.node), Math.max(1, deadline - Date.now()));
-      assert.equal(captured.length, before + 1, 'Selected resource must call openExternal exactly once.');
-      const value = captured[before];
-      const url = new URL(value);
+      assert.equal(captured.length, before + 1, 'Selected resource must create one embedded Workbench panel.');
+      const panel = captured[before].panel;
+      const html = panel.webview.html;
+      assert.match(html, /window\.__SONNETDB_WEBVIEW_CONFIG__/u, 'Embedded Workbench panel must bootstrap the compiled Web Admin.');
+      assert.match(html, /<script[^>]+src=/u, 'Embedded Workbench panel must load the compiled Web Admin script.');
       const selectedDatabase = fixture.node.kind === 'database' ? fixture.node.name : 'database' in fixture.node ? fixture.node.database : undefined;
-      assert.equal(url.pathname, '/proxy/sonnet/admin/app/sql');
-      assert.equal(url.searchParams.get('database'), selectedDatabase);
-      assert.notEqual(url.searchParams.get('database'), profile.defaultDatabase);
-      assert.equal(url.searchParams.get('model'), fixture.model ?? null);
-      assert.equal(url.searchParams.get('node'), fixture.routeNode ?? null);
-      assert.equal(url.searchParams.get('tool'), fixture.model && !['index', 'backup'].includes(fixture.model) ? fixture.model : null);
-      assert.equal(url.hash, '');
-      assert.deepEqual([...url.searchParams.keys()].sort(), fixture.model
-        ? (['index', 'backup'].includes(fixture.model) ? ['database', 'model', 'node'] : ['database', 'model', 'node', 'tool'])
-        : ['database']);
-      assert.equal(value.includes('must-not-forward'), false, 'Credentials, SQL and hash from the connection must not escape.');
+      const expectedRoute = `/proxy/sonnet/admin/app/sql?database=${encodeURIComponent(selectedDatabase ?? '')}`
+        + (fixture.model ? `&model=${encodeURIComponent(fixture.model)}&${fixture.model && !['index', 'backup'].includes(fixture.model) ? `tool=${encodeURIComponent(fixture.model)}&` : ''}node=${encodeURIComponent(fixture.routeNode ?? '')}` : '');
+      assert.ok(html.includes(`"initialRoute":${JSON.stringify(expectedRoute)}`), 'Embedded Web Admin should receive the selected database and resource route.');
+      assert.equal(html.includes('must-not-forward'), false, 'Credentials, SQL and hash must not escape into the Web Admin bootstrap.');
+      panel.dispose();
     }
   } finally {
-    if (descriptor.configurable) Object.defineProperty(vscode.env, 'openExternal', descriptor);
-    else (vscode.env as { openExternal: typeof original }).openExternal = original;
+    if (descriptor.configurable) Object.defineProperty(vscode.window, 'createWebviewPanel', descriptor);
+    else (vscode.window as { createWebviewPanel: typeof original }).createWebviewPanel = original;
   }
-  assert.equal(vscode.env.openExternal, original, 'openExternal must be restored after command evidence.');
+  assert.equal(vscode.window.createWebviewPanel, original, 'createWebviewPanel must be restored after command evidence.');
 }
 
 async function withTimeout<T>(promise: Thenable<T>, milliseconds: number): Promise<T> {

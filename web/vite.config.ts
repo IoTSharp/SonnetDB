@@ -27,7 +27,8 @@ const target =
       : 'http://localhost:5080';
 
 export default defineConfig(({ mode }) => {
-  const base = normalizeWebBasePath(env.SONNETDB_WEB_BASE_PATH);
+  const vscodeWebview = env.VITE_VSCODE_WEBVIEW === 'true';
+  const base = vscodeWebview ? './' : normalizeWebBasePath(env.SONNETDB_WEB_BASE_PATH);
   const useHttps = mode !== 'e2e';
   if (useHttps) {
     if (!fs.existsSync(baseFolder)) {
@@ -58,7 +59,9 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       target: 'es2022',
-      outDir: 'dist',
+      outDir: vscodeWebview
+        ? path.resolve(fileURLToPath(new URL('../extensions/sonnetdb-vscode/web-admin', import.meta.url)))
+        : 'dist',
       emptyOutDir: true,
       sourcemap: false,
       rollupOptions: {

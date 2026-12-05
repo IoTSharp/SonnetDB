@@ -11,6 +11,7 @@
 import { onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
+import { vscodeFetch } from '@/bridge/vscodeBridge';
 
 const route = useRoute();
 const router = useRouter();
@@ -51,7 +52,7 @@ function readFragment(key: string): string | null {
 
 async function redeemTicket(apiBaseUrl: string, ticket: string): Promise<OpenTicketCredential | null> {
   try {
-    const response = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/v1/managed-instances/open-ticket/redeem`, {
+    const response = await vscodeFetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/v1/managed-instances/open-ticket/redeem`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

@@ -13,3 +13,4 @@ ROADMAP.md
 dist/**
 scripts/**
 language-server/*.pdb
+web-admin/**/*.map

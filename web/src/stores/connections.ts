@@ -13,6 +13,7 @@ import {
 
 export type ConnectionKind = 'managed-local' | 'remote';
 import { previewEnabled } from '@/preview/policy';
+import { vscodeFetch } from '@/bridge/vscodeBridge';
 
 export interface ConnectionProfile {
   id: string;
@@ -217,7 +218,7 @@ export const useConnectionsStore = defineStore('connections', () => {
     let health: ConnectionHealth;
     try {
       const baseUrl = normalizeBaseUrl(profile.baseUrl);
-      const response = await fetch(`${baseUrl === '/' ? '' : baseUrl}/healthz`, {
+      const response = await vscodeFetch(`${baseUrl === '/' ? '' : baseUrl}/healthz`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
         signal: controller.signal,
