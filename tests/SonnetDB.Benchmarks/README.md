@@ -83,6 +83,24 @@ dotnet run --project eng/benchmarks/run-benchmarks/run-benchmarks.csproj -- --fi
 dotnet run -c Release --project tests/SonnetDB.Benchmarks -- --filter '*FullTextBlockReadBenchmark*'
 ```
 
+### M42-H01 关系热点写本机基线
+
+先构建 Release。为微试和正式采样分别指定一个新输出目录。
+
+```powershell
+dotnet build tests/SonnetDB.Benchmarks/SonnetDB.Benchmarks.csproj -c Release
+dotnet tests/SonnetDB.Benchmarks/bin/Release/net11.0/SonnetDB.Benchmarks.dll --m42-hot-write-baseline --quick --output artifacts/m42-hot-write-quick
+dotnet tests/SonnetDB.Benchmarks/bin/Release/net11.0/SonnetDB.Benchmarks.dll --m42-hot-write-baseline --output artifacts/m42-hot-write-local
+```
+
+微试以单客户端运行五个场景，每个场景 8 个请求，全次预算 10 秒。正式采样每个场景运行 1 次单客户端对照和 3 次四客户端短基线，每次 256 个请求，单组预算 30 秒，全次预算 15 分钟。Ctrl+C 请求取消。用带进程树回收的外层超时约束正在执行的同步 I/O。
+
+场景 A 并发更新同键计数与库存，账本记录库存不足返回的零影响行数。B 使用同表异键，C 使用同库独立表，D 使用不同数据库。混合场景将热点写、普通键读写和一次并发 Checkpoint 放到同一测量窗口。各场景使用新建 LSM 数据库及逐写 WAL 同步。运行时直接调用嵌入式 SQL，测量包括解析、绑定和 SQL 诊断开销。
+
+每组 JSON 保存请求 SQL、目标、客户端、开始偏移、耗时、影响行数或读值、错误、适用 SQL 指标，以及实际值和预期值。使用 `summary.json` 中的吞吐和 nearest-rank P50/P95/P99 可对照原始请求耗时复算。混合流量按 `plan.operation` 和 `plan.key` 重算普通流量延迟。独立的维护操作包含在测量窗内，请求分母只计客户端请求。进程工作集峰值为进程生命周期峰值。
+
+`configuration.json` 包含程序集 SHA-256、机器和持久性配置、观测缺口及阈值清单。业务性能阈值仍为 `NOT_READY`。Server 准入、开放到达率、目标机容量、生产负载和恢复由各自的验收保留。
+
 ### 2. 单独管理 Docker 环境
 
 只构建并启动外部数据库/服务端：

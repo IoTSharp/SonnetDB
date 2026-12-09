@@ -4,11 +4,11 @@
 
 ## 1. 产品判断
 
-SonnetDB 的三个管理面不应做成三个独立产品，也不应把 VS Code 变成完整 Web Admin。统一的目标是：
+SonnetDB 的三个管理面共享资源、权限、工作区与结果合同。
 
 > 一套资源模型、权限合同、工作区语义、结果呈现和设计令牌；三个宿主外壳，分别服务治理、桌面运维和开发者查询。
 
-统一的是数据与交互语义，宿主可以不同。Web Admin/Studio 使用 Vue 工作台，VS Code 使用 Remote-first 的扩展宿主和 Webview；两者共享类型、API 客户端、状态语义、快捷键命名、主题令牌和测试夹具，不强行共享一个 DOM 树。
+Web Admin 和 Studio 使用 Vue 工作台。VS Code 0.4.2 保留扩展侧的连接、Explorer 和开发者工具，并把 Web Admin 加载到独立 Webview。Webview 通过当前连接桥接请求，Copilot SQL 工具保留只读范围。干净安装、真实 Server 旅程和三宿主候选仍分别取证。[扩展路线](../../extensions/sonnetdb-vscode/ROADMAP.md)
 
 当前 M29 已交付全局外壳、Explorer、结果/历史/审批、八模型工作台、Studio bridge 和 VS Code 只读子集。本里程碑负责把这些能力整理为可发布的产品线，补齐九模型一致性、三面边界、AI/MCP 入驻和真实发布证据。
 
@@ -165,7 +165,7 @@ studio-host-shell    Web Admin + native bridge + Managed Local
 vscode-shell         Remote-first Explorer + SQL/LSP + 开发者 AI
 ```
 
-以下是用户确认原型后的迁移候选，不是当前下一步开发指令：将 `web/src/utils/managementExplorer.ts` 包装为 ResourceDescriptor/Capability Registry，保留当前 key 兼容；`web/src/components/ManagementExplorerSidebar.vue`、`SqlQueryWorkspace.vue`、`WorkbenchResultPanel.vue`、`WriteApprovalPanel.vue`、`WorkbenchHistoryDrawer.vue` 和 `CopilotDock.vue` 作为第一批共享组件候选。设计令牌从现有 `docs/design/m29-workbench-redesign/design-system.md` 与 `web/src/styles/studio-workbench.css` 抽取为 JSON/CSS/VS Code 可消费的版本化资产。结果模型要从当前一次性 rows payload 演进为 `{ columns, rows, cursor, hasMore, truncated, metrics, error }`，再按服务端能力接 continuation 和虚拟网格；VS Code 只消费 contracts/core/tokens 与自身 Webview 适配器，不复制 Vue 页面。
+历史迁移设计包括 ResourceDescriptor/Capability Registry、共享组件与版本化主题令牌，并计划扩展结果模型以支持 continuation 和虚拟网格。现行 VS Code 0.4.2 Webview 复用编译后的 Vue 工作台。后续分别验证 API 桥接、扩展原生入口及真实宿主中的共享合同。
 
 发布统一品牌为 **SonnetDB Workbench**，三个发行物分别为 **SonnetDB Web Admin**（Web 静态资源/容器）、**SonnetDB Studio**（Windows 安装包，后续再评估跨平台宿主）和 **SonnetDB for VS Code**（VSIX）。三者使用同一版本号、API/MCP contract version、`uiContractVersion`、`server capabilities`、`capabilities.json` 和兼容矩阵，分别产出 Web 静态资源、Studio 安装包、VSIX 与 CLI/MCP 资产；每个宿主独立签名、安装和取证。任何一个宿主未通过自己的安装或 Electron/Extension Host 验证，都不能把三面整体标成发布完成。
 

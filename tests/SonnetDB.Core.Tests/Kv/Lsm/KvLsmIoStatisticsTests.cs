@@ -21,6 +21,8 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
             AssertZero(engine.GetStats());
 
             engine.Apply([KvBatchMutation.Put("key"u8.ToArray(), "first"u8.ToArray())], deadline.Token);
+            long walAfterFirstApply = engine.GetStats().CompletedWalRecordBytes;
+            Assert.True(walAfterFirstApply > 0);
             engine.Flush(deadline.Token);
             long firstBytes = engine.GetStats().BytesByLevel.Sum();
             Assert.True(firstBytes > 0);
@@ -44,6 +46,7 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
             Assert.Equal(0, cleared.BytesByLevel.Sum());
             Assert.Equal(after.CompletedFlushOutputBytes, cleared.CompletedFlushOutputBytes);
             Assert.Equal(after.CompletedCompactionOutputBytes, cleared.CompletedCompactionOutputBytes);
+            Assert.True(cleared.CompletedWalRecordBytes >= walAfterFirstApply);
             engine.Apply([KvBatchMutation.Put("retained"u8.ToArray(), "value"u8.ToArray())], deadline.Token);
             engine.Flush(deadline.Token);
         }
@@ -51,6 +54,25 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
         using KvLsmEngine reopened = KvLsmEngine.Open(_root, Options());
         AssertZero(reopened.GetStats());
         Assert.Equal("value"u8.ToArray(), reopened.Get("retained"u8, deadline.Token)!.Value.ToArray());
+        Assert.Equal(0, reopened.GetStats().CompletedWalRecordBytes);
+    }
+
+    /// <summary>普通 mutation batch 与范围删除 batch 都计入成功追加的 WAL 记录字节。</summary>
+    [Fact]
+    public void WalRecordBytes_CountsMutationAndRangeBatches()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using KvLsmEngine engine = KvLsmEngine.Open(_root, Options());
+
+        engine.Apply([
+            KvBatchMutation.Put("a"u8.ToArray(), "one"u8.ToArray()),
+            KvBatchMutation.Put("b"u8.ToArray(), "two"u8.ToArray())], deadline.Token);
+        long afterMutation = engine.GetStats().CompletedWalRecordBytes;
+        Assert.True(afterMutation > 0);
+
+        engine.DeleteRange("a"u8.ToArray(), "z"u8.ToArray(), deadline.Token);
+        long afterRange = engine.GetStats().CompletedWalRecordBytes;
+        Assert.True(afterRange > afterMutation);
     }
 
     /// <summary>
@@ -180,7 +202,7 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
         Assert.Equal("value"u8.ToArray(), reopened.Get("key"u8, deadline.Token)!.Value.ToArray());
     }
 
-    /// <summary>取消在取得 flush 许可前终止作业，不累计成功字节；之后仍可完整刷盘。</summary>
+    /// <summary>取消在取得 flush 许可前终止作业；已成功追加的 WAL 记录仍保留计量，之后仍可完整刷盘。</summary>
     [Fact]
     public void CancelledFlush_DoesNotCountUntilCompleted()
     {
@@ -190,7 +212,10 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         Assert.Throws<OperationCanceledException>(() => engine.Flush(cancelled.Token));
-        AssertZero(engine.GetStats());
+        Assert.True(engine.GetStats().CompletedWalRecordBytes > 0);
+        Assert.Equal(0, engine.GetStats().CompletedFlushOutputBytes);
+        Assert.Equal(0, engine.GetStats().CompletedCompactionInputBytes);
+        Assert.Equal(0, engine.GetStats().CompletedCompactionOutputBytes);
         engine.Flush(deadline.Token);
         Assert.True(engine.GetStats().CompletedFlushOutputBytes > 0);
     }
@@ -224,6 +249,7 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
         Assert.Equal(0, stats.CompletedFlushOutputBytes);
         Assert.Equal(0, stats.CompletedCompactionInputBytes);
         Assert.Equal(0, stats.CompletedCompactionOutputBytes);
+        Assert.Equal(0, stats.CompletedWalRecordBytes);
     }
 
     /// <summary>只删除本测试拥有的数据目录。</summary>

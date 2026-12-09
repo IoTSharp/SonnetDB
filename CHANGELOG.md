@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+### 路线与验证
+
+- 路线图按 `main@e48f48d9` 重新核对实现状态。已交付的排序、分批迁移、关系统计聚合、KV 旧格式拒绝、M20 scheduled 观察、VS Code 0.4.2、KV 有序快照、在线索引和图片索引切片已补回对应条目。固定硬件、物理掉电、现场、安装、公开 Catalog 和 168 小时长稳统一登记在 ENV-00～ENV-06，不阻断普通代码切片。
+- 新增 M42-H01 关系热点写基准入口，使用生产 `SqlExecutor` 覆盖同键、同表异键、同库跨表、跨库和混合读写，输出逐请求结果账本、最终行对账、SQL 锁/WAL 指标、资源采样和 `NOT_READY` 阈值清单。首轮本机基线已完成，最终性能门槛和 Server/固定硬件资格仍独立验收。
+- KV-LSM 容量报告新增当前会话成功追加 WAL 记录的累计字节字段，报告 schema 升至 1.3。普通 mutation 和范围删除、取消后的已追加记录、轮转前后和重开归零均有定向回归。该字段与 SST、MANIFEST、CURRENT、设备 I/O 及完整写放大保持分层，不关闭 G3 原规模门禁。
+
 ### VS Code 扩展
 
 - 发布 `iotsharp.sonnetdb-vscode` `0.4.2`，在 VS Code Webview 内嵌完整 Web Admin，并增加 Copilot 的只读 SQL 工具和 Codex、Claude Code、GitHub Copilot 能力映射。

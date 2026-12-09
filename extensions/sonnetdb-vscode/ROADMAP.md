@@ -1,6 +1,6 @@
 # SonnetDB VS Code Extension Roadmap
 
-This roadmap tracks the existing extension and its remaining work. Audit on 2026-11-11: #99–#107 describe delivered implementation slices; #108 retains its package/host evidence boundary. The M47 extension candidate is a separate delivery from the historical 0.4.x Marketplace baseline. Current repository priorities are in [ROADMAP](../../ROADMAP.md#当前推进顺序); per-host findings are in the [ecosystem audit](../../docs/audits/roadmap-audit-20261111/ecosystem.md). No current Marketplace installation or browser run was repeated in this audit.
+The Marketplace VSIX for 0.4.2 was read back anonymously on 2026-12-09. It embeds Web Admin in a Webview and adds the Copilot read-only SQL tool and per-database MCP configuration for Codex and Claude Code. Clean installation and the M47 three-host journeys retain their own validation entries. [Repository priorities](../../ROADMAP.md#当前推进顺序) · [Validation milestones](../../docs/roadmap-environment-validation.md)
 
 Status legend: `✅` complete, `🟡` partial or external evidence pending, `🚧` in progress, `📋` planned, `⏳` awaiting verification, `❌` blocked or failed, `⏸️` paused, `❓` unknown.
 
@@ -38,7 +38,7 @@ Core goals:
 | #105 | Managed local mode: start/stop SonnetDB server for a selected data root, port detection, bootstrap flow | ✅ Implemented |
 | #106 | Productivity features: create-measurement wizard, bulk import flow, starter snippets, open help from editor context | ✅ Implemented |
 | #107 | Language-service sidecar: SQL diagnostics, hover, richer completion, explain and repair hooks | ✅ Implemented: packaged C# parser diagnostics, TypeScript fallback, signature help, delimiter quick fixes, and JSON-RPC 2.0 over standard LSP framing |
-| #108 | Packaging and release: tests, CI, VSIX build, Marketplace metadata, docs, screenshots | 🟡 `0.4.0` is published and verified on Marketplace; `0.4.1` refreshes the end-user guide and canonical brand assets; final Electron screenshots remain |
+| #108 | Packaging and release: tests, CI, VSIX build, Marketplace metadata, docs, screenshots | 🟡 0.4.2 Marketplace VSIX readback passed. Clean installation, final Electron screenshots and the M47 host matrix remain open. |
 
 ## First wave acceptance criteria
 
@@ -75,7 +75,7 @@ It is complete when:
 
 ## M29 #259 extension bridge
 
-The M29 #259 slice extends this roadmap without turning VS Code into the full Web Admin workbench:
+The original M29 #259 slice used native extension commands and panels.
 
 - 🟡 consumes #245 management metadata for KV, vector, full-text, and MQ
 - 🟡 adds read-only preview commands for KV scan and MQ browse
@@ -84,7 +84,7 @@ The M29 #259 slice extends this roadmap without turning VS Code into the full We
 - ✅ reuses the Query Result panel for multi-model previews
 - ✅ keeps write operations and governance workflows in Web Admin / Studio
 
-The `0.3.0` follow-up adds read-only Object Bucket browsing and instance/MQ runtime snapshots. `0.4.0` adds a read-only GEOPOINT Trajectory result view without widening the extension's server contracts or write surface. `0.4.1` is a Marketplace presentation patch that moves contributor material out of the published README and synchronizes the extension icons with the canonical SonnetDB logo. Object writes, retention, lifecycle, quota, and MQ governance stay in Web Admin / Studio.
+The 0.3.0 follow-up added read-only Object Bucket browsing and instance/MQ runtime snapshots. Version 0.4.0 added a read-only GEOPOINT Trajectory result view, and 0.4.1 updated the published guide and icons. Version 0.4.2 adds the Web Admin Webview alongside the native extension commands. The embedded workbench uses the Server's existing permission and approval contracts.
 
 ## Notes on local mode
 

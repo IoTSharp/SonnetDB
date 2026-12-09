@@ -28,11 +28,12 @@ public sealed class KvLsmCapacityBenchmarkTests : IDisposable
         Assert.Equal(report.RunId, saved.RunId);
         Assert.Equal(engine, saved.Options.Engine);
         Assert.Equal(entries, saved.Options.Entries);
-        Assert.Equal("1.2", saved.SchemaVersion);
+        Assert.Equal("1.3", saved.SchemaVersion);
         if (engine == KvStorageEngine.Lsm)
         {
             Assert.NotNull(saved.CompletedLsmIo);
             Assert.True(saved.CompletedLsmIo.FlushOutputBytes > 0);
+            Assert.True(saved.CompletedLsmIo.WalRecordBytes > 0);
             Assert.Equal(report.CompletedLsmIo, saved.CompletedLsmIo);
             Assert.Contains("not total write amplification", saved.CompletedLsmIo.Scope, StringComparison.Ordinal);
         }

@@ -1,6 +1,6 @@
 # SonnetDB 路线与里程碑总索引
 
-2026-11-27（Asia/Shanghai）按当前源码和 5.2.0 发行说明更新已实现切片及待验项。[根 ROADMAP](../ROADMAP.md#当前推进顺序) 维护全仓排序，本页维护里程碑归属和证据入口。历史核查见 [2026-11-11 路线审计](audits/roadmap-audit-20261111/README.md)。
+2026-12-09（Asia/Shanghai）按 main@e48f48d9 核对近期实现、发行物和验证边界。[根 ROADMAP](../ROADMAP.md#当前推进顺序) 维护全仓排序，本页维护里程碑归属与证据入口。历史核查见 [2026-11-11 路线审计](audits/roadmap-audit-20261111/README.md)。
 
 M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线。下表的“指定研发完成”只指原合同的代码和历史适用验证；本轮全量盘点不等于重跑所有历史测试或逐行证明每段源码。按域深查和只做历史/入口对账的范围在报告中分开记录。原始历史见[roadmap-history](roadmap-history.md)与[CHANGELOG归档](../CHANGELOG.md#roadmap-completed-archive-2026-09-21)。
 
@@ -25,15 +25,15 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | M14 | SonnetDB Copilot：MCP 工具 + 知识库 + 智能体 | 🟡 | MCP/Copilot/知识库与真实入口已有 | 真实provider/质量/双网/宿主；接M27/M44 |
 | M15 | 地理空间类型与轨迹分析 | ✅ 指定研发 | 空间/轨迹基础实现已归档 | 规模、权限、真实设备旅程接M36/M42 |
 | M16 | Copilot 产品化升级（嵌入式 AI 助手 UX） | ✅ 指定研发 | Copilot产品化切片已归档 | 新治理/宿主/质量接M27/M44/M47 |
-| M17 | 可观测性与运行时可见性 | ✅ 指定研发 | 日志/指标/观测入口已归档 | 全链路资源归属与SLO接M42 |
-| M18 | VS Code数据库扩展 | ✅ 指定研发 | 旧VS Code #99～#107实现 | #108证据与M47新候选分别验收 |
-| M19 | 生态适配底座（关系/KV/对象/大量measurement） | 🟡 | 关系/KV/对象与容量runner已有 | 代码/runner/verifier按能力路线；固定四档容量、Demo/现场恢复和硬件身份见[环境路线](roadmap-environment-validation.md) |
-| M20 | 多模能力对齐与Parity | 🟡 | harness/适配器/CI已有 | 同候选原始证据及七天scheduled；skip不计pass |
+| M17 | 可观测性与运行时可见性 | ✅ 指定研发 | 日志、指标和九模型只读探测接入 Prometheus 与 Web Admin | 全链路资源归属与 SLO 接 M42。Grafana Catalog 签名和公开安装归 ENV-06。 |
+| M18 | VS Code数据库扩展 | ✅ 指定研发 | #99～#107 及独立 0.4.2 Web Admin 嵌入版 | #108 截图证据与 M47 三宿主矩阵分别验收。 |
+| M19 | 生态适配底座（关系/KV/对象/大量measurement） | ✅ 指定研发 | 关系/KV/对象及四档容量 runner/verifier 已交付 | 固定四档容量、Demo/现场恢复和硬件身份归[验证里程碑](roadmap-environment-validation.md)。 |
+| M20 | 多模能力对齐与Parity | 🟡 | harness、适配器与 CI 已有。2026-11-24～30 UTC scheduled 观察 READY 7/7 | 同一发行候选的原始证据仍独立验收。[验证里程碑](roadmap-environment-validation.md#当前状态) |
 | M21 | Document Store单机升级 | ✅ 指定研发 | 已声明Document单机子集 | 不含MongoDB wire；容量/TTL恢复接M25 |
 | M22 | 上层应用候选（沿用原归属） | 📋 条件 | 应用候选保留，未据此扩展引擎 | 按业务价值单独冻结，不作为引擎隐含必选 |
 | M23 | 搜索与向量引擎合并 | ✅ 工程合并 | FullText/Vector并入Core，VectorData入Data | 质量/Recall/容量/预算接M35/M36/M42 |
 | M24 | Studio管理体验/Document管理面 | ✅ 指定研发 | Document等管理实现已归档 | 真实三面宿主与安装接M29/M47 |
-| M25 | Document验收、文档与发布治理 | 🟡 | 容量/soak工具与文档已有 | million/ten-million、attestation与完整恢复见[环境路线](roadmap-environment-validation.md) |
+| M25 | Document验收、文档与发布治理 | ✅ 容量工具 | 容量/soak 工具、verifier 与文档已有 | MongoDB 参考对拍接 M20。百万/千万目标容量、硬件 attestation 和目标环境恢复归[验证里程碑](roadmap-environment-validation.md)。 |
 | M26 | 连接器路线独立化 | ✅ 旧合同研发 | 旧C ABI与语言绑定基线 | M49新纯Frame/embedded矩阵另验 |
 | M27 | Copilot/Provider治理与多端 | 🟡 | Provider/profile/双网/Studio本地切片 | 真实模型质量/成本、IdP、现场宿主 |
 | M28 | 可靠性、并发正确性与热路径加固 | ✅ 指定研发 | 既定可靠性/并发/热路径修复归档 | 后续LSM/新故障交错不能由旧测试免验 |
@@ -49,15 +49,15 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | M38 | SQL存储过程与触发器 | ✅ 指定研发 | 存储过程与触发器首版 | 触发器v2归M39；完整外部方言未承诺 |
 | M39 | SQL触发器第二版 | 🟡 | 触发器v2及本地成本/恢复切片 | deferred/outbox混合DML长期尾延迟 |
 | M40 | 原生属性图 | 🟡 Beta | 原生图/SQL/PGQ/本地evaluator | 原规模/外部对拍/AOT/Couplet/168小时见[环境路线](roadmap-environment-validation.md) |
-| M41 | 查询规划器与成本 | 🟡 | 规划器、下推、`TopN`、`SqlSpillSorter`、精确单表计数及主键前缀分组计数 | 定位 measurement 排序前物化和完整结果流式交付，按同语料核对结果与入口资源用量。[GH-Issue #440](https://github.com/IoTSharp/SonnetDB/issues/440) |
-| M42 | 九模型有界执行与性能 | 🟡 | 请求预算、Top-K、结果准入、单份密封 MemTable、按桶合并 | 端到端 pull、进程预算、冷读和前后台竞争待验。固定硬件和长稳见[环境路线](roadmap-environment-validation.md)。 |
+| M41 | 查询规划器与成本 | 🟡 | 规划器、下推、TopN、外排、精确计数。#440 已交付直接 measurement 时间归并、直接关系表外排及适用入口的完整流式消费 | #440 以外查询形态的 pull、共享预算与同语料资源证据继续推进。[GH-Issue #440](https://github.com/IoTSharp/SonnetDB/issues/440) |
+| M42 | 九模型有界执行与性能 | 🟡 | 请求预算、按库 SQL 准入、Top-K、单份密封 MemTable、按桶合并 | 热点写 H01～H07A、端到端 pull、进程预算、冷读与前后台竞争。固定硬件和长稳归[验证里程碑](roadmap-environment-validation.md)。 |
 | M43 | 十四能力与生态总收口 | 🟡 | 本地CDC/窗口/订阅/DLQ/outbox/receipt | 远程/schema/冲突、组合恢复、完整旅程与发布证据 |
 | M44 | AI应用与可治理推理 | 🟡 / 🚧 | A01～A05底座/切片，A06/A07在验 | 真实应用质量/成本/治理；A08～A10条件/后续 |
-| M45 | 聚合与持续计算深化 | 🟡 | C01/C06/C08局部；既有Merge/窗口 | 版本化state、retract、增量物化与批流等价 |
+| M45 | 聚合与持续计算深化 | 🟡 | #437 关系统计聚合覆盖 C01/C06/C08 的部分合同，另有 TAG/time 分组及数值窗口 | 完整类型和成本矩阵、版本化 state、retract、增量物化与批流等价。 |
 | M46 | 存储编码与执行成本 | 🟡 | S02/S06/S09局部：Int64Rle/guard/v7 | 自适应/范围解码/资源与统一成本证据 |
-| M47 | 统一管理工作台与三面发布 | 🟡 | P01～P08限定candidate12 R1 Web完成 | Studio/VSCode/三面正式版与完整模型动作 |
+| M47 | 统一管理工作台与三面发布 | 🟡 | P01～P08 限定 candidate12 R1 Web 完成。独立 VS Code 0.4.2 已有内嵌 Web Admin 与只读 SQL 工具 | Studio 当前候选、VS Code 剩余宿主旅程、三面正式版与完整模型动作。 |
 | M48 | 单机日志与事件分析 | 📋 | 日志R1设计，已有基础可复用 | L01～L20A代码候选未交付；L20B环境资格转[环境路线](roadmap-environment-validation.md)；L21～L24条件项 |
-| M49 | 连接器、嵌入式与九模型访问 | 🟡 | C01 完成。已有 Protocol/.NET、SQL raw 多帧、typed KV 和受支持的远程 EF DML 批处理 | 真实新语言 HTTP/2/TLS、各模型 typed 覆盖、公开包和独立消费者按批验收。 |
+| M49 | 连接器、嵌入式与九模型访问 | 🟡 | C01 完成。已有 Protocol/.NET、SQL raw 多帧、typed KV、各语言 codec/终态底座、#440 局部读取和受支持的远程 EF DML 批处理 | 真实新语言 HTTP/2/TLS、各模型 typed 覆盖、端到端预算、公开包和独立消费者按批验收。 |
 | M50 | 时序ms/us/ns无损精度 | 📋 | T01～T27/T30A能力候选规划，现measurement仍ms | 库级持久单位、无损链路、迁移与恢复；T28/T29/T30B/T32环境资格见[环境路线](roadmap-environment-validation.md) |
 | M51 | WorkBuddy生态与生命周期 | 🟡 | 0.2.0包文案与主线43工具；历史资料/脚本 | 平台/HTTPS/真实宿主、独立运维及各资产审核 |
 
@@ -68,7 +68,7 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | 路线/ID | 当前判定 | 权威入口与残余 |
 | --- | --- | --- |
 | KV-LSM K1～K6、K8 | ✅ 源码已接线 | [设计](design/kv-lsm-storage-engine.md)；默认LSM/打开迁移已存在，旧阶段叙述不再代表当前实现。 |
-| KV-LSM K7与G1～G12 | 🟡 | 共享批次/计数/维护/回滚/Version备份已有；计量负载、原规模、旧二进制、随机故障按能力路线验，固定硬件/掉电/长稳转[环境路线](roadmap-environment-validation.md)。 |
+| KV-LSM K7与G1～G12 | 🟡 | 共享批次、计数、维护、回滚和 Version 备份已有。G3 已新增当前会话 WAL 记录字节计量和 schema 1.3 报告字段。G10 已验证同布局两表一次 WAL 同步，G12 已复验旧 reader/writer 拒绝和持久化阶段恢复。完整写放大、原规模及随机强杀门禁继续推进，固定硬件、掉电、长稳归[验证里程碑](roadmap-environment-validation.md)。 |
 | 时序 P0-3～P0-5 / T1～T3 | T1 ✅，T2 📋，T3 🟡 | 默认整点恢复和可选 MemTable/WAL 重复点策略已有。分区/TTL、跨段和历史重复点合同仍待确定。见[时序设计](design/time-series-write-partition-duplicates-decisions.md)。 |
 | V45-X01/X02 | 🟡 / 🚧 | M41/M42/M49的端到端读取、总预算、公平准入；已有opt-in/单请求限制不等于全进程硬上限。 |
 | V45-X03 | 📋 新远程增量 | 本地CDC/桥接已实现；远程/schema/冲突/离线合同待交付，不称HA。 |
@@ -76,6 +76,7 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | V45-X05/X06 | 🟡 / 🚧 | 全文/向量/对象/各端真实正确性、质量、容量及原始证据；先修当前接口缺口。 |
 | V45-X07 | 📋 条件 | fencing/单写者/日志缺口/RPO/RTO先定义；不承诺复制/自动failover。 |
 | V45-X08 | 📋 | 设备/业务实体模板与已有关系/measurement合同复用，不增加原生模型。 |
+| V45-X09 / M42-H01～H07A | 🚧 | 先测关系热点写的四类对照及逐请求语义，再做有界准入、锁控制与提交。H03～H07A 维持既定依赖。[热点写专题](design/m42-relational-hot-write-concurrency.md) |
 | M42-H07A/H07B | H07A代码候选 / H07B环境资格 | [热点并发专题](design/m42-relational-hot-write-concurrency.md)；H07A保留代码/过载/崩溃合同，H07B固定硬件、Demo/现场和168小时转[环境路线](roadmap-environment-validation.md)。 |
 | MM9 | 历史已验证研发 | 治理/恢复底座归档；后续证据统一回M36/M42/M43，不新开同名功能。 |
 | SonnetMQ四阶段 | MVP已实现，其余部分 | [MQ路线](sonnetmq-roadmap.md)；默认OS flush、至少一次与实例范围公开，ring buffer等仅按实测收益选择。 |

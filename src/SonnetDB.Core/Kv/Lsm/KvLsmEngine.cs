@@ -118,7 +118,8 @@ internal sealed record KvLsmEngineOptions
 /// <param name="CompletedFlushOutputBytes">本次打开后成功发布的 flush SST 文件累计字节数；回收文件不扣减，重开归零。</param>
 /// <param name="CompletedCompactionInputBytes">本次打开后成功发布的非 trivial compaction 输入 SST 文件累计大小，不是实际设备读取字节。</param>
 /// <param name="CompletedCompactionOutputBytes">本次打开后成功发布的非 trivial compaction 输出 SST 文件累计字节数。</param>
-/// <remarks>累计值不包括恢复打开阶段、失败作业、WAL、manifest、目录元数据和设备内部写入，不能作为完整物理写放大。</remarks>
+/// <param name="CompletedWalRecordBytes">本次打开后成功追加到 WAL 的记录头与记录体累计字节数。</param>
+/// <remarks>累计值不包括恢复打开阶段、失败作业、manifest、目录元数据和设备内部写入，不能作为完整物理写放大。</remarks>
 internal sealed record KvLsmEngineStats(
     long LastSequence,
     int ImmutableMemTables,
@@ -130,7 +131,8 @@ internal sealed record KvLsmEngineStats(
     IReadOnlyList<long> BytesByLevel,
     long CompletedFlushOutputBytes,
     long CompletedCompactionInputBytes,
-    long CompletedCompactionOutputBytes);
+    long CompletedCompactionOutputBytes,
+    long CompletedWalRecordBytes);
 
 /// <summary>
 /// 单个 KV-LSM 实例：WAL + 活跃/不可变 memtable + 版本集管理的 SST，提供原子批量写、O(1) 快照、
@@ -195,6 +197,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     private long _completedFlushOutputBytes;
     private long _completedCompactionInputBytes;
     private long _completedCompactionOutputBytes;
+    private long _completedWalRecordBytes;
     private Exception? _fault;
     private bool _disposed;
 
@@ -781,6 +784,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             WaitForWriteBudgetLocked(cancellationToken);
 
             long sequence;
+            long walLengthBefore = _wal.Length;
             try
             {
                 sequence = ranges.Length > 0
@@ -797,6 +801,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                 _fault ??= exception;
                 throw;
             }
+            Interlocked.Add(ref _completedWalRecordBytes, checked(_wal.Length - walLengthBefore));
 
             try
             {
@@ -1027,7 +1032,8 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                 Enumerable.Range(0, KvVersion.LevelCount).Select(level => state.Version.Files(level).Sum(static f => f.FileSize)).ToArray(),
                 Interlocked.Read(ref _completedFlushOutputBytes),
                 Interlocked.Read(ref _completedCompactionInputBytes),
-                Interlocked.Read(ref _completedCompactionOutputBytes));
+                Interlocked.Read(ref _completedCompactionOutputBytes),
+                Interlocked.Read(ref _completedWalRecordBytes));
         }
     }
 

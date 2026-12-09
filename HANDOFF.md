@@ -8639,3 +8639,14 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
   - `dotnet test tests/SonnetDB.Tests/SonnetDB.Tests.csproj -c Release --no-restore -m:1 -nodeReuse:false --filter "FullyQualifiedName~RemoteAdoHttp2TransportTests&FullyQualifiedName~PrimaryKeyMigration" --blame-hang-timeout 3m` 通过 21/21，PID 87436。包括真实 Embedded、REST、Frame HTTP/2 客户端的分批迁移和重开读回。基线 [Windows REST CI](https://github.com/IoTSharp/SonnetDB/actions/runs/45964776153/job/140390745612) 的 Test 步骤失败，本次局部通过只覆盖上列筛选。
 - **环境验收 NOT_RUN。** 固定硬件容量、长稳、生产库迁移、现场重开和实际业务大表迁移转入[环境验证路线](docs/roadmap-environment-validation.md#439-关系表分批迁移环境验证)。本轮 100,001 行为测试语料，进程强杀在本机临时数据库完成。完整 CI 矩阵、发布和部署本轮未执行。经用户授权提交和推送 GitHub 任务分支，并按代码实现及必要回归的范围回复和关闭 [#439](https://github.com/IoTSharp/SonnetDB/issues/439)。提交和结案状态以远端分支和 GitHub 最后回复为准，主线合并由监督会话接续。
 - Cordonix 为上述命令建立有界进程树并返回 `cleanup_complete=true`。工具输出保存在本次会话，构建输出和已检出的两个子模块保留在专用工作树。强杀夹具按测试生命周期回收数据库临时目录。后续可直接复核工作树，固定硬件和现场验收需使用对应环境的实际回执。
+
+## 2026-12-09（Asia/Shanghai）路线图纠偏与 M42-H01 首轮基线
+
+- 当前工作树为 `main@e48f48d998a02e543a11165003c627332993174e`。保留其他会话已有的 `extensions/MQTTnet.AspNetCore.Routing`、`extensions/sonnetdb-grafana` 以及本文件原有未提交修改。
+- 路线图已按源码和既有回执重排：#440 的有界排序、#439 的关系表分批迁移、#437 的关系统计聚合、KV G12 的旧 reader/writer 拒绝、M20 2026-11-24～30 scheduled READY 7/7、VS Code 0.4.2 和 #464/在线索引/图片索引切片均补回对应条目。其余公开包、Catalog、Studio/VS Code 干净安装、固定硬件、物理掉电、现场和 168 小时长稳转入 ENV-00～ENV-06，不阻断普通代码切片。
+- 新增 `--m42-hot-write-baseline`，调用生产 `SqlExecutor` 测量同键、同表异键、同库跨表、跨库和混合读写。最终报告在 `.publishing/tmp/m42-h01-20261209-6ac5/quick-evidence` 和 `baseline-evidence`，记录 Core 与 benchmark 的编译版本及 SHA-256，绑定本轮未提交工作树。首轮夹具的列内主键语法曾造成失败，已改成表约束。中间运行目录中已回收 8 份重复输出。
+- H01 初审发现的汇总分母、超时组误报 PASS、最终读回失败丢失账本、混合读可接受恒零结果，以及提交结果未知的终态边界已修正。最终行还强制核对两列非空 `Int64` 的 `ColumnInfo` 元数据。修正后二进制的 Release 构建退出 0，0 警告/0 错误；微试为 5/5 case、40 个前台请求和 1 个 checkpoint，正式档为 20/20 case、5,120 个前台请求和 4 个 checkpoint，退出均为 0。独立复算退出 0，重新读取 25 个 case JSON，核对前台分母、逐请求终态、最终行值/库存、A 组零影响、混合维护重叠、P50/P95/P99/QPS 和 SHA-256。性能门槛仍为 `NOT_READY`，不把本机基线写成收益或现场资格。
+- 下一顺序为 H01 真实 Server、阶段观测及性能阈值校准，然后按校准范围接 H02。KV 独立增量继续 G3 MANIFEST/CURRENT 和阶段账本、G5/G10/G11，再进入时序 T2/T3 和 M49-R01/R02/R03。
+- KV G3 首个代码切片已完成但未提交。`KvLsmEngine` 统计当前会话成功追加的 WAL record header+payload 字节，覆盖普通 mutation 和 range batch，重开归零；容量报告 schema 升至 1.3，保留 SST 计量并明确排除 MANIFEST、CURRENT、目录元数据、设备 I/O 和完整写放大。Core `KvLsmIoStatisticsTests` 10/10、`KvLsmCapacityBenchmarkTests` 19/19、相关 Release 构建均 PASS，0 警告/0 错误。完整 G3 的原规模、WAL/MANIFEST/CURRENT、设备写入和 G5/G10/G11 门禁仍未完成。
+- 最终门禁：`dotnet restore SonnetDB.slnx -m:1 --disable-parallel -nodeReuse:false` PASS，M42 benchmark Release build PASS（0/0），规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` PASS（退出 0，保留工作区加载警告），`git diff --check` PASS。本次为共享工作树未提交状态，未执行 commit、push、发布或部署。
+- 本轮修改尚未提交、推送、发布或部署。路线图和专题文档已通过 UTF-8 严格编码、修改链接检查和 `git diff --check`。H01 构建、微试、正式档和复算进程由 Cordonix 有界执行并已清理，证据保留在 `.publishing/tmp/m42-h01-20261209-6ac5`。
