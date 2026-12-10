@@ -4,7 +4,7 @@ using Xunit;
 
 namespace SonnetDB.Core.Tests.Kv.Lsm;
 
-/// <summary>验证成功 SST 作业的会话累计计量与存量、故障及重开的边界。</summary>
+/// <summary>验证 SST、WAL 和版本元数据的会话累计计量与存量、故障及重开的边界。</summary>
 public sealed class KvLsmIoStatisticsTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sndb-kv-io-stats-" + Guid.NewGuid().ToString("N"));
@@ -47,6 +47,8 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
             Assert.Equal(after.CompletedFlushOutputBytes, cleared.CompletedFlushOutputBytes);
             Assert.Equal(after.CompletedCompactionOutputBytes, cleared.CompletedCompactionOutputBytes);
             Assert.True(cleared.CompletedWalRecordBytes >= walAfterFirstApply);
+            Assert.True(cleared.CompletedManifestBytes >= after.CompletedManifestBytes);
+            Assert.True(cleared.CompletedCurrentBytes >= after.CompletedCurrentBytes);
             engine.Apply([KvBatchMutation.Put("retained"u8.ToArray(), "value"u8.ToArray())], deadline.Token);
             engine.Flush(deadline.Token);
         }
@@ -73,6 +75,98 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
         engine.DeleteRange("a"u8.ToArray(), "z"u8.ToArray(), deadline.Token);
         long afterRange = engine.GetStats().CompletedWalRecordBytes;
         Assert.True(afterRange > afterMutation);
+    }
+
+    /// <summary>正常编辑仅增加 manifest 记录字节，滚动编辑累计完整新 manifest 和新的 CURRENT。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VersionMetadataBytes_MatchCommittedAppendOrRoll(bool rollManifest)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        KvLsmEngineOptions options = Options() with
+        {
+            VersionSetOptions = rollManifest ? new KvVersionSetOptions { MaxManifestBytes = 1 } : KvVersionSetOptions.Default,
+        };
+        string currentPath = KvLsmPaths.CurrentPath(_root);
+        long manifestBytes = 0;
+        long currentBytes = 0;
+
+        using (KvLsmEngine engine = KvLsmEngine.Open(_root, options))
+        {
+            AssertZero(engine.GetStats());
+            for (int round = 0; round < 2; round++)
+            {
+                string previousManifest = Path.Combine(_root, File.ReadAllText(currentPath).TrimEnd('\n'));
+                long previousLength = new FileInfo(previousManifest).Length;
+                engine.Apply([KvBatchMutation.Put("key"u8.ToArray(), [(byte)round])], deadline.Token);
+                Assert.Equal(manifestBytes, engine.GetStats().CompletedManifestBytes);
+                Assert.Equal(currentBytes, engine.GetStats().CompletedCurrentBytes);
+
+                engine.Flush(deadline.Token);
+                string currentManifest = Path.Combine(_root, File.ReadAllText(currentPath).TrimEnd('\n'));
+                long currentLength = new FileInfo(currentManifest).Length;
+                if (rollManifest)
+                {
+                    Assert.NotEqual(previousManifest, currentManifest);
+                    Assert.False(File.Exists(previousManifest));
+                    manifestBytes += currentLength;
+                    currentBytes += new FileInfo(currentPath).Length;
+                }
+                else
+                {
+                    Assert.Equal(previousManifest, currentManifest);
+                    Assert.True(currentLength > previousLength);
+                    manifestBytes += currentLength - previousLength;
+                }
+
+                KvLsmEngineStats stats = engine.GetStats();
+                Assert.Equal(manifestBytes, stats.CompletedManifestBytes);
+                Assert.Equal(currentBytes, stats.CompletedCurrentBytes);
+            }
+        }
+
+        using KvLsmEngine reopened = KvLsmEngine.Open(_root, options);
+        AssertZero(reopened.GetStats());
+        Assert.Equal(new byte[] { 1 }, reopened.Get("key"u8, deadline.Token)!.Value.ToArray());
+    }
+
+    /// <summary>失败或返回未知结果的版本编辑不累计到已提交元数据，重开保留已确认的 WAL 写入。</summary>
+    [Theory]
+    [InlineData(false, (int)KvManifestPhase.AfterRecordWriteBeforeSync)]
+    [InlineData(false, (int)KvManifestPhase.AfterRecordSync)]
+    [InlineData(true, (int)KvManifestPhase.CurrentTempWritten)]
+    [InlineData(true, (int)KvManifestPhase.AfterCurrentSwitch)]
+    public void VersionMetadataBytes_ExcludeUnconfirmedVersionEdits(bool rollManifest, int failAt)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        bool faultEnabled = false;
+        KvLsmEngineOptions options = Options();
+        var versionOptions = options.VersionSetOptions with
+        {
+            MaxManifestBytes = rollManifest ? 1 : options.VersionSetOptions.MaxManifestBytes,
+            TestHook = phase =>
+            {
+                if (faultEnabled && phase == (KvManifestPhase)failAt)
+                    throw new IOException("injected version metadata failure");
+            },
+        };
+
+        using (KvLsmEngine engine = KvLsmEngine.Open(_root, options with { VersionSetOptions = versionOptions }))
+        {
+            engine.Apply([KvBatchMutation.Put("key"u8.ToArray(), "value"u8.ToArray())], deadline.Token);
+            faultEnabled = true;
+
+            Assert.Throws<IOException>(() => engine.Flush(deadline.Token));
+            KvLsmEngineStats stats = engine.GetStats();
+            Assert.True(stats.CompletedWalRecordBytes > 0);
+            Assert.Equal(0, stats.CompletedManifestBytes);
+            Assert.Equal(0, stats.CompletedCurrentBytes);
+        }
+
+        using KvLsmEngine reopened = KvLsmEngine.Open(_root, options);
+        AssertZero(reopened.GetStats());
+        Assert.Equal("value"u8.ToArray(), reopened.Get("key"u8, deadline.Token)!.Value.ToArray());
     }
 
     /// <summary>
@@ -250,6 +344,8 @@ public sealed class KvLsmIoStatisticsTests : IDisposable
         Assert.Equal(0, stats.CompletedCompactionInputBytes);
         Assert.Equal(0, stats.CompletedCompactionOutputBytes);
         Assert.Equal(0, stats.CompletedWalRecordBytes);
+        Assert.Equal(0, stats.CompletedManifestBytes);
+        Assert.Equal(0, stats.CompletedCurrentBytes);
     }
 
     /// <summary>只删除本测试拥有的数据目录。</summary>

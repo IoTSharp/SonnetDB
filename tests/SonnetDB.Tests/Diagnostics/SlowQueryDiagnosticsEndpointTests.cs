@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -239,6 +240,55 @@ public sealed class SlowQueryDiagnosticsEndpointTests : IAsyncLifetime
             static item => item.NormalizedSql.Contains("quiet_cpu", StringComparison.Ordinal));
     }
 
+    /// <summary>核对单条 REST UPDATE 的阶段耗时和慢查询接口的可空合同。</summary>
+    [Fact]
+    public async Task SlowQueries_ReportsMeasuredStagesForSingleRestUpdate()
+    {
+        const string update = "UPDATE stage_test SET val = val + 1 WHERE id = 1 /* measured */";
+        const string unmatched = "UPDATE stage_test SET val = val + 1 WHERE id = 2 /* unmatched */";
+        const string invalid = "UPDATE stage_test SET missing = 3 WHERE id = 1";
+        const string select = "SELECT val FROM stage_test WHERE id = 1";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var admin = CreateClient(AdminToken);
+        await CreateDatabaseAsync(admin, VisibleDatabase, deadline.Token);
+        await ExecuteSqlAsync(admin, VisibleDatabase,
+            "CREATE TABLE stage_test (id INT NOT NULL, val INT NOT NULL, PRIMARY KEY (id))", deadline.Token);
+        await ExecuteSqlAsync(admin, VisibleDatabase, "INSERT INTO stage_test (id, val) VALUES (1, 0)", deadline.Token);
+        await ExecuteSqlAsync(admin, VisibleDatabase, update, deadline.Token);
+        await ExecuteSqlAsync(admin, VisibleDatabase, unmatched, deadline.Token);
+        using var rejected = await admin.PostAsJsonAsync($"/v1/db/{VisibleDatabase}/sql",
+            new SqlRequest(invalid), ServerJsonContext.Default.SqlRequest, deadline.Token);
+        string failureBody = await rejected.Content.ReadAsStringAsync(deadline.Token);
+        Assert.Contains("\"error\":\"sql_error\"", failureBody, StringComparison.Ordinal);
+        await ExecuteSqlAsync(admin, VisibleDatabase, select, deadline.Token);
+
+        byte[] payload = await admin.GetByteArrayAsync(
+            $"/v1/diagnostics/slow-queries?database={VisibleDatabase}&limit=32",
+            deadline.Token);
+        var response = JsonSerializer.Deserialize(payload, ServerJsonContext.Default.SlowQueryListResponse);
+        Assert.NotNull(response);
+        var measured = Assert.Single(response.Items, item => item.Sql == update);
+        Assert.False(measured.Failed);
+        Assert.Equal(1, measured.RecordsAffected);
+        var stages = Assert.IsType<SqlStageTimings>(measured.StageTimings);
+        Assert.All(new[] { stages.ParseMs, stages.BindMs, stages.ExecuteMs, stages.ResponseMs },
+            elapsed => Assert.InRange(elapsed, 0, double.MaxValue));
+        Assert.Null(stages.DiagnosticsMs);
+        using var json = JsonDocument.Parse(payload);
+        var raw = Assert.Single(json.RootElement.GetProperty("items").EnumerateArray(),
+            static item => item.GetProperty("sql").GetString() == update);
+        Assert.Equal(JsonValueKind.Null, raw.GetProperty("stageTimings").GetProperty("diagnosticsMs").ValueKind);
+
+        var noMatch = Assert.Single(response.Items, item => item.Sql == unmatched);
+        Assert.False(noMatch.Failed);
+        Assert.Equal(0, noMatch.RecordsAffected);
+        Assert.NotNull(noMatch.StageTimings);
+        var failed = Assert.Single(response.Items, item => item.Sql == invalid);
+        Assert.True(failed.Failed);
+        Assert.Null(failed.StageTimings);
+        Assert.Null(Assert.Single(response.Items, item => item.Sql == select).StageTimings);
+    }
+
     private HttpClient CreateClient(string token)
     {
         var client = new HttpClient { BaseAddress = new Uri(_baseUrl!) };
@@ -257,20 +307,21 @@ public sealed class SlowQueryDiagnosticsEndpointTests : IAsyncLifetime
         return login?.Token ?? throw new InvalidOperationException("登录响应缺少 token。");
     }
 
-    private static async Task CreateDatabaseAsync(HttpClient client, string database)
+    private static async Task CreateDatabaseAsync(HttpClient client, string database, CancellationToken cancellationToken = default)
     {
-        var response = await client.PostAsync(
+        using var response = await client.PostAsync(
             "/v1/db",
-            JsonContent.Create(new CreateDatabaseRequest(database), ServerJsonContext.Default.CreateDatabaseRequest));
+            JsonContent.Create(new CreateDatabaseRequest(database), ServerJsonContext.Default.CreateDatabaseRequest),
+            cancellationToken);
         response.EnsureSuccessStatusCode();
     }
 
-    private static async Task ExecuteSqlAsync(HttpClient client, string database, string sql)
+    private static async Task ExecuteSqlAsync(HttpClient client, string database, string sql, CancellationToken cancellationToken = default)
     {
-        var response = await client.PostAsync(
+        using var response = await client.PostAsync(
             $"/v1/db/{database}/sql",
-            JsonContent.Create(new SqlRequest(sql), ServerJsonContext.Default.SqlRequest));
-        var body = await response.Content.ReadAsStringAsync();
+            JsonContent.Create(new SqlRequest(sql), ServerJsonContext.Default.SqlRequest), cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
         Assert.True(response.IsSuccessStatusCode, $"SQL 失败：{(int)response.StatusCode} {body}");
     }
 }

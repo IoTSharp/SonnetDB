@@ -68,7 +68,7 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | 路线/ID | 当前判定 | 权威入口与残余 |
 | --- | --- | --- |
 | KV-LSM K1～K6、K8 | ✅ 源码已接线 | [设计](design/kv-lsm-storage-engine.md)；默认LSM/打开迁移已存在，旧阶段叙述不再代表当前实现。 |
-| KV-LSM K7与G1～G12 | 🟡 | 共享批次、计数、维护、回滚和 Version 备份已有。G3 已新增当前会话 WAL 记录字节计量和 schema 1.3 报告字段。G10 已验证同布局两表一次 WAL 同步，G12 已复验旧 reader/writer 拒绝和持久化阶段恢复。完整写放大、原规模及随机强杀门禁继续推进，固定硬件、掉电、长稳归[验证里程碑](roadmap-environment-validation.md)。 |
+| KV-LSM K7与G1～G12 | 🟡 | 共享批次、计数、维护、回滚和 Version 备份已有。G3 的 schema 1.5 报告记录当前会话完成的 SST、WAL 记录和 MANIFEST/CURRENT 字节，并按填充、检查点、校验、读采样、快照和内存观察窗口提供差分账本。G10 已验证同布局两表一次 WAL 同步，G12 已复验旧 reader/writer 拒绝和持久化阶段恢复。完整写放大、原规模及随机强杀门禁继续推进，固定硬件、掉电、长稳归[验证里程碑](roadmap-environment-validation.md)。 |
 | 时序 P0-3～P0-5 / T1～T3 | T1 ✅，T2 📋，T3 🟡 | 默认整点恢复和可选 MemTable/WAL 重复点策略已有。分区/TTL、跨段和历史重复点合同仍待确定。见[时序设计](design/time-series-write-partition-duplicates-decisions.md)。 |
 | V45-X01/X02 | 🟡 / 🚧 | M41/M42/M49的端到端读取、总预算、公平准入；已有opt-in/单请求限制不等于全进程硬上限。 |
 | V45-X03 | 📋 新远程增量 | 本地CDC/桥接已实现；远程/schema/冲突/离线合同待交付，不称HA。 |
@@ -76,7 +76,7 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | V45-X05/X06 | 🟡 / 🚧 | 全文/向量/对象/各端真实正确性、质量、容量及原始证据；先修当前接口缺口。 |
 | V45-X07 | 📋 条件 | fencing/单写者/日志缺口/RPO/RTO先定义；不承诺复制/自动failover。 |
 | V45-X08 | 📋 | 设备/业务实体模板与已有关系/measurement合同复用，不增加原生模型。 |
-| V45-X09 / M42-H01～H07A | 🚧 | 先测关系热点写的四类对照及逐请求语义，再做有界准入、锁控制与提交。H03～H07A 维持既定依赖。[热点写专题](design/m42-relational-hot-write-concurrency.md) |
+| V45-X09 / M42-H01～H07A | 🚧 | H01 已完成六类本机 REST 对照和单条 UPDATE 阶段观测的代码切片。继续做重复运行阈值校准，再做有界准入、锁控制与提交。H03～H07A 维持既定依赖。[热点写专题](design/m42-relational-hot-write-concurrency.md) |
 | M42-H07A/H07B | H07A代码候选 / H07B环境资格 | [热点并发专题](design/m42-relational-hot-write-concurrency.md)；H07A保留代码/过载/崩溃合同，H07B固定硬件、Demo/现场和168小时转[环境路线](roadmap-environment-validation.md)。 |
 | MM9 | 历史已验证研发 | 治理/恢复底座归档；后续证据统一回M36/M42/M43，不新开同名功能。 |
 | SonnetMQ四阶段 | MVP已实现，其余部分 | [MQ路线](sonnetmq-roadmap.md)；默认OS flush、至少一次与实例范围公开，ring buffer等仅按实测收益选择。 |

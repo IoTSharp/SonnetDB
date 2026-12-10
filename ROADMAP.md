@@ -28,9 +28,9 @@
 
 | 顺序 | 路线归属 | 下一份可验收交付 | 退出条件与并行边界 |
 | --- | --- | --- | --- |
-| 1 | M42-H01、H02、V45-X09 | H01 已有嵌入式本机首轮基线和逐请求账本。继续补真实 Server 竞争、阶段观测及阈值校准。H02 沿用按库 SQL 请求准入，补队列字节预算与冷热公平。 | H01 性能阈值为 NOT_READY。H03～H07A 依次验证锁、持久性、过载与恢复，H07B 独立登记。[热点写专题](docs/design/m42-relational-hot-write-concurrency.md) |
-| 2 | KV-LSM G3/G5/G10/G11、M41、M46-S01/S06/S09、V45-X06 | G3 已交付当前会话 WAL 记录字节计量和 schema 1.3 报告字段。继续补完整写放大、真实冷读、多表 fsync、TTL churn、TRUNCATE/DROP 及原规模工具。G10 已有单布局两表一次 WAL 同步与重开回归。 | WAL 会话字段、SST 计量和目录存量分别核对，设备 I/O 与原规模门禁保持独立。固定硬件资格归[验证里程碑](docs/roadmap-environment-validation.md)。 |
-| 3 | 时序 T2/T3、M50-T01～T03；分区、重复点和精度 | T1 默认单 Point 原子恢复已实现，T3 支持当前 MemTable 及其 WAL 回放的显式 KeepFirst/KeepLast。推进 T2 分区/TTL、T3 跨段及历史重复点合同、M50 按库精度 | 默认仍是 ms、KeepAll 和全局 TTL。跨段匹配、提交顺序及历史改写须先定义恢复与兼容行为。见[写入、分区和重复点](docs/design/time-series-write-partition-duplicates-decisions.md)。 |
+| 1 | M42-H01、H02、V45-X09 | H01 已新增本机 Kestrel REST 的同键排队、同表异键、同库跨表、跨库和混合读写对照，并接入单条 REST UPDATE 的 parse、bind、execute、response 阶段观测。继续校准重复运行结果和性能阈值。H02 沿用按库 SQL 请求准入，补队列字节预算与冷热公平。 | H01 性能阈值为 NOT_READY。H03～H07A 依次验证锁、持久性、过载与恢复，H07B 独立登记。[热点写专题](docs/design/m42-relational-hot-write-concurrency.md) |
+| 2 | KV-LSM G3/G5/G10/G11、M41、M46-S01/S06/S09、V45-X06 | G3 的 schema 1.5 容量报告保留当前会话累计计量，并增加打开后按 fill、checkpoint、verify、读采样、快照和内存观察窗口记录 WAL、MANIFEST、CURRENT、SST flush 与 compaction 差分。继续补真实冷读、多表 fsync、TTL churn、TRUNCATE/DROP 及原规模工具。G10 已有单布局两表一次 WAL 同步与重开回归。 | 设备 I/O、完整写放大与原规模门禁待验。固定硬件资格归[验证里程碑](docs/roadmap-environment-validation.md)。 |
+| 3 | 时序 T2/T3、M50-T01～T03；分区、重复点和精度 | T1 默认单 Point 原子恢复已实现，T2 已拦截全局 TTL 截止时间溢出，T3 支持当前 MemTable 及其 WAL 回放的显式 KeepFirst/KeepLast。推进 T2 分区和保留范围、T3 跨段及历史重复点合同、M50 按库精度。 | 默认仍是 ms、KeepAll 和全局 TTL。跨段匹配、提交顺序及历史改写须先定义恢复与兼容行为。见[写入、分区和重复点](docs/design/time-series-write-partition-duplicates-decisions.md)。 |
 | 4 | V45-X01/X02、M49-R01/R02/R03、M49-C02/D01/F01/C03/R05、GH-Issue #397/#396/#425 | 基于 #440 接通新增查询形态的端到端 pull、背压与释放。随后完成 .NET/C 一个模型的原生 HTTP/2/TLS 批次、EF 最小真实 NativeAOT 应用，以及两个 IoTSharp 进程的租约竞争、回滚和提交对账。 | 保留普通 SQL 的完整结果与顺序。按协议核对类型、终态、取消、未知写入和重开。公开包、镜像、模型与语言按批次取证。CAP 同组多活动实例继续定义 lease/fencing/ACK。 |
 | 5 | M45-C02～C09、M43、V45-X03；持续计算 | 先澄清 Merge 数学合同和输入去重，再做版本化 state、before/after/retract、有限增量物化及批流对拍 | 对同事件日志验证 update/delete/重投/迟到/重开；不支持输入拒绝或有界重算。本地窗口、DLQ、outbox/receipt 与全量 REFRESH 继续复用。 |
 | 6 | M44/M48、M47 后续宿主、M51；应用与产品闭环 | 在上述真实入口上交付一条可衡量的业务旅程；M47 补已开放页面正确性和 Studio/VS Code 实物门禁；M51 复用主线43工具完成0.2.0宿主/HTTPS/凭据闭环 | 真实质量/成本、权限/删除/恢复和适用宿主逐项验收。M48 日志 R1、自动运维、Buddy应用、额外 codec/算法按明确用户收益推进。 |

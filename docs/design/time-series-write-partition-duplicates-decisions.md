@@ -8,6 +8,8 @@ T1 的默认单 Point WAL 恢复已接入 Tsdb。各字段共享一条 WAL 记�
 
 时间分区和 TTL 会改变段发布和删除范围。折叠重复点会改变 COUNT、SUM、MEAN 和 LAST 的结果。变更这些默认行为前需要明确查询、升级和恢复合同。
 
+现有全局 TTL 在生成过期计划时检查 `now - ttl` 的 `Int64` 边界。截止时间溢出会终止本轮计划，后台任务记录维护失败并继续后续轮询。墓碑和段删除只在计划生成成功后执行。 [规划器](../../src/SonnetDB.Core/Engine/Retention/RetentionPlanner.cs) · [边界回归](../../tests/SonnetDB.Core.Tests/Engine/Retention/RetentionPlannerTests.cs)
+
 ## 待决事项
 
 | 决策 | 具体问题 | 影响与候选边界 |

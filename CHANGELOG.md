@@ -9,6 +9,11 @@
 
 ### 路线与验证
 
+- M42-H01 Server 探针扩展为六个有界 REST 对照场景，覆盖同键准入、同键、同表异键、同库跨表、跨库及混合读写。单条 REST `UPDATE` 的慢查询诊断增加 parse、bind、execute、response 阶段耗时，诊断发布耗时保持显式 `null`。本机 quick 6/6 场景 48/48 请求、local 6/6 场景 192/192 请求通过，性能阈值仍为 `NOT_READY`。
+- KV-LSM 容量报告升至 schema 1.5。`kv` 与 `memory` 的 LSM 运行记录打开后的六项计量基线，并按填充、检查点、校验、读采样、快照和内存观察窗口保存差分。计量继续排除恢复阶段、设备 I/O 和完整写放大。
+- 发布文档的最终包清单补充 5.2.0 起的 `SonnetDB.Quartz` 包，并将对应 NuGet 数量写为十一包。
+- M42-H01 增加 `--m42-hot-write-server`，通过本机 Kestrel REST 同键更新采集逐请求终态、准入排队、锁等待和 WAL 同步，并独立读回最终值。
+- KV-LSM 容量报告 schema 升至 1.4，增加成功提交的 MANIFEST 与完成切换的 CURRENT 会话字节。计量覆盖追加与滚动，重开归零。
 - 路线图按 `main@e48f48d9` 重新核对实现状态。已交付的排序、分批迁移、关系统计聚合、KV 旧格式拒绝、M20 scheduled 观察、VS Code 0.4.2、KV 有序快照、在线索引和图片索引切片已补回对应条目。固定硬件、物理掉电、现场、安装、公开 Catalog 和 168 小时长稳统一登记在 ENV-00～ENV-06，不阻断普通代码切片。
 - 新增 M42-H01 关系热点写基准入口，使用生产 `SqlExecutor` 覆盖同键、同表异键、同库跨表、跨库和混合读写，输出逐请求结果账本、最终行对账、SQL 锁/WAL 指标、资源采样和 `NOT_READY` 阈值清单。首轮本机基线已完成，最终性能门槛和 Server/固定硬件资格仍独立验收。
 - KV-LSM 容量报告新增当前会话成功追加 WAL 记录的累计字节字段，报告 schema 升至 1.3。普通 mutation 和范围删除、取消后的已追加记录、轮转前后和重开归零均有定向回归。该字段与 SST、MANIFEST、CURRENT、设备 I/O 及完整写放大保持分层，不关闭 G3 原规模门禁。
@@ -19,6 +24,7 @@
 
 ### 修复
 
+- 时序全局 TTL 截止时间发生整数溢出时，过期计划立即失败，避免按回绕的截止时间写入墓碑或删除仍有效的段。
 - `DROP TABLE` 可以直接删除带自引用外键的表。其他表引用目标表时仍会阻止删除。[GH-Issue #462](https://github.com/IoTSharp/SonnetDB/issues/462)
 
 - ADO.NET 支持逐条执行 EF Core 默认迁移脚本的 `START TRANSACTION`、`COMMIT` 和 `ROLLBACK`。事务内执行失败后只能回滚或关闭连接，可撤销尚未提交的关系 DDL、DML 和迁移历史。

@@ -119,7 +119,9 @@ internal sealed record KvLsmEngineOptions
 /// <param name="CompletedCompactionInputBytes">本次打开后成功发布的非 trivial compaction 输入 SST 文件累计大小，不是实际设备读取字节。</param>
 /// <param name="CompletedCompactionOutputBytes">本次打开后成功发布的非 trivial compaction 输出 SST 文件累计字节数。</param>
 /// <param name="CompletedWalRecordBytes">本次打开后成功追加到 WAL 的记录头与记录体累计字节数。</param>
-/// <remarks>累计值不包括恢复打开阶段、失败作业、manifest、目录元数据和设备内部写入，不能作为完整物理写放大。</remarks>
+/// <param name="CompletedManifestBytes">本次打开后成功提交的 manifest 记录字节数；滚动时包括新文件头和快照记录。</param>
+/// <param name="CompletedCurrentBytes">本次打开后成功切换并持久化的 CURRENT 字节数。</param>
+/// <remarks>累计值不包括恢复打开阶段、失败作业、目录元数据和设备内部写入，不能作为完整物理写放大。</remarks>
 internal sealed record KvLsmEngineStats(
     long LastSequence,
     int ImmutableMemTables,
@@ -132,7 +134,9 @@ internal sealed record KvLsmEngineStats(
     long CompletedFlushOutputBytes,
     long CompletedCompactionInputBytes,
     long CompletedCompactionOutputBytes,
-    long CompletedWalRecordBytes);
+    long CompletedWalRecordBytes,
+    long CompletedManifestBytes,
+    long CompletedCurrentBytes);
 
 /// <summary>
 /// 单个 KV-LSM 实例：WAL + 活跃/不可变 memtable + 版本集管理的 SST，提供原子批量写、O(1) 快照、
@@ -732,6 +736,9 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                 edit.AddedFiles.Add(WriteLevel0(versions, recovered, options));
             versions.LogAndApply(edit);
 
+            // Manifest/CURRENT 写入用于恢复目录状态，不应进入本次引擎会话的增量计量。
+            versions.ResetIoStatistics();
+
             foreach ((long number, string path) in EnumerateWalFiles(walDirectory))
             {
                 if (number < walNumber)
@@ -1018,23 +1025,43 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     /// <summary>运行统计。</summary>
     internal KvLsmEngineStats GetStats()
     {
+        long lastSequence;
+        int immutableMemTables;
+        long activeMemTableBytes;
+        int[] fileCountByLevel;
+        long flushCount;
+        long walNumber;
+        long compactionCount;
+        long[] bytesByLevel;
         lock (_stateLock)
         {
             ReadState state = _state;
-            return new KvLsmEngineStats(
-                Volatile.Read(ref _lastSequence),
-                state.Immutables.Length,
-                state.Mutable.UsedBytes,
-                Enumerable.Range(0, KvVersion.LevelCount).Select(level => state.Version.Files(level).Count).ToArray(),
-                Interlocked.Read(ref _flushCount),
-                Volatile.Read(ref _walNumber),
-                Interlocked.Read(ref _compactionCount),
-                Enumerable.Range(0, KvVersion.LevelCount).Select(level => state.Version.Files(level).Sum(static f => f.FileSize)).ToArray(),
-                Interlocked.Read(ref _completedFlushOutputBytes),
-                Interlocked.Read(ref _completedCompactionInputBytes),
-                Interlocked.Read(ref _completedCompactionOutputBytes),
-                Interlocked.Read(ref _completedWalRecordBytes));
+            lastSequence = Volatile.Read(ref _lastSequence);
+            immutableMemTables = state.Immutables.Length;
+            activeMemTableBytes = state.Mutable.UsedBytes;
+            fileCountByLevel = Enumerable.Range(0, KvVersion.LevelCount).Select(level => state.Version.Files(level).Count).ToArray();
+            flushCount = Interlocked.Read(ref _flushCount);
+            walNumber = Volatile.Read(ref _walNumber);
+            compactionCount = Interlocked.Read(ref _compactionCount);
+            bytesByLevel = Enumerable.Range(0, KvVersion.LevelCount).Select(level => state.Version.Files(level).Sum(static f => f.FileSize)).ToArray();
         }
+
+        KvVersionSetIoStatistics versionIo = _versions.GetIoStatistics();
+        return new KvLsmEngineStats(
+            lastSequence,
+            immutableMemTables,
+            activeMemTableBytes,
+            fileCountByLevel,
+            flushCount,
+            walNumber,
+            compactionCount,
+            bytesByLevel,
+            Interlocked.Read(ref _completedFlushOutputBytes),
+            Interlocked.Read(ref _completedCompactionInputBytes),
+            Interlocked.Read(ref _completedCompactionOutputBytes),
+            Interlocked.Read(ref _completedWalRecordBytes),
+            versionIo.ManifestBytes,
+            versionIo.CurrentBytes);
     }
 
     /// <summary>

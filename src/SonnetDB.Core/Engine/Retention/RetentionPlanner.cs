@@ -38,7 +38,9 @@ public static class RetentionPlanner
 
         long ttlUnits = policy.TtlInTimestampUnits ?? (long)policy.Ttl.TotalMilliseconds;
         long now = policy.NowFn();
-        long cutoff = now - ttlUnits;
+        // 过期计划在写入墓碑或删除段之前计算完成。算术溢出必须使本轮明确失败，
+        // 不能把回绕后的截止线当成有效时间而误删数据。
+        long cutoff = checked(now - ttlUnits);
 
         var segmentsToDrop = new List<long>();
         // 用 HashSet 对 (SeriesId, FieldName) 去重

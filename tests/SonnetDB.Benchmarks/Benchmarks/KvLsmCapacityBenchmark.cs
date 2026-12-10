@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using SonnetDB.Engine;
 using SonnetDB.Engine.Compaction;
 using SonnetDB.Kv;
+using SonnetDB.Kv.Lsm;
 using SonnetDB.Sql.Execution;
 using SonnetDB.Tables;
 
@@ -93,20 +94,28 @@ public static class KvLsmCapacityBenchmark
     private static void RunMemory(string root, RunContext context)
     {
         using KvKeyspace store = KvKeyspace.Open("capacity", Path.Combine(root, "memory"), StoreOptions(context.Options));
+        context.BeginLsmLedger(store);
         Fill(store, context);
+        context.RecordLsmPhase("fill", store);
         context.Time("checkpoint", 1, store.CreateSnapshot);
+        context.RecordLsmPhase("checkpoint", store);
         VerifyAll(store, context);
+        context.RecordLsmPhase("verify", store);
         context.SampleMemory(seconds: 10);
-        context.SampleLsmIo(store);
+        context.CompleteLsmLedger(store);
     }
 
     private static void RunKeyspace(string root, RunContext context)
     {
         KvLsmCapacityOptions options = context.Options;
         using KvKeyspace store = KvKeyspace.Open("capacity", Path.Combine(root, "kv"), StoreOptions(options));
+        context.BeginLsmLedger(store);
         Fill(store, context);
+        context.RecordLsmPhase("fill", store);
         context.Time("checkpoint", 1, store.CreateSnapshot);
+        context.RecordLsmPhase("checkpoint", store);
         VerifyAll(store, context);
+        context.RecordLsmPhase("verify", store);
         int[] queries = QueryOrdinals(options);
         byte[][] keys = queries.Select(Key).ToArray();
         byte[]? result = null;
@@ -144,6 +153,7 @@ public static class KvLsmCapacityBenchmark
                     }
                 });
         }
+        context.RecordLsmPhase("read-samples", store);
 
         int overlay = Math.Min(options.Entries, 10_000);
         byte[] value = Value(0, options);
@@ -154,6 +164,7 @@ public static class KvLsmCapacityBenchmark
             store.Put(Key(index), value);
         }
         context.Report.SnapshotPrefillWrites = overlay;
+        context.RecordLsmPhase("snapshot-prefill", store);
         KvReadSnapshot? held = null;
         try
         {
@@ -172,9 +183,11 @@ public static class KvLsmCapacityBenchmark
                 });
         }
         finally { held?.Dispose(); }
+        context.RecordLsmPhase("snapshot-after-write", store);
         context.Time("final-checkpoint", 1, store.CreateSnapshot);
+        context.RecordLsmPhase("final-checkpoint", store);
         context.SampleMemory();
-        context.SampleLsmIo(store);
+        context.CompleteLsmLedger(store);
     }
 
     private static void RunMigration(string root, RunContext context)
@@ -395,6 +408,43 @@ public static class KvLsmCapacityBenchmark
         internal KvLsmCapacityReport Report => report;
         internal CancellationToken Token => token;
         private int _checks;
+        private KvLsmEngineStats? _lastLsmStats;
+
+        internal void BeginLsmLedger(KvKeyspace store)
+        {
+            if (store.LsmBackend is not { } backend)
+                return;
+
+            var initial = backend.Engine.GetStats();
+            report.LsmIoLedger = new KvLsmIoLedger(SampleLsmIo(initial));
+            _lastLsmStats = initial;
+        }
+
+        internal void RecordLsmPhase(string name, KvKeyspace store)
+        {
+            if (store.LsmBackend is not { } backend || _lastLsmStats is not { } previous
+                || report.LsmIoLedger is not { } ledger)
+                return;
+
+            KvLsmEngineStats current = backend.Engine.GetStats();
+            ledger.Phases.Add(new KvLsmPhaseIoMeasurement(
+                name,
+                current.CompletedFlushOutputBytes - previous.CompletedFlushOutputBytes,
+                current.CompletedCompactionInputBytes - previous.CompletedCompactionInputBytes,
+                current.CompletedCompactionOutputBytes - previous.CompletedCompactionOutputBytes,
+                current.CompletedWalRecordBytes - previous.CompletedWalRecordBytes,
+                current.CompletedManifestBytes - previous.CompletedManifestBytes,
+                current.CompletedCurrentBytes - previous.CompletedCurrentBytes));
+            _lastLsmStats = current;
+        }
+
+        internal void CompleteLsmLedger(KvKeyspace store)
+        {
+            RecordLsmPhase("memory-observation", store);
+            if (_lastLsmStats is { } stats)
+                report.CompletedLsmIo = SampleLsmIo(stats);
+        }
+
         internal void Check()
         {
             token.ThrowIfCancellationRequested();
@@ -455,14 +505,10 @@ public static class KvLsmCapacityBenchmark
                 if (report.RssStable.Value) report.ObservedStableRssBytes = (long)tail.Average();
             }
         }
-        internal void SampleLsmIo(KvKeyspace store)
-        {
-            if (store.LsmBackend is not { } backend) return;
-            var stats = backend.Engine.GetStats();
-            report.CompletedLsmIo = new KvLsmCompletedIoMeasurement(
+        private static KvLsmCompletedIoMeasurement SampleLsmIo(KvLsmEngineStats stats)
+            => new(
                 stats.CompletedFlushOutputBytes, stats.CompletedCompactionInputBytes, stats.CompletedCompactionOutputBytes,
-                stats.CompletedWalRecordBytes);
-        }
+                stats.CompletedWalRecordBytes, stats.CompletedManifestBytes, stats.CompletedCurrentBytes);
 
         internal void SampleStorage(string root)
         {
@@ -530,7 +576,7 @@ internal sealed record KvLsmCapacityOptions
 
 internal sealed class KvLsmCapacityReport
 {
-    public string SchemaVersion { get; init; } = "1.3";
+    public string SchemaVersion { get; init; } = "1.5";
     public string RunId { get; init; } = Guid.NewGuid().ToString("N");
     public string Status { get; set; } = "UNKNOWN";
     public string EvidenceScope { get; init; } = "Bounded local measurement; PASS means fixture and selected run completed, not G1-G12 acceptance.";
@@ -559,6 +605,7 @@ internal sealed class KvLsmCapacityReport
     public long LastObservedDiskBytes { get; set; }
     public long MaxObservedDiskBytes { get; set; }
     public KvLsmCompletedIoMeasurement? CompletedLsmIo { get; set; }
+    public KvLsmIoLedger? LsmIoLedger { get; set; }
     public int InventoryFilesDisappeared { get; set; }
     public long MigrationSourceDiskBytes { get; set; }
     public int[] GcCollections { get; set; } = [];
@@ -578,11 +625,34 @@ internal sealed class KvLsmCapacityReport
 internal sealed record KvLsmCapacityMeasurement(string Name, long Operations, double ElapsedMilliseconds, double OperationsPerSecond,
     double? P50Microseconds, double? P99Microseconds, long AllocatedBytes);
 
-/// <summary>kv/memory 场景当前引擎会话成功发布的 SST 与 WAL 记录累计字节，区别于目录存量与设备 I/O。</summary>
-internal sealed record KvLsmCompletedIoMeasurement(long FlushOutputBytes, long CompactionInputBytes, long CompactionOutputBytes, long WalRecordBytes)
+/// <summary>kv/memory 场景当前引擎会话的 SST、WAL 记录与 MANIFEST/CURRENT 累计字节。</summary>
+internal sealed record KvLsmCompletedIoMeasurement(
+    long FlushOutputBytes,
+    long CompactionInputBytes,
+    long CompactionOutputBytes,
+    long WalRecordBytes,
+    long ManifestBytes,
+    long CurrentBytes)
 {
-    public string Scope { get; init; } = "Current open session; completed published SST files and successfully appended WAL records. Trivial moves add zero. Reopen resets counters. Excludes recovery-open work, failed jobs, manifest and device I/O; not total write amplification. Null for Legacy and scenarios without this measurement.";
+    public string Scope { get; init; } = "Current open session. Includes completed SST work (trivial moves add zero SST bytes), successfully appended WAL records, and committed manifest/CURRENT writes. Manifest rolls include the new file header and snapshot record. Reopen resets counters. Excludes recovery-open work, unconfirmed writes, directory metadata and device I/O; not total write amplification. Null for Legacy and scenarios without this measurement.";
 }
+
+/// <summary>一次引擎打开会话的起点累计值与各完成阶段的差分。</summary>
+internal sealed record KvLsmIoLedger(KvLsmCompletedIoMeasurement OpenBaseline)
+{
+    public string Scope { get; init; } = "OpenBaseline is sampled after open returns. Phase deltas include completed engine work observed in each window, including background work, through the last sampled boundary before close. SST compaction input counts input file lengths separately from output. Physical device I/O and total write amplification: NOT_RUN.";
+    public List<KvLsmPhaseIoMeasurement> Phases { get; init; } = [];
+}
+
+/// <summary>当前引擎会话中一个有界基准阶段相对上一阶段的成功累计字节差分。</summary>
+internal sealed record KvLsmPhaseIoMeasurement(
+    string Phase,
+    long FlushOutputBytes,
+    long CompactionInputBytes,
+    long CompactionOutputBytes,
+    long WalRecordBytes,
+    long ManifestBytes,
+    long CurrentBytes);
 
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(KvLsmCapacityReport))]

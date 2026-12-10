@@ -226,4 +226,21 @@ public sealed class RetentionPlannerTests : IDisposable
         Assert.Equal(9000L, plan.Cutoff);
         Assert.Contains(1L, plan.SegmentsToDrop);
     }
+
+    [Theory]
+    [InlineData(long.MinValue, 1L)]
+    [InlineData(long.MaxValue, -1L)]
+    public void Plan_CutoffArithmeticOverflow_RejectsBeforeProducingPlan(long now, long ttl)
+    {
+        using var seg = WriteSegment(1, [100L, 200L]);
+        var policy = new RetentionPolicy
+        {
+            Enabled = true,
+            TtlInTimestampUnits = ttl,
+            NowFn = () => now,
+        };
+
+        Assert.Throws<OverflowException>(() => RetentionPlanner.Plan(
+            [seg], new TombstoneTable(), policy));
+    }
 }

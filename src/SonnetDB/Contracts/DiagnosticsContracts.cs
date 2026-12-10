@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SonnetDB.Contracts;
 
 /// <summary>实例最近一次完成的只读模型探测结果。</summary>
@@ -38,6 +40,9 @@ public sealed record SlowQueryDiagnosticEntry(
     bool Failed,
     string Severity)
 {
+    /// <summary>单条 REST UPDATE 成功响应的已测阶段；其他样本省略此字段。</summary>
+    public SqlStageTimings? StageTimings { get; init; }
+
     /// <summary>运行时实际使用的访问路径；多个输入不同时为 <c>mixed</c>。</summary>
     public string? AccessPath { get; init; }
 
@@ -119,6 +124,22 @@ public sealed record SlowQueryDiagnosticEntry(
     /// <summary>同时打开的有序点流或排序 run 游标峰值。</summary>
     public int PeakSortReaders { get; init; }
 }
+
+/// <summary>
+/// 单条 REST UPDATE 的阶段耗时，单位为毫秒。
+/// </summary>
+/// <param name="ParseMs">请求处理器中构建 SQL 语法树的耗时。</param>
+/// <param name="BindMs">语句执行前绑定 SQL 参数的耗时。</param>
+/// <param name="ExecuteMs">Core 执行调用耗时，包含执行期间的锁等待与 I/O。</param>
+/// <param name="ResponseMs">服务器编码和写出结果及终态的耗时。</param>
+/// <param name="DiagnosticsMs">本记录的发布耗时当前不可测，值为空。</param>
+public sealed record SqlStageTimings(
+    double ParseMs,
+    double BindMs,
+    double ExecuteMs,
+    double ResponseMs,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    double? DiagnosticsMs);
 
 /// <summary>
 /// 慢查询列表响应。

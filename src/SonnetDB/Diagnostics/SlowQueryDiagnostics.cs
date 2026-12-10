@@ -59,7 +59,8 @@ internal sealed partial class SlowQueryDiagnostics
         int recordsAffected,
         bool failed,
         SqlExecutionMetricsSnapshot? executionMetrics = null,
-        double queueWaitMs = 0)
+        double queueWaitMs = 0,
+        SqlStageTimings? stageTimings = null)
     {
         var options = Options;
         if (!options.Enabled || options.ThresholdMs < 0)
@@ -111,6 +112,7 @@ internal sealed partial class SlowQueryDiagnostics
             SortSpillBytesWritten = executionMetrics?.SortSpillBytesWritten ?? 0,
             SortComparisons = executionMetrics?.SortComparisons ?? 0,
             PeakSortReaders = executionMetrics?.PeakSortReaders ?? 0,
+            StageTimings = stageTimings,
         };
 
         SqlQueryDiagnostics.Record(entry);

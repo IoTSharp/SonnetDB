@@ -330,6 +330,29 @@ if (args.Contains("--m42-hot-write-baseline", StringComparer.OrdinalIgnoreCase))
     return;
 }
 
+if (args.Contains("--m42-hot-write-server", StringComparer.OrdinalIgnoreCase))
+{
+    string outputDirectory = ReadOutputDirectory(
+        args, Path.Combine("artifacts", "m42-hot-write-server-" + Guid.NewGuid().ToString("N")));
+    using var cancellation = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancel = (_, signal) =>
+    {
+        signal.Cancel = true;
+        cancellation.Cancel();
+    };
+    Console.CancelKeyPress += cancel;
+    try
+    {
+        Environment.ExitCode = await M42HotWriteServerProbe.RunAsync(
+            outputDirectory, args.Contains("--quick", StringComparer.OrdinalIgnoreCase), cancellation.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancel;
+    }
+    return;
+}
+
 if (args.Contains("--m42-sql-preview-evidence", StringComparer.OrdinalIgnoreCase))
 {
     string outputDirectory = ReadOutputDirectory(args, Path.Combine("artifacts", "m42-sql-preview-evidence"));

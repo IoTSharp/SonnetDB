@@ -69,7 +69,7 @@ http://127.0.0.1:5080
 
 如果候选预检已经成功而只需重新验证 readiness，可追加 `-ReuseSuccessfulPreflight`；脚本会校验并复用最新成功的同 commit 预检，不会再次 dispatch。
 
-脚本先从远端解析 tag 的精确 commit，再在该 tag 上运行 `Publish`、`Connectors Release` 和 `Docker Publish` 的非发布预检，拒绝不唯一或失败的 run。每个 workflow 状态查询都受 `DiscoveryTimeoutMinutes` 和最大轮询次数限制，超时会停止恢复。三个预检成功后，它会先用同一 commit/version 运行完整发布就绪核验；未满足的 CI、Parity 或 artifact 证据会写入 `artifacts/tagged-release-recovery/` 并停止，不会进入发布。通过后才按 `Publish`、`Docker Publish`、`Connectors Release` 的顺序重跑原 tag workflow，最后核对 GitHub Release 不是 draft、对应版本的 NuGet 库存可下载（4.0 七包，5.0 十包），以及全部 bundle、installer、校验和和连接器资产已经上传。它不会创建、删除或移动 tag；默认不带 `-Resume` 时只显示解析出的 commit 和执行计划。
+脚本先从远端解析 tag 的精确 commit，再在该 tag 上运行 `Publish`、`Connectors Release` 和 `Docker Publish` 的非发布预检，拒绝不唯一或失败的 run。每个 workflow 状态查询都受 `DiscoveryTimeoutMinutes` 和最大轮询次数限制，超时会停止恢复。三个预检成功后，它会先用同一 commit/version 运行完整发布就绪核验；未满足的 CI、Parity 或 artifact 证据会写入 `artifacts/tagged-release-recovery/` 并停止，不会进入发布。通过后才按 `Publish`、`Docker Publish`、`Connectors Release` 的顺序重跑原 tag workflow，最后核对 GitHub Release 不是 draft、对应版本的 NuGet 库存可下载（4.0 七包，5.0 十包，5.2.0 起十一包），以及全部 bundle、installer、校验和和连接器资产已经上传。它不会创建、删除或移动 tag；默认不带 `-Resume` 时只显示解析出的 commit 和执行计划。
 
 ## 本地 Windows 打包
 
@@ -93,6 +93,7 @@ http://127.0.0.1:5080
 - `SonnetDB.CAP.<version>.nupkg`
 - `SonnetDB.Cli.<version>.nupkg`
 - `SonnetDB.Testcontainers.<version>.nupkg`（5.0 起；程序集及 C# 命名空间仍为 `Testcontainers.SonnetDB`）
+- `SonnetDB.Quartz.<version>.nupkg`（5.2.0 起）
 - `sndb-sdk-<version>-win-x64.zip`
 - `sonnetdb-full-<version>-win-x64.zip`
 - `sonnetdb-studio-<version>-win-x64.zip`

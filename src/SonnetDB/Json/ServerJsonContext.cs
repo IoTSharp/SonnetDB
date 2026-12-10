@@ -367,6 +367,7 @@ namespace SonnetDB.Json;
 [JsonSerializable(typeof(SlowQueryEvent))]
 [JsonSerializable(typeof(DatabaseEvent))]
 [JsonSerializable(typeof(SlowQueryDiagnosticEntry))]
+[JsonSerializable(typeof(SqlStageTimings))]
 [JsonSerializable(typeof(SlowQueryListResponse))]
 [JsonSerializable(typeof(ModelProbeDiagnosticsResponse))]
 [JsonSerializable(typeof(TopQueryDiagnosticEntry))]

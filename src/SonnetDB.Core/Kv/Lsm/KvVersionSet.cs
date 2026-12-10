@@ -55,6 +55,12 @@ internal sealed record KvObsoleteCleanupResult(
 /// <param name="Cleanup">打开后执行的过期文件清理。</param>
 internal sealed record KvVersionSetRecovery(int ReplayedEdits, long IgnoredTailBytes, KvObsoleteCleanupResult Cleanup);
 
+/// <summary>版本集当前打开会话成功提交的 manifest 与 CURRENT 字节统计。</summary>
+/// <param name="ManifestBytes">成功提交的 manifest 记录字节数；滚动时包括新文件头和快照记录。</param>
+/// <param name="CurrentBytes">成功切换并持久化的 CURRENT 文件字节数。</param>
+/// <remarks>打开恢复阶段的重写会在引擎建立会话统计前清零。目录元数据、设备写入和完整写放大不包含在内。</remarks>
+internal readonly record struct KvVersionSetIoStatistics(long ManifestBytes, long CurrentBytes);
+
 /// <summary>
 /// KV-LSM 版本集：持有当前 <see cref="KvVersion"/>、实例级计数器与 manifest 日志，负责原子提交
 /// <see cref="KvVersionEdit"/> 与回收不再被任何版本或进行中输出引用的文件。
@@ -81,6 +87,8 @@ internal sealed class KvVersionSet : IDisposable
     private long _logNumber;
     private long _lastSequence;
     private long _nextFileNumber;
+    private long _completedManifestBytes;
+    private long _completedCurrentBytes;
     private Exception? _fault;
     private bool _disposed;
 
@@ -115,6 +123,23 @@ internal sealed class KvVersionSet : IDisposable
 
     /// <summary>是否因提交结果未知而拒绝后续编辑。</summary>
     internal bool IsFaulted { get { lock (_sync) return _fault is not null; } }
+
+    /// <summary>读取当前打开会话成功提交的 manifest 与 CURRENT 字节统计。</summary>
+    internal KvVersionSetIoStatistics GetIoStatistics()
+    {
+        lock (_sync)
+            return new KvVersionSetIoStatistics(_completedManifestBytes, _completedCurrentBytes);
+    }
+
+    /// <summary>重置当前会话统计，供引擎在完成打开恢复后排除恢复阶段写入。</summary>
+    internal void ResetIoStatistics()
+    {
+        lock (_sync)
+        {
+            _completedManifestBytes = 0;
+            _completedCurrentBytes = 0;
+        }
+    }
 
     /// <summary>在空目录创建新实例。</summary>
     /// <exception cref="IOException">目录中已存在 CURRENT。</exception>
@@ -299,11 +324,13 @@ internal sealed class KvVersionSet : IDisposable
                 else
                 {
                     _options.TestHook?.Invoke(KvManifestPhase.BeforeRecordWrite);
-                    KvManifestFile.WriteRecord(_manifest, edit.Encode());
+                    byte[] payload = edit.Encode();
+                    KvManifestFile.WriteRecord(_manifest, payload);
                     _options.TestHook?.Invoke(KvManifestPhase.AfterRecordWriteBeforeSync);
                     _manifest.Flush(flushToDisk: true);
                     _options.TestHook?.Invoke(KvManifestPhase.AfterRecordSync);
                     ApplyCountersLocked(edit, initial: false);
+                    _completedManifestBytes += KvManifestFile.RecordHeaderSize + (long)payload.Length;
                 }
             }
             catch (Exception exception)
@@ -454,12 +481,14 @@ internal sealed class KvVersionSet : IDisposable
         };
         version.AddAllFilesTo(snapshot);
 
+        byte[] currentContent = Encoding.ASCII.GetBytes(KvLsmPaths.ManifestFileName(number) + "\n");
         string path = KvLsmPaths.ManifestPath(_root, number);
         FileStream stream = KvManifestFile.Create(path);
         bool switched = false;
         try
         {
-            KvManifestFile.WriteRecord(stream, snapshot.Encode());
+            byte[] payload = snapshot.Encode();
+            KvManifestFile.WriteRecord(stream, payload);
             stream.Flush(flushToDisk: true);
             DirectoryFsync.FlushRequired(_root);
             _options.TestHook?.Invoke(KvManifestPhase.NewManifestWritten);
@@ -468,7 +497,7 @@ internal sealed class KvVersionSet : IDisposable
             string tempPath = currentPath + KvLsmPaths.TempSuffix;
             using (var current = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                current.Write(Encoding.ASCII.GetBytes(KvLsmPaths.ManifestFileName(number) + "\n"));
+                current.Write(currentContent);
                 current.Flush(flushToDisk: true);
             }
             _options.TestHook?.Invoke(KvManifestPhase.CurrentTempWritten);
@@ -483,6 +512,8 @@ internal sealed class KvVersionSet : IDisposable
 
             DirectoryFsync.FlushRequired(_root);
             _options.TestHook?.Invoke(KvManifestPhase.AfterCurrentSwitch);
+            _completedManifestBytes += KvManifestFile.HeaderSize + KvManifestFile.RecordHeaderSize + (long)payload.Length;
+            _completedCurrentBytes += currentContent.Length;
             if (previousNumber != 0 && previousNumber != number)
                 TryDeleteQuietly(KvLsmPaths.ManifestPath(_root, previousNumber));
         }

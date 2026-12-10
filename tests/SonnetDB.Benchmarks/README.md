@@ -101,6 +101,15 @@ dotnet tests/SonnetDB.Benchmarks/bin/Release/net11.0/SonnetDB.Benchmarks.dll --m
 
 `configuration.json` 包含程序集 SHA-256、机器和持久性配置、观测缺口及阈值清单。业务性能阈值仍为 `NOT_READY`。Server 准入、开放到达率、目标机容量、生产负载和恢复由各自的验收保留。
 
+本机 Server 探针通过同进程 Kestrel 的 HTTP/1.1 REST SQL 入口运行六个有界场景。`same-key-admission` 先占用一个准入名额触发排队，其他场景使用每库四个名额并读取自然排队指标。场景包括同键、同表异键、同库跨表、跨库和混合读写。微试每场景 8 个请求，默认本机档每场景 32 个请求，每场景使用独占数据库并开启逐写 WAL 同步。
+
+```powershell
+dotnet tests/SonnetDB.Benchmarks/bin/Release/net11.0/SonnetDB.Benchmarks.dll --m42-hot-write-server --quick --output artifacts/m42-hot-write-server-quick
+dotnet tests/SonnetDB.Benchmarks/bin/Release/net11.0/SonnetDB.Benchmarks.dll --m42-hot-write-server --output artifacts/m42-hot-write-server-local
+```
+
+`server-report.json` 按 SQL 注释标记对齐逐请求终态与 Server 诊断，并记录独立读回的最终值、初值、每场景延迟分位和程序集 SHA-256。单条 REST UPDATE 诊断包含 parse、bind、execute、response 阶段耗时，`diagnosticsMs` 明确为空。主动占用名额的排队仅在 `same-key-admission` 场景采样，业务阈值仍为 `NOT_READY`。
+
 ### 2. 单独管理 Docker 环境
 
 只构建并启动外部数据库/服务端：

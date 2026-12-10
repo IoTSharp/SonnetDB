@@ -1,3 +1,21 @@
+## 2026-12-01（Asia/Shanghai）路线图状态核查
+
+- 核查 `main@00da08bd9c9f365a7ce7b28ed06cd77fac3dda66`，本地和 GitHub `main` 一致，最新正式版为 [v5.2.0](https://github.com/IoTSharp/SonnetDB/releases/tag/v5.2.0)。总索引 52 个编号中 30 个标为指定研发或工程完成，18 个标为部分或在验，3 个列为计划，Graph 单列 Beta。旧阶段沿用原归档合同。本轮静态对账和指定远端读回 PASS，历史回归重跑及固定硬件、现场、安装和 168 小时资格为 NOT_RUN。
+- M41 总索引仍把 #440 的有序流式读取列作待定位。源码和真实消费者已有受支持的直接 measurement 与关系全结果排序切片。#439 Legacy/LSM 分批迁移及强杀恢复已合入。#437 关系聚合覆盖应补入 M45-C01/C06/C08，整包残余保留。#461～#463 的迁移脚本、自引用外键、JSON 对象投影已合入 Unreleased。上述六条 GitHub issue 均读回 CLOSED / COMPLETED。#425 的事务结果基础修复已合入，两个完整 IoTSharp 进程和公开修复包、匹配镜像仍在开放 issue 内验收。M17 的九模型探测、Prometheus、Admin 已合入，Grafana v0.1.1 是独立 GitHub 预发行。
+- M20 正式 verifier 在线核对 2026-11-24～30 UTC 的七个定时 run，light/full 原始证据为 READY 7/7。run ID 按日期为 45390487672、45599902725、45802454873、45983697792、46132645717、46249926840、46407318841。命令为 `pwsh -NoProfile -File tests/SonnetDB.Parity/scripts/verify-parity-nightly-evidence.ps1 -Repository IoTSharp/SonnetDB -RequiredRunCount 7 -AllowNotReady`，退出 0。候选专用同提交验证独立。[最新 run](https://github.com/IoTSharp/SonnetDB/actions/runs/46407318841)
+- KV-LSM 总索引 G12 残余应记入已复验的历史 LSM reader/writer 拒绝。K8 的默认启用和原 D1 本机门禁有明确的代码阶段例外记录，原规模计量与物理写放大仍在路线。根路线必选集合漏列热点写专题的 V45-X09 / H01～H07A，H07B 属于环境资格。M47-P01～P08 完成限定 Windows R1 Web，公开预览及四附件索引已读回。
+- 建议从 M42-H01 开始，复用锁等待、WAL 和 SQL 准入观测，交付四类竞争控制的可复算有界基准、逐请求结果账本和门槛清单，再进入 H02。任务记录写入本交接，路线正文的状态更改留为审计项，无提交、推送或远端写入。原共享工作树已有本文件和 Grafana 子模块指针的未暂存修改。Cordonix 已回收本任务运行的命令树。Parity verifier 根 PID 69732，隔离下载目录已清除。
+
+## 2026-12-01（Asia/Shanghai）#462 删除带自引用外键的表
+
+- 在共享 `main` 开始时为 `58c303a0fa93002f5d894b9f3b407ce8d39a4cb1`，结束时为 `921064885cc3e98e97bd65732afccee964a10165`。`DROP TABLE` 按完整关系表身份跳过目标表自身的外键。其他表的入站外键和重命名保护继续生效。更新 SQL 参考和 Unreleased。
+- 修复前 3 个新回归均复现误拦截。修复后相关 Core 测试 95/95 PASS，含空表、父子行、跨 schema 同名表、重开及重建。solution restore、CI 格式命令和补丁差异检查 PASS。格式工具退出 0，报告工作区加载警告。
+- .NET 11 隔离程序引用当前 EF Provider 源码，运行 A18 原迁移 `20261130020631_InitialSonnetDB` 的副本。只删除显式 `DropForeignKey`，保留全部 39 条 `DropTable`。有组织单元父子行时降到 0、重开确认表与迁移历史清空、重新升级并读回新父子行均 PASS。原迁移 SHA-256 为 `435219222e7dfbdc880cd24ae1bedc64f3cfb75a9a63f7675c7e30e2e5e69a8a`。本次 A18 验收使用独立迁移程序，官方完整应用、全量 CI 与公开包发布为 NOT_RUN。
+- 已按授权回复并独立读回 GitHub issue，状态为 OPEN。修复保存在本地工作树，提交和推送待授权。Cordonix 已回收任务进程树和任务专用临时目录。修复前回归、定向回归、A18 构建和执行、restore、format 与评论的根 PID 依次为 73928、66640、68280、24460、66320、67888、49716。[GitHub 回复](https://github.com/IoTSharp/SonnetDB/issues/462#issuecomment-7284094431)
+
+- 2026-12-01 00:24（Asia/Shanghai）交付回执。经用户授权将补丁提交为 `00da08bd9c9f365a7ce7b28ed06cd77fac3dda66` 并推送，GitHub `main`、本地 `main` 和 `origin/main` 独立读回一致。提交仅含 #462 的源码、回归、SQL 参考及 Unreleased。回复后关闭，GitHub 读回为 `CLOSED / COMPLETED`。[提交](https://github.com/IoTSharp/SonnetDB/commit/00da08bd9c9f365a7ce7b28ed06cd77fac3dda66) · [结案回复](https://github.com/IoTSharp/SonnetDB/issues/462#issuecomment-7284615074)
+- 提交前重新执行 solution restore、原 CI 格式命令及差异检查，均 PASS。格式有工作区加载警告，退出 0。回读 Docs Pages 成功，自动 CI、CodeQL 和 Docker 工作流仍运行。NuGet 发布为 NOT_RUN。Cordonix 已回收进程树，结案稿临时文件已清理。restore、format、commit、push、回复和关闭的根 PID 分别为 51140、73772、35620、63612、35336 和 68744。[自动 CI](https://github.com/IoTSharp/SonnetDB/actions/runs/46461379974)
+
 ## 2026-11-30（Asia/Shanghai）#461 EF Core 默认事务迁移脚本
 
 - 共享 `main` 基准 `40202909babc1721736e9a51f1dff81fa8d10bbe`。在 `SndbCommand` 将单条 `START TRANSACTION`、`COMMIT` 和 `ROLLBACK` 接入已有连接事务。脚本逐条使用同一连接，命令失败后阻止继续和提交，显式回滚或关闭连接撤销当前事务块。更新 ADO.NET、SQL 参考、EF 包说明与 Unreleased。[Issue #461](https://github.com/IoTSharp/SonnetDB/issues/461)
@@ -5,6 +23,64 @@
 - 以当前源码重放 A06 原 EF CLI 生成的 BookStore `full.sql`，145 条语句，初始 95 条、增量 50 条。空库重放得到两条准确历史和 AppBooks。旧库运行第一条 ALTER 后注入缺表错误，拒绝提交，回滚重开后列类型、作者原值及初始迁移历史一致。此后原增量脚本执行成功，重开读回两条历史、目标列类型和原作者时间。输入 SHA-256 为 `7d10e6f2295b27cb42084d7da5dc8b342670c7b8ddae23492b933bbc0f1d9886`。本轮 BookStore 验收范围为脚本，官方 DbMigrator 初始化与应用流程为 NOT_RUN。
 - 全量 EF 测试的共享输出被另一个进程锁定。使用隔离构建目录重跑后，完整测试在 270 秒边界到期，结果 UNKNOWN。同一隔离目录重跑定向测试已通过。修改保留在本地工作树，提交、推送、GitHub 写回、CI 与修复包发布为 NOT_RUN。下一步为提交前核对本轮变更归属，然后按授权交付。
 - Cordonix 已回收全量尝试、定向测试、BookStore 探针、双目标构建、restore 与 format 的进程树。最终定向、BookStore、双目标构建、restore、format 根 PID 依次为 16276、9892、24272、29648、49624。BookStore 探针自清理用库，任务专用输出目录已回收。全量测试超时后，通用临时目录缺少可区分所有权的凭据。
+- 交付回执。经授权将只包含 #461 的提交 `921064885cc3e98e97bd65732afccee964a10165` 推送至 GitHub `main`，远端同 SHA。先回复验收，再关闭并读回 `CLOSED / COMPLETED`。[结案回复](https://github.com/IoTSharp/SonnetDB/issues/461#issuecomment-7283878922) · [提交](https://github.com/IoTSharp/SonnetDB/commit/921064885cc3e98e97bd65732afccee964a10165)
+- 提交前换到已由 GitHub 独立读回的 #463 基线，重新执行 solution restore、CI 格式和暂存差异检查，均 PASS。额外定向复跑在构建阶段触及 180 秒上限，本次复跑 UNKNOWN，以上节 20/20 及 BookStore 回执作为 #461 验收依据。GitHub 自动 CI 正在运行，NuGet 发布 NOT_RUN。Cordonix 已回收复跑、restore 和 format 进程树（PID 15204、54860、56612），任务临时目录已移至回收站。[自动 CI](https://github.com/IoTSharp/SonnetDB/actions/runs/46456126116)
+
+## 2026-11-30（Asia/Shanghai）#463 EF Core 嵌套 JSON 对象投影
+
+- 在共享 `main` 的 `40202909babc1721736e9a51f1dff81fa8d10bbe` 上完成本地修复。固定属性路径上的 `OwnsOne` 和 `ComplexProperty` 对象复用 `json_value` 返回 JSON 片段，再由 EF 的容器映射物化。现有标量类型、转换器和数组下标校验继续覆盖。同步更新包说明和 Unreleased。[Issue #463](https://github.com/IoTSharp/SonnetDB/issues/463)
+- 公开 5.2.0 的独立复现中，SQLite PASS，SonnetDB 在生成 Address 投影 SQL 时以 `NotSupportedException` 失败。本地修复源码通过同一复现，EF Core 11.0.0 和 10.0.15 各 2/2 PASS，覆盖原 LINQ、嵌套标量过滤、整根投影、跟踪更新和重开。该复现使用项目引用验证修复版。
+- 新增投影回归 6/6 PASS，覆盖嵌入式、REST 与 HTTP/2 Frame 的两种映射，以及 owned 可空容器和无跟踪查询。仓库 EF 测试项目 Release 构建 PASS，随后在同一构建上全量 458/458 PASS。以上测试使用执行时的共享源码快照。提交前 solution restore、规定的 format 和差异检查 PASS，format 报工作区加载警告并退出 0。完整手动 CI、NativeAOT 和新 NuGet 包发布均为 NOT_RUN。
+- 按用户授权提交 `58c303a0fa93002f5d894b9f3b407ce8d39a4cb1`，本地 `main`、`origin/main` 和 GitHub `main` 读回一致。提交仅包含 #463 的源码、测试、包说明和变更日志。GitHub 回复已独立读回，#463 状态为 closed，原因 completed。最后读回自动 CI 和 CodeQL 均在运行。[修复提交](https://github.com/IoTSharp/SonnetDB/commit/58c303a0fa93002f5d894b9f3b407ce8d39a4cb1) · [结案回复](https://github.com/IoTSharp/SonnetDB/issues/463#issuecomment-7283664803) · [CI](https://github.com/IoTSharp/SonnetDB/actions/runs/46454671933) · [CodeQL](https://github.com/IoTSharp/SonnetDB/actions/runs/46454671510)
+- Cordonix 已回收相关进程树，测试夹具已退出。独立复现目录和 issue 回复临时稿已移入回收站。提交门禁和写入进程的根 PID 分别为 restore 58636、format 51620、commit 44820、push 37332、issue 回复 13224 和关闭 13056。
+
+## 2026-11-28（Asia/Shanghai）NuGet 更新合并及 Quartz 4.8 迁移
+
+- 六条兼容更新 #453、#454、#455、#456、#457、#460 合并于 `3fce828913565a4a871883085aff75987c0227cb`，#455 和 #456 包含相同的共享版本更新。#458 由 Dependabot 关闭并由 #459 取代。用户确认适配 Quartz 4 后，#459 合并于 `f9a6c17e604194fe5dbb596e130d589af8ec5b63`。GitHub 与 Gitee 的 `main` 最终指向 `ab64cb59b4c0115321f9ef93942cc0595df125df`。7 条合并 PR 的旧分支及本地远端跟踪引用已清理，`parity-results` 保留。[Quartz PR](https://github.com/IoTSharp/SonnetDB/pull/459)
+- 真实旧库由公开版 `SonnetDB.Quartz 5.2.0` 和 Quartz 3.18.2 创建。Quartz 4.8.1 完成部分升级夹具的补齐和重复调用，重开保留作业及触发器数据、重复间隔、下次触发时间和暂停组，并实际执行原作业。嵌入式和 Kestrel REST 的仓库 Quartz 测试 4/4 PASS。临时 NuGet 包和隔离缓存中的 Quartz 消费者通过持久化和重开。现场库迁移、完整手动 CI 及正式发布 NOT_RUN。[升级说明](src/SonnetDB.Quartz/PackageReadme.md)
+- 六条更新首次自动 CI 显示限流器队列计数测试竞态，测试修复随 `7daf2a45` 推送后 CI 和 CodeQL 均通过。Quartz 合并提交的 Docker 构建通过。最终提交自动 CI 和 CodeQL 均 PASS。规定的本地 restore、format、差异检查、依赖许可、Server 定向 144、Media 29 和准入 10 项均通过。已使用回收站清理本任务的隔离探针、临时数据库和局部包文件。Cordonix 已回收测试及构建进程树。本条与既有未提交交接一同留在共享主工作树。[最终 CI](https://github.com/IoTSharp/SonnetDB/actions/runs/46132674713) · [CodeQL](https://github.com/IoTSharp/SonnetDB/actions/runs/46132674685)
+
+## 2026-11-28（Asia/Shanghai）分支清理和 CI 触发调整
+
+- 本轮起点唯一待合并的普通分支是 Dependabot 的 CodeQL 更新。合并提交 `602cb950d7aaff4ef7628e0e8c897f90c9c8ae30` 已从本地、GitHub 和 Gitee 的 `main` 独立读回。GitHub PR #452 已合并，旧分支已消失，本地远端跟踪引用已清理。三个位置均保留独立的 `parity-results`。[合并提交](https://github.com/IoTSharp/SonnetDB/commit/602cb950d7aaff4ef7628e0e8c897f90c9c8ae30)
+- 自动 CI 保留 Linux 全量、发布脚本合同和格式。手动 CI 运行完整矩阵及发布门禁证据。连接器候选构建和生态压测手动触发，连接器正式标签保留原触发。Parity 定时运行保留七天观察合同。
+- GitHub 自动 CI PASS，手动完整 CI 七个作业 PASS，六份 TRX/NativeAOT 构建归档均存在且未过期。CodeQL、Docker 主线构建、Docs Pages、两项 Dependabot 更新、连接器候选和生态 quick 均 PASS。没有新建发布标签、正式软件 Release 或运行现场部署。[自动 CI](https://github.com/IoTSharp/SonnetDB/actions/runs/46115170826) · [手动完整 CI](https://github.com/IoTSharp/SonnetDB/actions/runs/46115259393)
+- NuGet Dependabot 恢复后在本轮推送后的新提交上提出七条更新 PR，保留独立审查。#459 Quartz 更新在两个目标框架均因缺少 `SchedulerBuilder` 编译失败，其余六条的首轮 PR 检查通过。当前发布候选只核验了本轮涉及的工作流，完整十二类发版资格未执行。[Quartz PR](https://github.com/IoTSharp/SonnetDB/pull/459)
+- 本机 solution restore、规定的 format、差异检查、Core 11 项、Server 12 项、CAP 10 项和发布/分片脚本通过。两条容量用例由本地定向测试按原条件跳过。Cordonix 回收各测试进程树，未新增常驻进程和任务临时目录。本次验证初始化了原 checkout 的两个固定 SHA 子模块。本条留在本地交接，保留此前未提交的交接条目和暂存状态。
+
+## 2026-11-28（Asia/Shanghai）四项 SonnetDB issue 合并与分支清理
+
+- GitHub `main`、本地 `main` 和 `origin/main` 均指向 `7971f262fd8d7f0912c310a566d2a5913ad43ba4`。#437、#439、#440 和 #425 的 SonnetDB 提交均为该合并提交的祖先。已清理对应四条本地及 GitHub 任务分支，保留各实现工作树的文件和 Git 状态，包括未提交的本地交接。使用经哈希核对的逐字节前缀保留了共享主工作树已有的交接记录。[合并提交](https://github.com/IoTSharp/SonnetDB/commit/7971f262fd8d7f0912c310a566d2a5913ad43ba4)
+- 组合工作树通过 solution restore、CI 格式检查、差异检查、Core 定向 178 项、单独启用的排序容量 2 项、Server 70/70、EF 7/7 与迁移强杀 26/26。格式工具对 `docker-compose.dcproj` 报工作区加载警告，命令退出 0。强杀测试在单独 restore 对应测试项目后执行。Cordonix 核对 restore、Core、Server、EF、Crash、容量和 format 的进程树均已回收。根 PID 为 73428、76864、49856、44896、91100、22012、66536。[GitHub CI](https://github.com/IoTSharp/SonnetDB/actions/runs/46095626428)
+- #437、#439、#440 已读回 Completed。#425 已记录候选交付并保持开放。IoTSharp 工作树的 `3043879e17870673ca555119b7dca8d2646728a1` 已推送至其独立任务分支，正式修复包与匹配镜像尚待复验。[#425 回执](https://github.com/IoTSharp/SonnetDB/issues/425#issuecomment-7231799888)
+- 任务临时备份已清理。本轮独立集成工作树停在合并提交，两项任务初始化的子模块已注销。Codex 将该工作树标为本会话主检出，拒绝归档。[集成工作树](C:/Users/mysti/.codex/worktrees/integrate-issues-437-440-439-425/SonnetDB)
+
+## 2026-11-28（Asia/Shanghai）四个 GitHub issue 的监督与验收
+
+- 四个实现工作树均从 `c42e7044b6661027a1570c91a23bc09ddf71344d` 启动。监督复核了 issue 原验收、源码、相关回归和远端读回。GitHub `main` 仍指向该基准。
+- #437 已以 Completed 关闭。任务分支 `codex/issue-437-relational-aggregates` 的首批提交为 `5574c00b5438f3cfa0a759dea3c4e99917774394`，第二批及远端分支头为 `25e2c95dcdafae61e797ef391dd9268ccd1035ae`。首批八个统计聚合通过 Core 默认及 LSM 各 314 项、真实 Kestrel REST 与 HTTP/2 所在 Server 81 项。第二批五个聚合通过 .NET 10 Core 构建、solution restore 和 CI 格式检查，按该会话收到的验收范围未执行第二批测试、发布、安装和生产验证。[结案回复](https://github.com/IoTSharp/SonnetDB/issues/437#issuecomment-7225106712)
+- #439 仍开放。可恢复分批迁移存于 `C:/Users/mysti/.codex/worktrees/issue-439-resumable-migration/SonnetDB`，作为未提交的工作树修改交付。Legacy 和 LSM 各迁移并重开核对 100,001 行，Core 141/141、真实进程强杀 26/26、Embedded/REST/Frame HTTP/2 ADO 21/21 通过。分批迁移使用关系目录 v20 屏障。固定硬件、长稳、生产库、现场重开及实际业务大表仍待对应环境和回执。复现命令在实现工作树 `HANDOFF.md` 的 #439 章节。[Issue #439](https://github.com/IoTSharp/SonnetDB/issues/439)
+- #440 已以 Completed 关闭。任务分支 `codex/issue-440-streaming-order-by` 的 GitHub 读回为 `bc36a03bdc3b095c73f1c4418d4b1c8e1f961f2a`。Core 153/153、Server 与真实消费者 14/14、资源回收 512/512 通过。100,000 与 999,992 行逐行对拍、独立 Server 强停后重开和标记目录清理均通过。物理 ENOSPC、固定硬件和 168 小时长稳待独立验收。[结案回复](https://github.com/IoTSharp/SonnetDB/issues/440#issuecomment-7225030608)
+- #425 仍开放。SonnetDB 候选在 `C:/Users/mysti/.codex/worktrees/issue-425-cross-instance-lease/SonnetDB`，IoTSharp 候选在 `D:/GitHub/IoTSharp-issue-425-cross-instance-lease`，均为未提交修改。独立复读 Server 29/29、EF 7/7、正式 5.2.0 上的 IoTSharp HTTP 后端 25/25 TRX。正式 5.2.0 的故障矩阵 14 PASS、2 FAIL，ReadCommitted 可双提交，提前取消会留下仍活动的服务端会话。候选的提前取消和提交未知处理已通过源码回归。provider 准入待同提交正式 NuGet 和镜像复验，并补两个完整 IoTSharp 进程共享库的业务故障矩阵。真实应用各写入阶段的故障注入及直接保存请求的唯一操作标识仍有缺口。[Issue #425](https://github.com/IoTSharp/SonnetDB/issues/425)
+- 建议先集成 #437、#440，再接 #439 和 #425 的 SonnetDB 候选。#437 和 #440 共改 `CHANGELOG.md`、`HANDOFF.md` 和 `ROADMAP.md`，三方复核中 `HANDOFF.md` 有文本冲突，没有共同 SQL 源文件。#425 和 #440 共改 `TableSqlExecutor.cs`、`IConnectionImpl.cs`、`RemoteConnectionImpl.cs` 和 `SqlEndpointHandler.cs`，上述四个文件的三方文本合并复核通过，HTTP 503 提交未知和 HTTP 504 查询超时映射均保留。合并后的构建与联合回归尚未运行。四项都涉及 `CHANGELOG.md` 和 `HANDOFF.md`。IoTSharp provider 准入依赖 #425 SonnetDB 修复制品。
+- 基准 CI `45964776153` 的 Windows REST 分片因 CAP 嵌入式启动故障测试超时失败，同分片 Server 1,665/1,665 PASS。监督会话仅在共享主工作树追加本段，按各实现会话保留编辑与提交归属。三方复核的专用临时文件及进程均已回收。[基准 CI](https://github.com/IoTSharp/SonnetDB/actions/runs/45964776153/job/140390745612)
+
+## 2026-11-27（Asia/Shanghai）四个 GitHub issue 并行实施
+
+- 已在 SonnetDB 项目中分别启动四个实现会话和一个监督会话。实现基线为 `c42e7044b6661027a1570c91a23bc09ddf71344d`。实现会话各自准备专用工作树，按原 issue 的完成条件推进并留存测试证据。
+  - #437：`01a21da4-c2d7-7132-aaab-c4fba13fc6d8`
+  - #439：`01a21da4-d0e6-7dd2-8cb7-334718246617`
+  - #440：`01a21da4-fe47-7ce3-9cdb-6950cde7529c`
+  - #425：`01a21da4-e025-7ba2-a7fd-222d6aad7aeb`
+  - 监督会话：`01a21da5-94a3-7ea1-984f-8465effbcab2`，跟进四项验收、共改文件、集成顺序和阻塞。
+- 本会话完成启动及状态读回，主源码工作树之外的实现与验证在各自会话进行。本会话无新增本地构建进程和临时文件。
+
+## 2026-11-27（Asia/Shanghai）GitHub issue 结案复核
+
+- 本地与 GitHub `main` 同指 `c42e7044b6661027a1570c91a23bc09ddf71344d`。读取全部 10 个开放 issue 的原验收条件、相关评论和当前源码证据。当前开放项仍有待交付条件，本轮新增回复及关闭均为 0。已关闭的 [#438](https://github.com/IoTSharp/SonnetDB/issues/438) 读回 `completed`，原[结案回复](https://github.com/IoTSharp/SonnetDB/issues/438#issuecomment-7201755504)记录提交和 Core、Server 摄取及预览回归。
+- #437 已交付关系 `DATE_TRUNC`，剩余关系扩展统计。#439 已补迁移预算诊断，剩余大表持久分批迁移及恢复。#440 已完成设计和单序列排序优化，仍缺完整结果流式消费与分层资源回归。#425 的 IoTSharp 平台仍拒绝 SonnetDB provider，跨进程租约与故障对账待验证。
+- #396 最小 EF NativeAOT 应用、#397 九模型 typed Client 和原生 HTTP/2 语言消费者、#398 干净系统安装生命周期、#399 固定硬件报告、#401 按库精度与无损迁移、#402 受控发布恢复及公开对账均未达到结案条件。
+- `e57afee9` 的 [CI](https://github.com/IoTSharp/SonnetDB/actions/runs/45887712420) 已完成且通过。`c42e7044` 的 [CI](https://github.com/IoTSharp/SonnetDB/actions/runs/45964776153) 已完成，Windows REST 测试分片失败。此次只读回 GitHub 状态，更新本地交接，未提交。命令有时限，无新增临时文件及常驻进程。
 
 ## 2026-11-28（Asia/Shanghai）四项 SonnetDB 任务分支集成
 
@@ -8640,6 +8716,45 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - **环境验收 NOT_RUN。** 固定硬件容量、长稳、生产库迁移、现场重开和实际业务大表迁移转入[环境验证路线](docs/roadmap-environment-validation.md#439-关系表分批迁移环境验证)。本轮 100,001 行为测试语料，进程强杀在本机临时数据库完成。完整 CI 矩阵、发布和部署本轮未执行。经用户授权提交和推送 GitHub 任务分支，并按代码实现及必要回归的范围回复和关闭 [#439](https://github.com/IoTSharp/SonnetDB/issues/439)。提交和结案状态以远端分支和 GitHub 最后回复为准，主线合并由监督会话接续。
 - Cordonix 为上述命令建立有界进程树并返回 `cleanup_complete=true`。工具输出保存在本次会话，构建输出和已检出的两个子模块保留在专用工作树。强杀夹具按测试生命周期回收数据库临时目录。后续可直接复核工作树，固定硬件和现场验收需使用对应环境的实际回执。
 
+## 2026-11-29（Asia/Shanghai）Grafana 监控集成方案调研
+
+- 主工作树 main，基线 ab64cb59b4c0115321f9ef93942cc0595df125df。已核对 KaiwuDB 原文及其独立插件仓库、Grafana 目录提交和签名要求，以及本仓现有健康端点、Prometheus/OTLP 导出和 Compose 数据源配置。
+- 建议主仓维护 Server 指标合同与集成验证，独立仓库维护 Grafana App、仪表盘和插件发行。实现时先盘点实例与九种模型的指标覆盖，再以真实 SonnetDB 和 Prometheus 验证看板与探针状态。开发、运行验收、建仓和对外发布均为 NOT_RUN。本轮没有提交或推送，未生成任务临时文件或启动常驻进程。
+
+## 2026-11-29（Asia/Shanghai）内置监控与 Grafana App 实现
+
+- 基于主工作树 `ab64cb59b4c0115321f9ef93942cc0595df125df` 增加默认关闭的九模型只读探测，两种 `/metrics` 输出、管理员诊断 API，以及 Web Admin 的实例和模型状态页。独立插件固定在 `extensions/sonnetdb-grafana`，插件自身的 `v*` 标签触发打包和发行。
+- 定向 Server 验证 10/10 PASS，覆盖真实 Kestrel、九模型、两种指标输出和诊断端点权限。Web Admin 构建及 Playwright 监控页夹具 1/1 PASS。真实 Grafana 12.0.2 已导入两张仪表盘。Prometheus 3.5.0 验证 22 条 PromQL、六条告警规则和新 Server 九条未配置探测序列。
+- 本地未签名插件包保留在插件 `artifacts/`。已清除联调专用 Docker 项目的容器、网络及数据卷。GitHub 仓库、签名令牌、标签 Actions 和 Catalog 公开安装属于独立发布验收。
+- 最终 solution restore、规定的 format 和暂存差异检查 PASS。主仓本地 `main` 为 `40202909babc1721736e9a51f1dff81fa8d10bbe`，gitlink 固定插件 `c37a909396daf7531200bd519681bf0949461a72`。预设远端 `IoTSharp/sonnetdb-grafana` 返回 HTTP 404。先公开插件提交，再同步主仓；两仓当前提交均保留在本地。
+
+## 2026-11-29（Asia/Shanghai）Grafana 插件公开仓与标签发行
+
+- GitHub 已公开 `IoTSharp/sonnetdb-grafana`，使用 MIT 许可证，默认分支 `main` 与标签 `v0.1.0` 均指向 `c37a909396daf7531200bd519681bf0949461a72`。主仓本地 `40202909` 的 gitlink 已有可获取的公开目标。 [插件仓库](https://github.com/IoTSharp/sonnetdb-grafana)
+- 标签触发的打包和发行作业均 PASS，发布于 16:08:54。GitHub Release 标记为未签名预览版。用公开下载地址读回 ZIP、SHA-1 和 SHA-256，两种校验均匹配。ZIP 为 14,033 字节，包含 0.1.0 插件清单和两个仪表盘。SHA-256 为 `2d9f71318e07cfb57647df57f8717a1773baea6c507cc0aff8fbffa503f365f1`。Grafana 签名与 Catalog 审核 NOT_RUN。Cordonix 已回收监控和读回进程，下载校验在内存完成。 [Actions](https://github.com/IoTSharp/sonnetdb-grafana/actions/runs/46240861740) · [发行页](https://github.com/IoTSharp/sonnetdb-grafana/releases/tag/v0.1.0)
+
+## 2026-11-29（Asia/Shanghai）Grafana Plugin Catalog 首次投稿校验
+
+- SonnetDB `main` 已推送到 GitHub，远端读回 `40202909babc1721736e9a51f1dff81fa8d10bbe`。远端 `extensions/sonnetdb-grafana` 子模块固定到公开仓库的 `c37a909396daf7531200bd519681bf0949461a72`。
+- 使用已登录的 Grafana Cloud 组织 `brightmuffin731` 进入 My Plugins，列表显示 0。以 Public (free) 提交 `iotsharp-sonnetdb-app` 0.1.0，附 GitHub ZIP、SHA-1、同标签源码及自包含 Compose 测试指引。Grafana 拒绝提交，原因是插件 ID 前缀 `iotsharp` 不匹配发布组织 Slug。组织切换器只有 `brightmuffin731`，设置页提供单独的 Organization Slug 和 Match stack URL 选项。下一步需确定是否将组织 Slug 改为 `iotsharp`。审核记录尚未创建。本轮没有更改 Grafana 组织设置，没有创建任务临时文件或常驻进程。
+
+## 2026-11-29（Asia/Shanghai）Grafana Plugin Catalog 正式投稿回执
+
+- 经用户确认，在 Grafana Cloud 组织设置中关闭 `Match stack URL` 后将 Slug 改为 `iotsharp`。从新组织的管理链接及插件列表读回。SonnetDB 主仓提交 `40202909` 和插件标签 `v0.1.0` 对应 `c37a909`。
+- 新组织 My Plugins 无历史投稿时，以 Public (free) 提交 `iotsharp-sonnetdb-app` 0.1.0，使用原 GitHub Release ZIP、SHA-1 `6536db14080fefc3d5cf9af718fba6ad7465fce3`、对应标签源码及 Compose 测试指引。列表和详情均显示 `Received`。Grafana 自动验证、人工审核、签名和公开目录安装仍待平台处理。浏览器保留详情页。本轮未创建任务临时文件或常驻进程。 [投稿详情](https://grafana.com/orgs/iotsharp/plugin-submissions/iotsharp-sonnetdb-app)
+
+## 2026-11-29（Asia/Shanghai）Grafana #253941 修正版重投
+
+- 插件 `main` 与 `v0.1.1` 已推送，提交 `afebd9503dc446275a89b9af500263ccc98ecdf7`。官方 create-plugin Webpack 配置、源码映射、CHANGELOG 和真实看板截图已进入发行包。公开 ZIP 与两种校验值独立读回通过，SHA-256 为 `263cd64bcc0ef2b8be5d4eaa07f436ae18eb405aec27647bc052916e1d2e153b`。主仓仍固定插件 `c37a909`，本轮未修改 Server。 [标签 CI](https://github.com/IoTSharp/sonnetdb-grafana/actions/runs/46267166632) · [插件发行](https://github.com/IoTSharp/sonnetdb-grafana/releases/tag/v0.1.1)
+- Grafana 官方验证器本机退出 0，原构建工具与源码映射阻断已消除。React 自动分析子进程被终止，另在 Grafana 12.0.2 和 13.2.4 的真实浏览器中通过 App 加载和看板读回。Grafana 12 截图显示真实 Prometheus 采集、存活和就绪。联调专用容器、网络、数据卷和临时文件已清理。
+- 使用原记录的 Update Submission 提交 0.1.1，列表与详情读回 `Received`，旧失败报告对应 0.1.0。平台新一轮验证、签名、人工审核及公开上架待处理。 [投稿回执](https://grafana.com/orgs/iotsharp/plugin-submissions/iotsharp-sonnetdb-app)
+- 平台随后在工单 #253941 对 0.1.1 给出 `Warning`，唯一警告是首次公开投稿预期的 `unsigned-plugin`。详情页状态为 `Waiting For Review`。签名资格待 Grafana 通知，公开上架待审核。本次状态核对未创建任务临时文件或长期进程。 [投稿详情](https://grafana.com/orgs/iotsharp/plugin-submissions/iotsharp-sonnetdb-app)
+
+## 2026-12-01（Asia/Shanghai）木垒抓拍图向量检索隔离验证
+
+- GitHub `main` 独立读回 `00da08bd9c9f365a7ce7b28ed06cd77fac3dda66`，TOLNSD 审阅基线 `fe42bc9867af9aa89d0ff8529bdb3e06ed924060`。SonnetDB Server 隔离 Release 构建 PASS，0 警告/0 错误。SigLIP2 INT8 的四条中文和四张图搜图样本均命中首位，源图 SHA 与只读权限、补录/重复/替换/删除及约 55 秒强杀续跑 PASS。CPU／SQLite 争锁／模拟业务负荷的准入原型 PASS。
+- 木垒 ARM64 真实推理与吞吐、TOLNSD 归档和权限实际联调均为 NOT_RUN。完整 Server 测试项目初次编译超时，结果 UNKNOWN。下一步在同型隔离环境测 1/2/4 线程并验证原件→JPEG→过期、权限与业务 SLO，再独立授权现场启用。现场部署、源码提交和推送为 NOT_RUN。
+- TOLNSD 共享路径只读。隔离模型、合成样本工作区、测试库和一次性脚本已回收，清理 PID 22268，目录确认不存在。证据、启用阶段、指标及拟定回滚开关见[专题报告](docs/audits/mulei-image-vector-feasibility-20261201.md)。
 ## 2026-12-09（Asia/Shanghai）路线图纠偏与 M42-H01 首轮基线
 
 - 当前工作树为 `main@e48f48d998a02e543a11165003c627332993174e`。保留其他会话已有的 `extensions/MQTTnet.AspNetCore.Routing`、`extensions/sonnetdb-grafana` 以及本文件原有未提交修改。
@@ -8650,3 +8765,29 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - KV G3 首个代码切片已完成但未提交。`KvLsmEngine` 统计当前会话成功追加的 WAL record header+payload 字节，覆盖普通 mutation 和 range batch，重开归零；容量报告 schema 升至 1.3，保留 SST 计量并明确排除 MANIFEST、CURRENT、目录元数据、设备 I/O 和完整写放大。Core `KvLsmIoStatisticsTests` 10/10、`KvLsmCapacityBenchmarkTests` 19/19、相关 Release 构建均 PASS，0 警告/0 错误。完整 G3 的原规模、WAL/MANIFEST/CURRENT、设备写入和 G5/G10/G11 门禁仍未完成。
 - 最终门禁：`dotnet restore SonnetDB.slnx -m:1 --disable-parallel -nodeReuse:false` PASS，M42 benchmark Release build PASS（0/0），规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` PASS（退出 0，保留工作区加载警告），`git diff --check` PASS。本次为共享工作树未提交状态，未执行 commit、push、发布或部署。
 - 本轮修改尚未提交、推送、发布或部署。路线图和专题文档已通过 UTF-8 严格编码、修改链接检查和 `git diff --check`。H01 构建、微试、正式档和复算进程由 Cordonix 有界执行并已清理，证据保留在 `.publishing/tmp/m42-h01-20261209-6ac5`。
+- 提交回执（2026-12-09，Asia/Shanghai）。按授权在本地 `main` 提交 `43896b5f9418e0d41a3dacb8c399a4bf98dc992b`，包含路线图、H01 嵌入式基准、G3 WAL 计量及本段交接。独立检出的待提交树与提交树均为 `0415ac6d530e92f42567da823ed140d15b6d096c`。solution restore、规定 format 和暂存差异检查均 PASS，format 退出 0 并记录工作区加载警告。restore、format、commit 根 PID 分别为 47572、23612、26188，均已回收。并行 Server 探针、MANIFEST/CURRENT、Retention、原有交接与子模块差异均由工作树保留。提交尚未推送。验证检出停在该提交，工作树干净，Codex 的主检出保护阻止归档。
+
+## 2026-12-09（Asia/Shanghai）路线图并行接续
+
+- 从 `main@e48f48d9` 的共享工作树接续，三个智能体各自实现 H01 Server 探针、KV-LSM G3 元数据计量、时序 T2 全局 TTL 边界。先前路线图和 WAL 变更的提交由原聊天负责。本轮增量留在工作树中，未暂存、提交、推送或部署。
+- H01 `--m42-hot-write-server` 通过本机同进程 Kestrel REST SQL 同键更新。暂时持有一个准入名额以复现实际排队。8 请求和 32 请求两档均 PASS，完整终态、诊断 SQL 标记、影响行数和最终值均逐项核对。分别观测到 8 和 32 个排队请求，8 和 32 次 WAL fsync，1,728 和 6,912 B 引擎计量写入。两份 `server-report.json` 位于 `.publishing/tmp/m42-next-20261209/server-quick` 与 `server-local`，附程序集 SHA-256。独立服务进程、Frame/TLS、其它竞争场景和固定硬件 NOT_RUN。业务阈值 NOT_READY。
+- KV 容量报告 schema 1.4 增加当前打开会话成功提交的 MANIFEST 及完成切换的 CURRENT 字节。追加、滚动、重开、故障后未知结果和现有数据读回有定向回归。G3 分阶段账本、设备 I/O、完整写放大与原规模，以及 G5/G10/G11 后续门禁仍待验证。
+- 时序过期计划在算出截止时间时检查 `Int64` 溢出，极值回归覆盖上下界。溢出发生在墓碑和段删除之前。后台任务按原有失败处理记录并继续轮询。下一步冻结分区与每 measurement 的保留范围，以及 T3 跨段顺序和历史数据合同。
+- 本轮最终 Core Release 定向回归 65/65 PASS，容量报告回归 19/19 PASS，Benchmark Release 构建 0 警告、0 错误。完整 solution restore、规定 `dotnet format ... --verify-no-changes --no-restore --severity warn --exclude extensions/` 及 `git diff --check` PASS，format 退出 0 并输出工作区加载警告。Cordonix 回读确认任务进程树已回收，两次探针的独占数据库目录已回收并保留两份最终报告。完整 solution 测试与环境资格 NOT_RUN。
+
+## 2026-12-09（Asia/Shanghai）路线图接续验证回执
+
+- 在当前共享工作树 `main@43896b5f` 上重新构建 `tests/SonnetDB.Benchmarks/SonnetDB.Benchmarks.csproj` 的 Release 目标，构建结果为 0 警告、0 错误。使用新建的任务目录 `.publishing/tmp/m42-continuation-20261209/` 运行 `--m42-hot-write-server --quick` 与默认档，分别得到 **8/8 PASS** 和 **32/32 PASS**。两份报告的 `thresholdStatus` 均为 `NOT_READY`，最终值分别为 8 和 32，所有请求状态为 PASS，诊断条目分别为 8 和 32，均有排队等待、WAL fsync 和物理写入字节。独立复算共核对 40 个诊断和请求记录，任务数据库目录已清理，最终报告保留供审计。
+- 当前 H01 Server 证据仍限定为同进程 Kestrel 的 HTTP/1.1 REST 同键 `UPDATE`。阶段级 parse、bind、lock、append、fsync、publish 和 response 观测，异键、跨表、跨库、混合负载，Frame/TLS、独立服务进程、固定硬件和业务性能阈值仍为 `NOT_RUN` 或 `NOT_READY`，不能由本轮 PASS 外推。
+- 定向回归通过：Core 的 `KvLsmIoStatisticsTests` 与 `RetentionPlannerTests` 共 **27/27**，`KvLsmCapacityBenchmarkTests` **19/19**，`SqlHttpRequestAdmissionTests` **10/10**。一次误用 net10 TFM 运行 Benchmark 测试导致 `NETSDK1005`，随后按项目实际的 net11 TFM 重跑并通过，未修改项目文件。
+- 当前分支仍为 `main`，本地 HEAD 领先 `origin/main` 1 个提交。共享工作树的既有代码、文档、子模块和未跟踪 Server 探针均保留，未执行暂存、提交、推送、发布、部署或重启。下一顺序仍是补 H01 的四类 Server 竞争和可复算阶段观测，再进入 H02 队列字节预算与冷热公平；KV G3 的设备 I/O、完整写放大、原规模及 G5/G10/G11 门禁继续独立推进。
+
+## 2026-12-10（Asia/Shanghai）路线图遗漏修复与提交前验证
+
+- 用户授权提交并推送，同时修复前一轮遗漏。已获取 `origin/main` 的覆盖率配置提交并以无提交合并方式纳入本地历史，远端原有 3 个提交没有与本轮路线图代码冲突。
+- M42-H01 Server 探针扩展为六个有界 REST 场景。`same-key-admission` 保留 permit=1 的真实排队对照，其余同键、同表异键、同库跨表、跨库和混合读写使用每库 permit=4。quick 为 6/6 场景、48/48 请求，local 为 6/6 场景、192/192 请求，另完成两次重复 local 运行。每个 UPDATE 诊断均核对 StageTimings、WAL fsync 和物理写入字节，SELECT 核对 `recordsAffected=-1`、一行结果和零 fsync。性能阈值仍为 `NOT_READY`，Frame/TLS、独立服务进程、固定硬件和完整业务门槛保持独立。
+- Server 诊断为单条 REST `UPDATE` 增加 parse、bind、execute、response 阶段耗时。诊断发布耗时没有可用观测点，JSON 明确写入 `diagnosticsMs: null`。失败 UPDATE、SELECT、批量和 Frame 入口不伪造阶段字段。新增回归最初错误期待 `{"type":"error"}`，按现有 SQL 错误合同修正为 `{"error":"sql_error"}` 后，Server 定向回归 16/16 通过。
+- KV-LSM 容量报告升至 schema 1.5，新增打开后基线和分阶段 `LsmIoLedger`。`kv` 场景记录 fill、checkpoint、verify、read-samples、snapshot-prefill、snapshot-after-write、final-checkpoint、memory-observation，`memory` 场景记录对应可达窗口。六项差分可复算最终会话计量，Legacy、migration、tables、取消和未打开采样保持空值。设备 I/O、完整写放大和原规模门禁仍未关闭。
+- 发布文档修正 5.2.0 起最终包清单遗漏的 `SonnetDB.Quartz`，恢复说明同步为十一包。ROADMAP、路线总索引、KV 专题、M42 专题、Benchmark README、CHANGELOG 和本交接均同步当前边界。
+- 当前验证结果为 solution restore PASS，Benchmark Release build PASS（0 警告、0 错误），Core 定向 27/27、Benchmark 定向 19/19、Server 定向 16/16。H01 报告保留在 `.publishing/tmp/roadmap-20261210-e5a73742/`，独立场景复算报告保留在 `.publishing/tmp/m42-h01-v2-20261210/`。任务进程已由 Cordonix 回收，失败的临时 `verify.ps1` 已按确切路径清理。
+- 远端 `origin/main` 在本轮开始时已从 `e48f48d9` 前进到 `e51f96e9`。提交前必须再次运行完整规定 `dotnet format`、`git diff --check`、提交树核对，再执行 push 和远端读回。`parity-results` 的独立分支语义保持不变。

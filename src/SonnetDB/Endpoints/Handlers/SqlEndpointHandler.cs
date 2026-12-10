@@ -63,7 +63,8 @@ internal static class SqlEndpointHandler
             isServerAdmin,
             controlPlane,
             queueWaitMs,
-            sessionContext: sessionContext).ConfigureAwait(false);
+            sessionContext: sessionContext,
+            observeUpdateStages: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -258,7 +259,8 @@ internal static class SqlEndpointHandler
         SqlTransactionContext? existingTransaction = null,
         bool retainTransaction = false,
         SqlSessionContext? sessionContext = null,
-        IReadOnlyList<SqlTransactionDmlBatchStatement>? dmlBatch = null)
+        IReadOnlyList<SqlTransactionDmlBatchStatement>? dmlBatch = null,
+        bool observeUpdateStages = false)
     {
         if (!await NegotiateDateTimeResultAsync(context).ConfigureAwait(false))
             return;
@@ -305,7 +307,11 @@ internal static class SqlEndpointHandler
                 var sw = Stopwatch.StartNew();
 
                 SqlStatement parsed;
-                long parseStarted = insertStageDiagnostics ? Stopwatch.GetTimestamp() : 0;
+                bool executionDiagnostics = diagnostics is not null
+                    && diagnostics.Options.Enabled
+                    && diagnostics.Options.ThresholdMs >= 0;
+                bool updateStageDiagnostics = observeUpdateStages && executionDiagnostics;
+                long parseStarted = insertStageDiagnostics || updateStageDiagnostics ? Stopwatch.GetTimestamp() : 0;
                 try
                 {
                     parsed = SqlParser.Parse(stmt.Sql);
@@ -322,6 +328,8 @@ internal static class SqlEndpointHandler
                 SqlMeasurementInsertTiming? insertTiming = insertStageDiagnostics && parsed is InsertStatement
                     ? new SqlMeasurementInsertTiming { ParseTicks = Stopwatch.GetTimestamp() - parseStarted }
                     : null;
+                double? updateParseMs = updateStageDiagnostics && parsed is UpdateStatement
+                    ? Stopwatch.GetElapsedTime(parseStarted).TotalMilliseconds : null;
 
                 if (!WorkbenchPreviewSql.Allows(context, tsdb, parsed, statements.Count, executionCancellation))
                 {
@@ -393,11 +401,7 @@ internal static class SqlEndpointHandler
                 }
 
                 int recordsAffected = -1;
-                var executionMetrics = diagnostics is not null
-                    && diagnostics.Options.Enabled
-                    && diagnostics.Options.ThresholdMs >= 0
-                        ? new SqlExecutionMetrics()
-                        : null;
+                var executionMetrics = executionDiagnostics ? new SqlExecutionMetrics() : null;
                 SqlExecutionMetricsSnapshot? executionSnapshot = null;
                 DateTimeOffset? streamingDeadline = null;
                 CancellationToken streamingCancellation = default;
@@ -407,9 +411,13 @@ internal static class SqlEndpointHandler
                     if (workbenchPreview)
                         previewMaxRows = Math.Min(previewMaxRows ?? 1000, 1000);
                     long bindStarted = SqlMeasurementInsertTiming.Start(insertTiming);
+                    bool measureUpdate = updateParseMs.HasValue;
+                    long updateBindStarted = measureUpdate ? Stopwatch.GetTimestamp() : 0;
                     executable = boundPrecise ?? BindParameters(parsed, stmt);
                     if (insertTiming is not null)
                         SqlMeasurementInsertTiming.AddElapsed(ref insertTiming.ParameterBindTicks, bindStarted);
+                    double updateBindMs = measureUpdate
+                        ? Stopwatch.GetElapsedTime(updateBindStarted).TotalMilliseconds : 0;
 
                     if (executable is BeginTransactionStatement && transaction is not null && !transaction.IsCompleted)
                         throw new InvalidOperationException("当前已有活动轻事务，不能嵌套 BEGIN。");
@@ -424,6 +432,7 @@ internal static class SqlEndpointHandler
                         && executable is SelectStatement { OrderByList.Count: > 0 } && !RequiresWritePermission(executable);
                     streamingDeadline = streamResults ? routineOptions.GetStreamingQueryDeadline() : null;
                     long executionStarted = SqlMeasurementInsertTiming.Start(insertTiming);
+                    long updateExecutionStarted = measureUpdate ? Stopwatch.GetTimestamp() : 0;
                     object? result = executable switch
                     {
                         WriteModbusStatement writeModbus => await GetModbusWriteService(
@@ -479,6 +488,8 @@ internal static class SqlEndpointHandler
                                 MeasurementInsertTiming = insertTiming,
                             }),
                     };
+                    double updateExecuteMs = measureUpdate
+                        ? Stopwatch.GetElapsedTime(updateExecutionStarted).TotalMilliseconds : 0;
                     if (insertTiming is not null)
                         SqlMeasurementInsertTiming.AddElapsed(ref insertTiming.ExecutionTicks, executionStarted);
                     result = SqlResultBounds.Apply(result, previewMaxRows);
@@ -605,6 +616,7 @@ internal static class SqlEndpointHandler
                                     return;
                                 }
                                 recordsAffected = affected.RowsAffected;
+                                long updateResponseStarted = measureUpdate ? Stopwatch.GetTimestamp() : 0;
                                 long rowCount = 0;
                                 if (affected.Returning is { } returning)
                                 {
@@ -614,8 +626,12 @@ internal static class SqlEndpointHandler
                                 var elapsed = sw.Elapsed.TotalMilliseconds;
                                 await WriteEndAsync(context, writerOptions, rowCount, recordsAffected: affected.RowsAffected, elapsed,
                                     affected.Returning?.Truncated ?? false).ConfigureAwait(false);
+                                SqlStageTimings? stages = updateParseMs is double parseMs
+                                    ? new SqlStageTimings(parseMs, updateBindMs, updateExecuteMs,
+                                        Stopwatch.GetElapsedTime(updateResponseStarted).TotalMilliseconds, DiagnosticsMs: null)
+                                    : null;
                                 RecordSlow(diagnostics, diagnosticsDatabase, diagnosticsSql, elapsed, rowCount, affected.RowsAffected, failed: false,
-                                    executionSnapshot, queueWaitMs);
+                                    executionSnapshot, queueWaitMs, stages);
                                 break;
                             }
                         default:
@@ -1258,7 +1274,8 @@ internal static class SqlEndpointHandler
         int recordsAffected,
         bool failed,
         SqlExecutionMetricsSnapshot? executionMetrics = null,
-        double queueWaitMs = 0)
+        double queueWaitMs = 0,
+        SqlStageTimings? stageTimings = null)
     {
         diagnostics?.Record(
             database,
@@ -1268,6 +1285,7 @@ internal static class SqlEndpointHandler
             recordsAffected,
             failed,
             executionMetrics,
-            queueWaitMs);
+            queueWaitMs,
+            stageTimings);
     }
 }
