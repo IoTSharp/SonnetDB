@@ -8791,3 +8791,10 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 发布文档修正 5.2.0 起最终包清单遗漏的 `SonnetDB.Quartz`，恢复说明同步为十一包。ROADMAP、路线总索引、KV 专题、M42 专题、Benchmark README、CHANGELOG 和本交接均同步当前边界。
 - 当前验证结果为 solution restore PASS，Benchmark Release build PASS（0 警告、0 错误），Core 定向 27/27、Benchmark 定向 19/19、Server 定向 16/16。H01 报告保留在 `.publishing/tmp/roadmap-20261210-e5a73742/`，独立场景复算报告保留在 `.publishing/tmp/m42-h01-v2-20261210/`。任务进程已由 Cordonix 回收，失败的临时 `verify.ps1` 已按确切路径清理。
 - 远端 `origin/main` 在本轮开始时已从 `e48f48d9` 前进到 `e51f96e9`。提交前必须再次运行完整规定 `dotnet format`、`git diff --check`、提交树核对，再执行 push 和远端读回。`parity-results` 的独立分支语义保持不变。
+
+## 2026-12-10（Asia/Shanghai）提交与推送回执
+
+- 已将远端覆盖率配置与本轮路线图切片合并提交为 `8ced580e797a6d46d2f3c9569d295d993a98bdcb`，父提交为本地 `43896b5f` 和远端 `e51f96e9`。提交包含 H01 六场景 Server 探针、REST UPDATE 阶段观测、G3 schema 1.5 分阶段账本、Retention 边界回归、Quartz 包清单修正、路线文档和覆盖率 CI 配置。
+- 提交前验证为 solution restore PASS、完整 Release build PASS（0 警告、0 错误）、规定 `dotnet format ... --verify-no-changes` PASS、`git diff --cached --check` PASS、Core 27/27、Benchmark 19/19、Server 16/16。H01 quick/local 及两次重复 local 报告均已保留在 `.publishing/tmp/roadmap-20261210-e5a73742/` 和 `.publishing/tmp/m42-h01-v2-20261210/`。
+- `git push origin main` 已成功，远端 `main` 从 `e51f96e9dcd8ed285dba60a32902c03c7373c0a9` 更新到本提交。远端提示 GitHub 默认分支当前有 1 个 high、1 个 moderate Dependabot 漏洞，本轮没有改变依赖或安全告警状态。
+- 推送后工作树的普通文件已干净。`extensions/MQTTnet.AspNetCore.Routing` 仍为 `090900a1 → 1f1ec475` 的未提交子模块指针变化，`extensions/sonnetdb-grafana` 仍为 `c37a9093 → afebd950` 的未提交子模块指针变化，二者按共享工作树归属保留，没有纳入本次提交。`parity-results` 未触碰。
