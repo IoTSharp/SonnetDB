@@ -8798,3 +8798,15 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 提交前验证为 solution restore PASS、完整 Release build PASS（0 警告、0 错误）、规定 `dotnet format ... --verify-no-changes` PASS、`git diff --cached --check` PASS、Core 27/27、Benchmark 19/19、Server 16/16。H01 quick/local 及两次重复 local 报告均已保留在 `.publishing/tmp/roadmap-20261210-e5a73742/` 和 `.publishing/tmp/m42-h01-v2-20261210/`。
 - `git push origin main` 已成功，远端 `main` 从 `e51f96e9dcd8ed285dba60a32902c03c7373c0a9` 更新到本提交。远端提示 GitHub 默认分支当前有 1 个 high、1 个 moderate Dependabot 漏洞，本轮没有改变依赖或安全告警状态。
 - 推送后工作树的普通文件已干净。`extensions/MQTTnet.AspNetCore.Routing` 仍为 `090900a1 → 1f1ec475` 的未提交子模块指针变化，`extensions/sonnetdb-grafana` 仍为 `c37a9093 → afebd950` 的未提交子模块指针变化，二者按共享工作树归属保留，没有纳入本次提交。`parity-results` 未触碰。
+
+## 2026-12-10（Asia/Shanghai）SqlSugar PR 1457 复核与适配修复
+
+- 复核 `DotNetNext/SqlSugar#1457` 当前 head `f9b6d8b43` 及 5 条 Copilot 审查意见。SqlSugar PR 依赖从公开 `SonnetDB 5.0.0` 更新为 `5.2.0`，SonnetDB 5.2.0 的嵌入式公开包回归全部通过。现有 SonnetDB #223、#226、#227、#229、#233、#235、#236、#237、#241、#245、#246、#247、#248、#249、#250 均已关闭，本轮没有发现需要新增 SonnetDB issue 的数据库能力缺口。
+- 在 `D:/source/SqlSugar` 的 `codex/sqlsugar-1457` 工作树修复子查询 `Take(n)`、批量失败事务归属、`DATETIME2` DbFirst 反向映射、staging 失败设置恢复和默认值插入，并补充回归。提交 `98a0d86351e8ad2282a397ebf25ffe0b04dd0f17` 已推送到 `IoTSharp/SqlSugar:master`，PR head 已独立读回该 SHA。已在 PR #1457 回复审查意见，评论回执为 [issuecomment-7575175997](https://github.com/DotNetNext/SqlSugar/pull/1457#issuecomment-7575175997)。
+- SonnetDB 5.2.0 公开包上的 SqlSugarTest 最终结果为 PASS，覆盖原有功能、完整性检查和新增回归。provider/consumer Release 构建 0 warnings、0 errors，solution restore PASS，`git diff --cached --check` PASS。完整 SqlSugar solution build 因共享上游大量既有 warning 输出超过有界捕获，最终状态 UNKNOWN；`dotnet format --verify-no-changes` 报告共享文件既有空白格式问题，本轮没有重排无关格式。SqlSugar 工作树已清理任务临时证据并保持干净，SonnetDB 主工作树仅保留原有两个子模块指针修改。
+
+## 2026-12-11（Asia/Shanghai）SqlSugar PR 1457 收窄适配范围
+
+- SqlSugar 分支 `codex/sqlsugar-1457` 提交 `281babb0369a400bfa332984e3e7b7bd5d1663c6` 已快进推送至 `IoTSharp/SqlSugar:master`。GitHub PR head 和远端分支均已读回该 SHA。共享 `FastestProvider.cs` 恢复为 PR 基线，移除对应异常恢复回归与完成声明。差异日志保留 PostgreSQL 原有身份列查找，SonnetDB 分支负责自身的主键类型适配。子查询 `Take(n)`、`DATETIME2` DbFirst、默认值插入及公开包 `5.2.0` 继续由 provider 覆盖。[PR 更新](https://github.com/DotNetNext/SqlSugar/pull/1457#issuecomment-7575175997)
+- 定向 restore、Release 构建和暂存差异检查 PASS。构建包含一条原有 `InitKeyType.SystemTable` 过时警告，零错误。最终工作树使用公开 SonnetDB 5.2.0 的嵌入式消费者检查为 25/25 PASS。REST、HTTP/2 Frame 及 SqlSugar 全解决方案构建和格式复核本轮为 NOT_RUN。
+- 批量操作异常后的事务及客户端设置属于 SqlSugar 共享流程，留给其维护者处理。PR 仍为 open。本轮 SonnetDB 只追加本地交接，保留原有子模块差异。Cordonix 已回收任务进程树，最终构建和探针 PID 分别为 53648 和 40620，任务临时目录已清理。
