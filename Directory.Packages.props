@@ -9,7 +9,7 @@
     <SonnetDbExtensionsVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</SonnetDbExtensionsVersion>
     <SonnetDbExtensionsVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.15</SonnetDbExtensionsVersion>
     <SonnetDbEfCoreVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</SonnetDbEfCoreVersion>
-    <SonnetDbEfCoreVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.15</SonnetDbEfCoreVersion>
+    <SonnetDbEfCoreVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.16</SonnetDbEfCoreVersion>
     <SonnetDbVectorDataVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</SonnetDbVectorDataVersion>
     <SonnetDbVectorDataVersion Condition="'$(TargetFramework)' != 'net11.0'">10.11.0</SonnetDbVectorDataVersion>
   </PropertyGroup>
