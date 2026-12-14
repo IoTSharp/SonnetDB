@@ -1611,6 +1611,7 @@ internal sealed class KvLsmSnapshot : IDisposable
     internal KvSstEntry? GetRaw(ReadOnlySpan<byte> key, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _released) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
         // 从新到旧检查数据源；每个数据源先累计覆盖该 key 的 range tombstone 最大 sequence，
         // 首个找到的点版本若早于该 sequence 则视为已删除（较旧数据源的 tombstone 不会比较新数据源的条目更新）。
         long covering = 0;

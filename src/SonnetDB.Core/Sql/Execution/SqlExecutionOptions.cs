@@ -68,6 +68,12 @@ public sealed record SqlExecutionOptions
     public int MaxWaitersPerRow { get; init; }
 
     /// <summary>
+    /// 同一数据库内启用本预算的普通自动提交 UPDATE 可同时等待行锁的请求总数。
+    /// 默认 <c>null</c> 关闭，允许 0～1024。0 表示仅允许无需等待的更新。
+    /// </summary>
+    public int? MaxUpdateLockWaitersPerDatabase { get; init; }
+
+    /// <summary>
     /// 可选的单查询阻塞算子内存上限（字节）；为空时使用数据库的
     /// <see cref="SonnetDB.Engine.SqlMemoryOptions.QueryLimitBytes"/>。
     /// </summary>
@@ -153,6 +159,11 @@ public sealed record SqlExecutionOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThan(TransactionCommitTimeoutMilliseconds, 120_000);
         ArgumentOutOfRangeException.ThrowIfNegative(MaxWaitersPerRow);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxWaitersPerRow, 1_024);
+        if (MaxUpdateLockWaitersPerDatabase is { } updateLimit)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(updateLimit);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(updateLimit, 1_024);
+        }
         if (BlockingOperatorMemoryLimitBytes is { } memoryLimit)
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryLimit);
         if (SortSpillMaxBytes is { } spillLimit)

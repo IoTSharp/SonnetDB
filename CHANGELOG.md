@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+### SQL 会话与等锁控制、冷读和时序合并
+
+- REST、Frame 查询和写入、两种过程入口统一先获得 SQL 许可，再进入逻辑连接会话，避免跨入口相互等待。新增可选的 `SqlHttpAdmission.ReservedNonWaitingPermits`，按库限制普通自动提交 UPDATE 同步等锁的请求数，默认关闭。[配置和限制](docs/troubleshooting.md#sql-请求过载保护)
+- KV-LSM 先取得磁盘读取许可再分配 SST 整块缓冲。合并扫描复用已缓存块且保持其位置，冷块直接读取。SST 打开和点查在缓存命中或过滤器排除前检查取消。
+- 时序压缩回收删除记录时检查活动和密封内存表，保留仍覆盖未落盘补录点的记录。写入、删除、刷盘导致快照变化或发布时发生锁竞争时推迟回收。
+
 ### SQL 等待预算与 TTL 维护
 
 - REST 与 Frame SQL 共用可选的全局排队请求数和字节上限。停机可限时排空等待者和活动租约。普通自动提交 UPDATE 的单行锁冲突支持按行限制等待者，超限沿用 `sql_lock_limit_exceeded`。四项配置默认关闭。[配置与适用范围](docs/troubleshooting.md#sql-请求过载保护)

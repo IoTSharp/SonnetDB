@@ -14,7 +14,7 @@ public sealed class TombstoneTable
 
     private readonly object _lock = new();
     // 权威可变集合（仅写侧在 _lock 内访问）。
-    private readonly Dictionary<(ulong SeriesId, string FieldName), List<Tombstone>> _byKey = new();
+    private Dictionary<(ulong SeriesId, string FieldName), List<Tombstone>> _byKey = new();
     // 只读快照：读侧无锁访问。per-key 数组不可变，命中即直接返回，不再每次调用 ToArray。
     private IReadOnlyDictionary<(ulong SeriesId, string FieldName), Tombstone[]> _byKeySnapshot = EmptyByKey;
     private IReadOnlyList<Tombstone> _allSnapshot = [];
@@ -94,6 +94,33 @@ public sealed class TombstoneTable
 
     internal IReadOnlyDictionary<(ulong SeriesId, string FieldName), Tombstone[]> SnapshotByKey()
         => Volatile.Read(ref _byKeySnapshot);
+
+    /// <summary>在写锁外从已去重的旧快照构建保留集合。提交时若出现并发删除则放弃本轮回收。</summary>
+    internal Func<bool> PrepareCompaction(IReadOnlyList<Tombstone> expected, IReadOnlyList<Tombstone> retained)
+    {
+        var next = new TombstoneTable();
+        foreach (var tomb in retained)
+        {
+            var key = (tomb.SeriesId, tomb.FieldName);
+            if (!next._byKey.TryGetValue(key, out var list))
+                next._byKey[key] = list = [];
+            list.Add(tomb);
+        }
+        next.RebuildSnapshot();
+
+        return () =>
+        {
+            lock (_lock)
+            {
+                if (!ReferenceEquals(_allSnapshot, expected))
+                    return false;
+                _byKey = next._byKey;
+                Volatile.Write(ref _byKeySnapshot, next._byKeySnapshot);
+                Volatile.Write(ref _allSnapshot, next._allSnapshot);
+                return true;
+            }
+        };
+    }
 
     /// <summary>
     /// 批量移除指定墓碑（仅供 Compaction 消化后调用）。

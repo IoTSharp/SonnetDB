@@ -21,24 +21,25 @@ internal sealed class TableLockOperation : IDisposable
     private bool _succeeded;
     private bool _disposed;
 
-    private TableLockOperation(TableRowLockManager manager, int maxWaitersPerRow)
+    private TableLockOperation(TableRowLockManager manager, int maxWaitersPerRow, int? maxUpdateLockWaitersPerDatabase)
     {
         _previous = CurrentScope.Value;
         _manager = manager;
         _transaction = SqlTransactionContext.Current;
-        _owner = _transaction?.GetRowLockOwner(manager) ?? manager.CreateOwner(maxWaitersPerRow);
+        _owner = _transaction?.GetRowLockOwner(manager) ?? manager.CreateOwner(maxWaitersPerRow, maxUpdateLockWaitersPerDatabase);
         var options = RoutineExecutionContext.Current?.Options ?? SqlExecutionOptions.Default;
         _timeout = TimeSpan.FromMilliseconds(options.TransactionCommitTimeoutMilliseconds);
         _cancellation = options.CancellationToken;
         CurrentScope.Value = this;
     }
 
-    internal static T Run<T>(TableRowLockManager manager, Func<T> action, int maxWaitersPerRow = 0)
+    internal static T Run<T>(TableRowLockManager manager, Func<T> action, int maxWaitersPerRow = 0,
+        int? maxUpdateLockWaitersPerDatabase = null)
     {
         if (CurrentScope.Value is { } active && !active._disposed
             && active._threadId == Environment.CurrentManagedThreadId && ReferenceEquals(active._manager, manager))
             return action();
-        using var operation = new TableLockOperation(manager, maxWaitersPerRow);
+        using var operation = new TableLockOperation(manager, maxWaitersPerRow, maxUpdateLockWaitersPerDatabase);
         while (true)
         {
             try

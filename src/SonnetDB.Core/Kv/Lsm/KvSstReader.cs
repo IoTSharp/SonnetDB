@@ -109,6 +109,7 @@ internal sealed class KvSstReader : IDisposable
         bool maintenanceRead = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
+        cancellationToken.ThrowIfCancellationRequested();
         string fullPath = Path.GetFullPath(path);
         SafeFileHandle handle = File.OpenHandle(
             fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.RandomAccess);
@@ -118,8 +119,8 @@ internal sealed class KvSstReader : IDisposable
             if (fileLength < KvSstFooter.Size)
                 throw Corrupt(fullPath, "file is shorter than its footer");
 
-            byte[] footerBytes = new byte[KvSstFooter.Size];
-            ReadExact(handle, footerBytes, fileLength - KvSstFooter.Size, fullPath, readBudget, maintenanceRead, cancellationToken);
+            byte[] footerBytes = ReadExact(handle, KvSstFooter.Size, fileLength - KvSstFooter.Size, fullPath,
+                readBudget, maintenanceRead, cancellationToken);
             KvSstFooter footer;
             try
             {
@@ -195,7 +196,7 @@ internal sealed class KvSstReader : IDisposable
                 throw Corrupt(fullPath, exception.Message, exception);
             }
 
-            ValidateIndex(index, properties, footer.FilterOffset, fullPath);
+            ValidateIndex(index, properties, footer.FilterOffset, fullPath, cancellationToken);
             return new KvSstReader(fullPath, handle, fileLength, readBudget, properties, index, filter, footer.FilterOffset, blockCache, rangeTombstones, prefixFilter);
         }
         catch
@@ -237,6 +238,7 @@ internal sealed class KvSstReader : IDisposable
         CancellationToken cancellationToken = default)
     {
         entry = default;
+        cancellationToken.ThrowIfCancellationRequested();
         if (!MayContain(userKey))
             return false;
         if (userKey.SequenceCompareTo(KvInternalKey.UserKey(Properties.SmallestKey)) < 0
@@ -326,18 +328,21 @@ internal sealed class KvSstReader : IDisposable
     internal KvSstBlock ReadDataBlock(KvSstBlockHandle handle, CancellationToken cancellationToken, bool maintenanceRead = false)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
         if (handle.Offset < 0 || handle.Length <= 0
             || handle.Offset + handle.Length + KvSstFormat.BlockTrailerSize > _dataEnd)
         {
             throw Corrupt(FilePath, $"data block handle ({handle.Offset}, {handle.Length}) is out of range");
         }
 
-        if (_blockCache is not null && _blockCache.TryGet(_readerId, handle.Offset, out KvSstBlock cached))
+        if (_blockCache is not null && _blockCache.TryGet(_readerId, handle.Offset, out KvSstBlock cached, maintenanceRead))
             return cached;
         try
         {
             var block = new KvSstBlock(ReadBlockCore(_handle, handle, FilePath, _readBudget, maintenanceRead, cancellationToken), handle.Length);
-            _blockCache?.Insert(_readerId, handle.Offset, block);
+            // Compaction 顺序读取即将被替换的 SST，避免用一次性冷块挤出前台热点。
+            if (!maintenanceRead)
+                _blockCache?.Insert(_readerId, handle.Offset, block);
             return block;
         }
         catch (InvalidDataException exception) when (!exception.Message.StartsWith("KV-LSM SST '", StringComparison.Ordinal))
@@ -349,7 +354,8 @@ internal sealed class KvSstReader : IDisposable
     internal static InvalidDataException Corrupt(string path, string reason, Exception? inner = null)
         => new($"KV-LSM SST '{path}' is corrupt: {reason}.", inner);
 
-    private static void ValidateIndex(KvSstBlock index, KvSstProperties properties, long dataEnd, string path)
+    private static void ValidateIndex(KvSstBlock index, KvSstProperties properties, long dataEnd, string path,
+        CancellationToken cancellationToken)
     {
         KvSstBlockIterator iterator = index.CreateIterator();
         long expectedOffset = 0;
@@ -361,6 +367,7 @@ internal sealed class KvSstReader : IDisposable
         {
             for (iterator.SeekToFirst(); iterator.Valid; iterator.MoveNext())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 ReadOnlySpan<byte> key = iterator.Key;
                 KvInternalKey.Validate(key);
                 if (previousLength >= 0 && KvInternalKey.Compare(previousBuffer.AsSpan(0, previousLength), key) >= 0)
@@ -413,8 +420,8 @@ internal sealed class KvSstReader : IDisposable
         CancellationToken cancellationToken)
     {
         // 一次物理读取 payload + 5 字节 trailer（读取预算按次计费）；块对象直接持有该缓冲区的 payload 部分，不再复制。
-        byte[] buffer = new byte[checked(blockHandle.Length + KvSstFormat.BlockTrailerSize)];
-        ReadExact(handle, buffer, blockHandle.Offset, path, readBudget, maintenanceRead, cancellationToken);
+        byte[] buffer = ReadExact(handle, checked(blockHandle.Length + KvSstFormat.BlockTrailerSize),
+            blockHandle.Offset, path, readBudget, maintenanceRead, cancellationToken);
         byte compression = buffer[blockHandle.Length];
         uint expectedCrc = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(blockHandle.Length + 1));
         if (KvSstFormat.ComputeBlockCrc(buffer.AsSpan(0, blockHandle.Length), compression) != expectedCrc)
@@ -424,9 +431,9 @@ internal sealed class KvSstReader : IDisposable
         return buffer;
     }
 
-    private static void ReadExact(
+    private static byte[] ReadExact(
         SafeFileHandle handle,
-        Span<byte> destination,
+        int length,
         long offset,
         string path,
         KvDiskReadBudget? readBudget,
@@ -434,12 +441,15 @@ internal sealed class KvSstReader : IDisposable
         CancellationToken cancellationToken)
     {
         using KvDiskReadBudget.ReadLease? lease = readBudget?.Acquire(cancellationToken, maintenanceRead);
+        // 大值可能独占一个块。排队、拒绝、超时的读取不能预先占有整块缓冲。
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] destination = new byte[length];
         long readStarted = SonnetDB.Diagnostics.SonnetDbMeter.StartKvStateReadTiming();
         int total = 0;
         while (total < destination.Length)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int read = RandomAccess.Read(handle, destination[total..], offset + total);
+            int read = RandomAccess.Read(handle, destination.AsSpan(total), offset + total);
             if (read == 0)
                 throw Corrupt(path, $"unexpected end of file at offset {offset + total}");
             total += read;
@@ -447,6 +457,7 @@ internal sealed class KvSstReader : IDisposable
         lease?.RecordRead(total);
         // 与 legacy state 读取相同：计入 KV state 读取指标，并归属到当前 SQL 执行的物理读统计。
         SonnetDB.Diagnostics.SonnetDbMeter.RecordKvStateRead(readStarted, total);
+        return destination;
     }
 }
 

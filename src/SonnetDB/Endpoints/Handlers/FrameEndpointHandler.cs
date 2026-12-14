@@ -474,13 +474,7 @@ internal static partial class FrameEndpointHandler
                 return;
             }
 
-            var connectionSession = await AcquireConnectionSessionAsync(
-                ctx, tsdb, request.Db, writer, header).ConfigureAwait(false);
-            if (!connectionSession.Success)
-                return;
-            using var connectionLease = connectionSession.Lease;
-            using var connectionScope = connectionLease?.Context.EnterScope(ctx.RequestAborted);
-
+            // 与 REST、过程入口保持相同顺序，禁止在 SQL 队列里占用连接会话。
             long queueStartedTimestamp = Stopwatch.GetTimestamp();
             using var admissionLease = await ctx.RequestServices
                 .GetRequiredService<SqlHttpRequestAdmission>()
@@ -504,6 +498,13 @@ internal static partial class FrameEndpointHandler
                     $"数据库 '{request.Db}' 的 SQL 请求已达到并发或等待期限，请稍后重试。");
                 return;
             }
+
+            var connectionSession = await AcquireConnectionSessionAsync(
+                ctx, tsdb, request.Db, writer, header).ConfigureAwait(false);
+            if (!connectionSession.Success)
+                return;
+            using var connectionLease = connectionSession.Lease;
+            using var connectionScope = connectionLease?.Context.EnterScope(ctx.RequestAborted);
 
             SqlStatement parsed = SqlParser.Parse(request.Sql);
             parsed = SqlParameterBinder.Bind(parsed, request.Parameters);
@@ -742,6 +743,7 @@ internal static partial class FrameEndpointHandler
         metrics.RecordSqlRequest();
         SqlExecuteFrameRequest request;
         int maxWaitersPerRow = 0;
+        int? maxUpdateLockWaiters = null;
         try
         {
             if (ctx.Request.Protocol != "HTTP/2")
@@ -812,15 +814,8 @@ internal static partial class FrameEndpointHandler
                 return;
             }
 
-            var connectionSession = await AcquireConnectionSessionAsync(
-                ctx, tsdb, request.Db, writer, header).ConfigureAwait(false);
-            if (!connectionSession.Success)
-                return;
-            using var connectionLease = connectionSession.Lease;
-            using var connectionScope = connectionLease?.Context.EnterScope(ctx.RequestAborted);
-
-            using var admissionLease = await ctx.RequestServices
-                .GetRequiredService<SqlHttpRequestAdmission>()
+            var admission = ctx.RequestServices.GetRequiredService<SqlHttpRequestAdmission>();
+            using var admissionLease = await admission
                 .AcquireAsync(request.Db, ctx.RequestAborted, payload.Length)
                 .ConfigureAwait(false);
             if (!admissionLease.IsAcquired)
@@ -830,6 +825,13 @@ internal static partial class FrameEndpointHandler
                     "sql_overloaded", $"数据库 '{request.Db}' 的 SQL 请求已达到并发或等待期限，请稍后重试。");
                 return;
             }
+
+            var connectionSession = await AcquireConnectionSessionAsync(
+                ctx, tsdb, request.Db, writer, header).ConfigureAwait(false);
+            if (!connectionSession.Success)
+                return;
+            using var connectionLease = connectionSession.Lease;
+            using var connectionScope = connectionLease?.Context.EnterScope(ctx.RequestAborted);
 
             SqlStatement parsed = SqlParser.Parse(request.Sql);
             var parameters = new SqlParameters();
@@ -905,7 +907,11 @@ internal static partial class FrameEndpointHandler
             }
 
             var routineOptions = ctx.RequestServices.GetRequiredService<IOptions<ServerOptions>>().Value.SqlExecution;
-            maxWaitersPerRow = parsed is UpdateStatement ? routineOptions.MaxWaitersPerRow : 0;
+            if (parsed is UpdateStatement)
+            {
+                maxWaitersPerRow = routineOptions.MaxWaitersPerRow;
+                maxUpdateLockWaiters = admission.MaxUpdateLockWaitersPerDatabase;
+            }
             object? result = SqlExecutor.ExecuteStatement(
                 tsdb,
                 request.Db,
@@ -928,6 +934,7 @@ internal static partial class FrameEndpointHandler
                     MaxDeferredTriggerBytes = routineOptions.MaxDeferredTriggerBytes,
                     TransactionCommitTimeoutMilliseconds = routineOptions.TransactionCommitTimeoutMilliseconds,
                     MaxWaitersPerRow = maxWaitersPerRow,
+                    MaxUpdateLockWaitersPerDatabase = maxUpdateLockWaiters,
                 });
 
             SqlExecuteFrameCodec.EncodeResponse(writer, header.StreamId,
@@ -937,7 +944,8 @@ internal static partial class FrameEndpointHandler
         {
             throw;
         }
-        catch (SqlRowLockException ex) when (maxWaitersPerRow > 0 && ex.Code == SqlRowLockException.LimitExceeded)
+        catch (SqlRowLockException ex) when ((maxWaitersPerRow > 0 || maxUpdateLockWaiters.HasValue)
+            && ex.Code == SqlRowLockException.LimitExceeded)
         {
             metrics.RecordSqlError();
             FrameCodec.WriteErrorFrame(writer, header.Service, header.Op, header.StreamId, ex.Code, ex.Message);

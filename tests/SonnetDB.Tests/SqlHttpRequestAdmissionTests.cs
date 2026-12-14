@@ -23,6 +23,94 @@ namespace SonnetDB.Tests;
 
 public sealed class SqlHttpRequestAdmissionTests
 {
+    /// <summary>按最终生效的数据库并发数计算锁等待上限，允许全部许可仅供不等待的更新使用。</summary>
+    [Fact]
+    public void ReservedNonWaitingPermits_BindsWithinPermitLimit()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        const string prefix = "SonnetDBServer:SqlHttpAdmission:";
+        Assert.Null(ServerOptionsBinder.Bind(config).SqlHttpAdmission.GetUpdateLockWaiterLimit());
+        config[prefix + "PermitLimit"] = "3";
+        config[prefix + "ReservedNonWaitingPermits"] = "1";
+        Assert.Equal(2, ServerOptionsBinder.Bind(config).SqlHttpAdmission.GetUpdateLockWaiterLimit());
+        config[prefix + "ReservedNonWaitingPermits"] = "3";
+        Assert.Equal(0, ServerOptionsBinder.Bind(config).SqlHttpAdmission.GetUpdateLockWaiterLimit());
+        config[prefix + "ReservedNonWaitingPermits"] = "4";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[prefix + "ReservedNonWaitingPermits"] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+    }
+
+    /// <summary>逻辑连接繁忙时也必须先经过 SQL 队列，避免跨协议同时持有对方所需的资源。</summary>
+    [Theory]
+    [InlineData("query")]
+    [InlineData("execute")]
+    [InlineData("procedure")]
+    [InlineData("rest-procedure")]
+    public async Task AdmissionPrecedesConnectionLease_WhenSessionIsBusy(string operation)
+    {
+        await using var server = await AdmissionTestServer.StartAsync(1, 1);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var sessions = server.Services.GetRequiredService<SqlConnectionSessions>();
+        Assert.True(server.Services.GetRequiredService<TsdbRegistry>().TryGet("admission", out var database));
+        const string auth = "Bearer " + AdmissionTestServer.AdminToken;
+        Assert.True(sessions.TryCreate(database, "admission", auth, out var session));
+        using var occupied = await sessions.AcquireAsync(session!.Id, database, "admission", auth, deadline.Token);
+        Assert.NotNull(occupied);
+        using var active = await server.Admission.AcquireAsync("admission", deadline.Token);
+        using var request = CreateSessionRequest(operation);
+        request.Headers.Add(SqlConnectionSessions.HeaderName, session.Id);
+        var client = operation == "rest-procedure" ? server.Client : server.FrameClient;
+        var pending = client.SendAsync(request, deadline.Token);
+        try
+        {
+            await WaitForQueueCountAsync(server.Admission, "admission", 1);
+            Assert.False(pending.IsCompleted);
+            occupied.Dispose();
+            // 仍在准入队列中的请求不能先占住会话。
+            using (var probe = await sessions.AcquireAsync(session.Id, database, "admission", auth, deadline.Token))
+                Assert.NotNull(probe);
+            active.Dispose();
+            using var response = await pending.WaitAsync(deadline.Token);
+            Assert.NotEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal(0, server.Admission.GetStatistics("admission")?.CurrentQueuedCount);
+            using var returned = await sessions.AcquireAsync(session.Id, database, "admission", auth, deadline.Token);
+            Assert.NotNull(returned);
+        }
+        finally
+        {
+            deadline.Cancel();
+            await ObserveCompletionAsync(pending);
+        }
+    }
+
+    private static HttpRequestMessage CreateSessionRequest(string operation)
+    {
+        var writer = new ArrayBufferWriter<byte>();
+        if (operation == "query")
+            SqlFrameCodec.EncodeQueryRequest(writer, 1, "admission", "SELECT 1", parameters: null);
+        else if (operation == "execute")
+            SqlExecuteFrameCodec.EncodeRequest(writer, 1, "admission", "CREATE TABLE order_test (id INT)");
+        else
+        {
+            byte[] payload = SqlProcedureFrameCodec.EncodeRequestPayload("admission", "missing_proc", "", []);
+            if (operation == "rest-procedure")
+            {
+                string json = "{\"version\":1,\"payload\":\"" + Convert.ToBase64String(payload) + "\"}";
+                return CreateRequest("/v1/db/admission/sql/procedure", new TrackingJsonContent(json));
+            }
+            writer.Write(SqlProcedureFrameCodec.WrapFrame(payload, response: false));
+        }
+        var request = new HttpRequestMessage(HttpMethod.Post, "/v1/frame")
+        {
+            Content = new ByteArrayContent(writer.WrittenMemory.ToArray()),
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue(FrameEndpointHandler.ContentType);
+        return request;
+    }
+
     /// <summary>全局队列配置默认关闭，计数和字节数独立绑定且拒绝负数。</summary>
     [Fact]
     public void GlobalQueue_BindsLimitsAndRejectsInvalidValues()
@@ -809,6 +897,8 @@ public sealed class SqlHttpRequestAdmissionTests
         public HttpClient FrameClient { get; }
 
         public SqlHttpRequestAdmission Admission { get; }
+
+        internal IServiceProvider Services => _app.Services;
 
         public static async Task<AdmissionTestServer> StartAsync(
             int permitLimit, int queueLimit, int queueTimeoutMilliseconds = 30_000, long queueByteLimit = 0)

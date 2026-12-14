@@ -526,6 +526,18 @@ public sealed class SqlHttpAdmissionOptions
     public int PermitLimit { get; set; } = 4;
 
     /// <summary>
+    /// 每库 SQL 许可中不允许被普通自动提交 UPDATE 的锁等待占用的数量。
+    /// 默认 0 关闭，最大为 <see cref="PermitLimit"/>。立即获锁的请求仍可使用全部许可。
+    /// </summary>
+    public int ReservedNonWaitingPermits { get; set; }
+
+    internal int? GetUpdateLockWaiterLimit()
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(ReservedNonWaitingPermits);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(ReservedNonWaitingPermits, PermitLimit);
+        return ReservedNonWaitingPermits == 0 ? null : PermitLimit - ReservedNonWaitingPermits;
+    }
+    /// <summary>
     /// 每个数据库允许异步等待许可的请求数。默认 <c>8</c>；超出后 REST 返回 503，
     /// frame-http2 返回 <c>sql_overloaded</c> 错误帧。
     /// </summary>

@@ -64,6 +64,14 @@ internal static class ProcedureEndpointHandler
             throw new ProcedureRequestException(access.Status == SonnetDbEndpoints.MqAccessStatus.DbNotFound ? 404 : 403,
                 access.Status == SonnetDbEndpoints.MqAccessStatus.DbNotFound ? "db_not_found" : "forbidden", access.Message);
         var permission = DatabaseAccessEvaluator.GetEffectivePermission(context, grants, request.Db);
+        // REST 和 Frame 共用此路径。先排 SQL 队列，再取得逻辑连接，避免跨入口相互等待。
+        using var admission = await context.RequestServices.GetRequiredService<SqlHttpRequestAdmission>()
+            .AcquireAsync(request.Db, context.RequestAborted, requestBytes).ConfigureAwait(false);
+        if (!admission.IsAcquired)
+            throw new ProcedureRequestException(503, "sql_overloaded", SqlHttpRequestAdmission.IsQueueTimeout(admission)
+                ? "等待过程执行准入超时。"
+                : "过程执行准入队列已满。");
+
         SqlConnectionSessions.LeaseHandle? connectionLease = null;
         string connectionSessionId = context.Request.Headers[SqlConnectionSessions.HeaderName].ToString();
         if (connectionSessionId.Length != 0)
@@ -85,12 +93,6 @@ internal static class ProcedureEndpointHandler
                 throw new ProcedureRequestException(404, "connection_session_missing", "远程 SQL 连接会话不存在或租约已过期。");
         }
         using var connectionSessionLease = connectionLease;
-        using var admission = await context.RequestServices.GetRequiredService<SqlHttpRequestAdmission>()
-            .AcquireAsync(request.Db, context.RequestAborted, requestBytes).ConfigureAwait(false);
-        if (!admission.IsAcquired)
-            throw new ProcedureRequestException(503, "sql_overloaded", SqlHttpRequestAdmission.IsQueueTimeout(admission)
-                ? "等待过程执行准入超时。"
-                : "过程执行准入队列已满。");
         var resources = context.RequestServices.GetRequiredService<IOptions<ServerOptions>>().Value.SqlExecution;
         var options = new SqlExecutionOptions
         {

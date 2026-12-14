@@ -129,6 +129,7 @@ internal static class ServerOptionsBinder
             options.SqlHttpAdmission.PermitLimit,
             1,
             256);
+        _ = options.SqlHttpAdmission.GetUpdateLockWaiterLimit();
         options.SqlHttpAdmission.QueueLimit = Math.Clamp(
             options.SqlHttpAdmission.QueueLimit,
             0,

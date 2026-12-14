@@ -1,4 +1,5 @@
 using System.Text;
+using SonnetDB.Exceptions;
 using SonnetDB.Kv;
 using SonnetDB.Kv.Lsm;
 using Xunit;
@@ -262,6 +263,88 @@ public sealed class KvSstFileTests : IDisposable
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => reader.VerifyAll(cancellation.Token));
+    }
+
+    /// <summary>大块冷读在请求队列已满或等待超时时不会分配整块，也不计为完成读取，恢复后可以重试。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ColdRead_DeniedBeforeAllocatingLargeBlock_AndCanRetry(bool timeout)
+    {
+        byte[] payload = new byte[2 * 1024 * 1024];
+        payload[^1] = 42;
+        string path = WriteFile("large-cold", [Put("key", 1, payload)], SmallBlocks);
+        using var budget = new KvDiskReadBudget(1, maxQueuedReads: timeout ? 1 : 0, readWaitTimeout: TimeSpan.Zero);
+        using var reader = KvSstReader.Open(path, budget);
+        long reads = budget.CompletedReads;
+        using (budget.Acquire(CancellationToken.None))
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Throws<KvReadOverloadedException>(() => reader.TryGet("key"u8, 1, out _));
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(allocated < payload.Length, $"拒绝冷读时分配了 {allocated} 字节。");
+            Assert.Equal(reads, budget.CompletedReads);
+            Assert.Equal(1, budget.ActiveReads);
+            Assert.Equal(0, budget.QueuedReads);
+            Assert.Equal(timeout ? 1L : 0L, budget.TimedOutWaits);
+            Assert.Equal(timeout ? 0L : 1L, budget.RejectedReads);
+        }
+        Assert.True(reader.TryGet("key"u8, 1, out KvSstEntry value));
+        Assert.True(value.Value.Span.SequenceEqual(payload));
+        Assert.Equal(reads + 1, budget.CompletedReads);
+        Assert.Equal(0, budget.ActiveReads);
+    }
+
+    /// <summary>维护扫描复用前台已缓存的块，冷块走独立维护许可，扫描结束后只保留原前台缓存。</summary>
+    [Fact]
+    public void ColdRead_MaintenanceReusesHotBlockWithoutCachingColdBlocks()
+    {
+        string path = WriteFile("maintenance", [Put("a", 1, new byte[1024]), Put("b", 2, new byte[1024])], SmallBlocks);
+        using var budget = new KvDiskReadBudget(1, maxQueuedReads: 0);
+        var cache = new KvBlockCache(1024 * 1024);
+        using var reader = KvSstReader.Open(path, budget, blockCache: cache);
+        Assert.Equal(2, reader.Properties.DataBlockCount);
+        Assert.True(reader.TryGet("a"u8, 2, out _));
+        long reads = budget.CompletedReads;
+        long usage = cache.UsageBytes;
+        Assert.True(usage > 0);
+        using (budget.Acquire(CancellationToken.None))
+        using (var scan = reader.CreateIterator(maintenanceRead: true))
+        {
+            scan.SeekToFirst();
+            Assert.Equal(1, scan.Current.Sequence);
+            Assert.Equal(reads, budget.CompletedReads);
+            scan.MoveNext();
+            Assert.Equal(2, scan.Current.Sequence);
+            Assert.Equal(reads + 1, budget.CompletedReads);
+            Assert.Equal(0, budget.MaintenanceActiveReads);
+            Assert.Equal(usage, cache.UsageBytes);
+            Assert.True(reader.TryGet("a"u8, 2, out _));
+        }
+        Assert.True(reader.TryGet("b"u8, 2, out _));
+        Assert.Equal(reads + 2, budget.CompletedReads);
+        Assert.True(reader.TryGet("b"u8, 2, out _));
+        Assert.Equal(reads + 2, budget.CompletedReads);
+    }
+
+    /// <summary>打开、布隆或范围未命中、缓存命中等路径均在读取前响应取消。</summary>
+    [Fact]
+    public void ColdRead_CancellationAppliesBeforeOpenMissAndCacheHit()
+    {
+        string path = WriteFile("cancel", [Put("key", 1, "value")], SmallBlocks);
+        using var budget = new KvDiskReadBudget(1);
+        var cache = new KvBlockCache(1024 * 1024);
+        var canceled = new CancellationToken(canceled: true);
+        Assert.ThrowsAny<OperationCanceledException>(() => KvSstReader.Open(path, budget, canceled));
+        Assert.Equal(0, budget.CompletedReads);
+        using var reader = KvSstReader.Open(path, budget, blockCache: cache);
+        Assert.True(reader.TryGet("key"u8, 1, out _));
+        long reads = budget.CompletedReads;
+        Assert.ThrowsAny<OperationCanceledException>(() => reader.TryGet("absent"u8, 1, out _, canceled));
+        Assert.ThrowsAny<OperationCanceledException>(() => reader.TryGet("key"u8, 1, out _, canceled));
+        Assert.Equal(reads, budget.CompletedReads);
+        Assert.Equal(0, cache.Hits);
+        Assert.Equal(0, budget.ActiveReads);
     }
 
     /// <summary>单条 ≥ 块大小的条目独占数据块，读取相邻小 key 时不读入大 value。</summary>

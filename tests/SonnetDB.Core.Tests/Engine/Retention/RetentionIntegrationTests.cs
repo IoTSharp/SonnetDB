@@ -171,6 +171,124 @@ public sealed class RetentionIntegrationTests : IDisposable
         Assert.Equal(new double[] { 4d, 2d }, points.Select(p => p.Value.AsDouble()));
     }
 
+    private static ulong PrepareCompaction(Tsdb db)
+    {
+        db.Write(MakePoint(8000L, 1.0));
+        db.Write(MakePoint(9000L, 2.0));
+        db.FlushNow();
+        db.Write(MakePoint(9500L, 3.0));
+        db.FlushNow();
+        var seriesId = Assert.Single(db.Catalog.Find("cpu", new Dictionary<string, string> { ["host"] = "srv1" })).Id;
+        Assert.Equal(1, db.Retention!.RunOnce().InjectedTombstones);
+        return seriesId;
+    }
+
+    private static void CompactPair(Tsdb db, Action? beforePublish = null)
+    {
+        using var worker = new CompactionWorker(db, new CompactionPolicy { MinTierSize = 2 })
+        {
+            BeforeTombstonePublicationTestHook = beforePublish,
+        };
+        worker.RunOnce();
+        Assert.Null(worker.LastError);
+        Assert.Equal(1L, worker.ExecutedCount);
+    }
+
+    private static RetentionPolicy FixedCutoff => new()
+    {
+        Enabled = true,
+        TtlInTimestampUnits = 1000L,
+        NowFn = () => 10000L,
+        PollInterval = TimeSpan.FromHours(24),
+    };
+
+    /// <summary>压缩遇到活动表或密封表中的过期补录点时保留墓碑，补录点被物理清除后允许回收。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compaction_PreservesBackfillDeletionUntilPhysicallyConsumed(bool sealBackfill)
+    {
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int pauseNextFlush = 0;
+        var options = MakeOptions(FixedCutoff) with
+        {
+            SegmentWriterOptions = new SegmentWriterOptions
+            {
+                FsyncOnCommit = false,
+                FailAt = _ =>
+                {
+                    if (Interlocked.Exchange(ref pauseNextFlush, 0) == 0)
+                        return;
+                    started.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(15)))
+                        throw new TimeoutException("等待密封表刷盘恢复超时。");
+                },
+            },
+        };
+        ulong seriesId;
+        using (var db = Tsdb.Open(options))
+        {
+            seriesId = PrepareCompaction(db);
+            db.Write(MakePoint(7000L, 4.0));
+            try
+            {
+                if (sealBackfill)
+                {
+                    Volatile.Write(ref pauseNextFlush, 1);
+                    db.InternalFlushFromBackground();
+                    Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+                    using var lease = db.AcquireReadSnapshot();
+                    Assert.Single(lease.SealingMemTables);
+                }
+
+                CompactPair(db);
+                Assert.True(db.Tombstones.IsCovered(seriesId, "usage", 7000L));
+                Assert.Equal(new long[] { 9000L, 9500L }, QueryAll(db, seriesId, "usage").Select(p => p.Timestamp));
+            }
+            finally
+            {
+                release.Set();
+            }
+            db.FlushNow();
+        }
+
+        using var reopened = Tsdb.Open(MakeOptions(FixedCutoff));
+        Assert.Equal(new long[] { 9000L, 9500L }, QueryAll(reopened, seriesId, "usage").Select(p => p.Timestamp));
+        reopened.Write(MakePoint(9900L, 5.0));
+        CompactPair(reopened);
+        Assert.Empty(reopened.Tombstones.All);
+        Assert.Equal(new long[] { 9000L, 9500L, 9900L }, QueryAll(reopened, seriesId, "usage").Select(p => p.Timestamp));
+    }
+
+    /// <summary>回收候选生成后发生写入、刷盘或新删除时，旧计划不能覆盖新的可见性规则。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Compaction_DiscardsStaleTombstonePlan(bool flush, bool delete)
+    {
+        using var db = Tsdb.Open(MakeOptions(FixedCutoff));
+        var seriesId = PrepareCompaction(db);
+        bool invoked = false;
+        CompactPair(db, () =>
+        {
+            invoked = true;
+            if (delete)
+                db.Delete(seriesId, "usage", 9500L, 9500L);
+            else
+                db.Write(MakePoint(7000L, 4.0));
+            if (flush)
+                db.FlushNow();
+        });
+
+        Assert.True(invoked);
+        Assert.True(db.Tombstones.IsCovered(seriesId, "usage", 7000L));
+        Assert.Equal(delete, db.Tombstones.IsCovered(seriesId, "usage", 9500L));
+        Assert.Equal(delete ? new long[] { 9000L } : new long[] { 9000L, 9500L },
+            QueryAll(db, seriesId, "usage").Select(p => p.Timestamp));
+    }
+
     // ── 端到端：新鲜数据不受影响 ─────────────────────────────────────────────
 
     [Fact]

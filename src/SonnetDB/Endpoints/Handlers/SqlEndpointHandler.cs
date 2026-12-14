@@ -428,6 +428,7 @@ internal static class SqlEndpointHandler
                     }
 
                     string caller = ResolveRoutineCaller(context, isServerAdmin);
+                    bool standaloneUpdate = statements.Count == 1 && transaction is null && executable is UpdateStatement;
                     bool streamResults = previewMaxRows is null && transaction is null
                         && executable is SelectStatement { OrderByList.Count: > 0 } && !RequiresWritePermission(executable);
                     streamingDeadline = streamResults ? routineOptions.GetStreamingQueryDeadline() : null;
@@ -481,8 +482,9 @@ internal static class SqlEndpointHandler
                                 MaxDeferredTriggerInvocations = routineOptions.MaxDeferredTriggerInvocations,
                                 MaxDeferredTriggerBytes = routineOptions.MaxDeferredTriggerBytes,
                                 TransactionCommitTimeoutMilliseconds = routineOptions.TransactionCommitTimeoutMilliseconds,
-                                MaxWaitersPerRow = statements.Count == 1 && transaction is null && executable is UpdateStatement
-                                    ? routineOptions.MaxWaitersPerRow : 0,
+                                MaxWaitersPerRow = standaloneUpdate ? routineOptions.MaxWaitersPerRow : 0,
+                                MaxUpdateLockWaitersPerDatabase = standaloneUpdate
+                                    ? context.RequestServices.GetRequiredService<SqlHttpRequestAdmission>().MaxUpdateLockWaitersPerDatabase : null,
                                 PreviewMaxRows = previewMaxRows,
                                 PreviewMaxBytes = previewMaxRows is null ? null : workbenchPreview
                                     ? Math.Min(routineOptions.MaxPreviewBytes, WorkbenchPreviewSql.MaximumResultBytes) : routineOptions.MaxPreviewBytes,

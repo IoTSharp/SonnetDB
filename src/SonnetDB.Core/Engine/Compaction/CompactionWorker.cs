@@ -1,5 +1,6 @@
 ﻿namespace SonnetDB.Engine.Compaction;
 
+using SonnetDB.Model;
 using SonnetDB.Wal;
 
 /// <summary>
@@ -38,6 +39,8 @@ internal sealed class CompactionWorker : IDisposable
     public Exception? LastError => Volatile.Read(ref _lastError);
 
     internal Action? BeforeMaintenanceRoundTestHook { get; set; }
+
+    internal Action? BeforeTombstonePublicationTestHook { get; set; }
 
     internal bool HasExited => Volatile.Read(ref _workerExited) != 0;
 
@@ -140,7 +143,7 @@ internal sealed class CompactionWorker : IDisposable
                 // 外层 try/catch 兜住 plan 获取与 lease 获取阶段的异常，避免后台线程静默死亡（C6）。
                 try
                 {
-                    _owner.RunUnderMaintenanceLock(RunCompactionRound);
+                    RunOnce();
                 }
                 catch (Exception ex)
                 {
@@ -160,10 +163,10 @@ internal sealed class CompactionWorker : IDisposable
         }
     }
 
-    /// <summary>
-    /// 在维护锁内执行一轮 compaction：持读租约拿到稳定的 readers（防 use-after-dispose），
-    /// 规划并逐个执行 plan。调用方（<see cref="WorkerLoop"/>）已在 <c>_maintenanceSync</c> 内。
-    /// </summary>
+    /// <summary>同步执行一轮压缩，串行化段替换和过期维护。</summary>
+    internal void RunOnce() => _owner.RunUnderMaintenanceLock(RunCompactionRound);
+
+    /// <summary>在维护锁内持读租约执行本轮压缩计划。</summary>
     private void RunCompactionRound()
     {
         // 持租约：lease 期间被合并的旧 reader 不会被并发 Swap/Drop 物理 Dispose，
@@ -218,7 +221,7 @@ internal sealed class CompactionWorker : IDisposable
                         TryDelete(artifactPath);
                 }
 
-                // 回收已被消化的墓碑（不再覆盖任何活段的墓碑可以丢弃）
+                // 仅回收不再覆盖任何段或内存表的墓碑。
                 RecycleDiscardedTombstones();
 
                 Interlocked.Increment(ref _executedCount);
@@ -257,9 +260,7 @@ internal sealed class CompactionWorker : IDisposable
     }
 
     /// <summary>
-    /// Compaction Swap 后，回收不再覆盖任何活段的墓碑：
-    /// 遍历所有当前墓碑，若 Index.LookupCandidates 返回空（即无任何活段包含被覆盖点），
-    /// 则将其标记为可丢弃，从 TombstoneTable 移除，并重写 manifest。
+    /// 合并后从同一份快照检查段和活动、密封内存表。时间范围可能相交就保留，防止补录点重新可见。
     /// </summary>
     private void RecycleDiscardedTombstones()
     {
@@ -268,29 +269,54 @@ internal sealed class CompactionWorker : IDisposable
         if (all.Count == 0)
             return;
 
-        var discarded = new List<Tombstone>();
-        var index = _owner.Segments.Index;
+        using var lease = _owner.AcquireReadSnapshot();
+        var index = lease.Snapshot.Index;
+        var tables = lease.AllMemTables();
+        long? activeLsn = lease.ActiveMemTable?.LastLsn;
+        var retained = new List<Tombstone>(all.Count);
 
         foreach (var tomb in all)
         {
-            var candidates = index.LookupCandidates(tomb.SeriesId, tomb.FieldName, tomb.FromTimestamp, tomb.ToTimestamp);
-            if (candidates.Count == 0)
-                discarded.Add(tomb);
+            if (_cts.IsCancellationRequested)
+                return;
+            if (index.LookupCandidates(tomb.SeriesId, tomb.FieldName, tomb.FromTimestamp, tomb.ToTimestamp).Count > 0)
+            {
+                retained.Add(tomb);
+                continue;
+            }
+
+            var key = new SeriesFieldKey(tomb.SeriesId, tomb.FieldName);
+            foreach (var table in tables)
+            {
+                var series = table.TryGet(key);
+                if (series is not null && series.MinTimestamp <= tomb.ToTimestamp && series.MaxTimestamp >= tomb.FromTimestamp)
+                {
+                    retained.Add(tomb);
+                    break;
+                }
+            }
         }
 
-        if (discarded.Count == 0)
+        if (retained.Count == all.Count)
+            return;
+        var publish = tombstones.PrepareCompaction(all, retained);
+        BeforeTombstonePublicationTestHook?.Invoke();
+        if (_cts.IsCancellationRequested || !_owner.TryPublishCompactedTombstones(lease.Snapshot, activeLsn, publish))
             return;
 
-        tombstones.RemoveAll(discarded);
         try
         {
             TombstoneManifestCodec.Save(
                 TsdbPaths.TombstoneManifestPath(_owner.RootDirectory),
                 tombstones.All);
         }
-        catch
+        catch (Exception ex)
         {
-            // manifest 写入失败不应中断 Compaction（下次 Flush 或启动时会重写）
+            _owner.ReportBackgroundWorkerDiagnostic(
+                "CompactionWorker.Tombstones",
+                TsdbDiagnosticSeverity.Warning,
+                "压缩后墓碑清单写入失败，下次刷盘或启动时重写。",
+                ex);
         }
     }
 }

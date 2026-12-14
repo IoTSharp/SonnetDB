@@ -21,6 +21,7 @@ internal sealed class TableRowLockManager : IDisposable
     private TaskCompletionSource<bool> _changed = NewSignal();
     private long _heldBytes;
     private long _waitingBytes;
+    private int _updateLockWaiters;
     private bool _disposed;
 
     internal TableRowLockManager(int maxResources = 100_000, int maxWaiters = 1_024,
@@ -65,12 +66,12 @@ internal sealed class TableRowLockManager : IDisposable
         internal static Resource DatabaseExclusive => new(DatabaseToken, null);
     }
 
-    internal Owner CreateOwner(int maxWaitersPerRow = 0)
+    internal Owner CreateOwner(int maxWaitersPerRow = 0, int? maxUpdateLockWaitersPerDatabase = null)
     {
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var owner = new Owner(this, maxWaitersPerRow);
+            var owner = new Owner(this, maxWaitersPerRow, maxUpdateLockWaitersPerDatabase);
             _owners.Add(owner);
             return owner;
         }
@@ -146,6 +147,10 @@ internal sealed class TableRowLockManager : IDisposable
                             throw Limit();
                         if (_waiters.Any(waiter => ReferenceEquals(waiter.Owner, owner)))
                             throw new InvalidOperationException("同一事务不能同时发起多个行锁等待。");
+                        // 多个热点可分散在不同表或不同行。按参与配额的 UPDATE 请求计数，
+                        // 一次申请多个资源只占一个名额，立即获锁和事务入口不占名额。
+                        if (owner.MaxUpdateLockWaitersPerDatabase is int limit && _updateLockWaiters >= limit)
+                            throw Limit();
                         // 只在真实行锁被持有时限制同一行的排队。库/表锁、自增标记及多资源申请沿用原有规则。
                         // 复用已受总数及字节限制的队列，避免按主键长期保留计数。
                         if (owner.MaxWaitersPerRow > 0 && _waiters.Count >= owner.MaxWaitersPerRow
@@ -156,6 +161,8 @@ internal sealed class TableRowLockManager : IDisposable
                             throw Limit();
                         _waiters.Add(request);
                         _waitingBytes += request.BudgetBytes;
+                        if (owner.MaxUpdateLockWaitersPerDatabase.HasValue)
+                            _updateLockWaiters++;
                         request.Budgeted = true;
                         queued = true;
                     }
@@ -304,6 +311,8 @@ internal sealed class TableRowLockManager : IDisposable
         if (!request.Budgeted)
             return;
         _waitingBytes -= request.BudgetBytes;
+        if (request.Owner.MaxUpdateLockWaitersPerDatabase.HasValue)
+            _updateLockWaiters--;
         request.Budgeted = false;
     }
 
@@ -360,10 +369,12 @@ internal sealed class TableRowLockManager : IDisposable
                     || _resources.Contains(Resource.DatabaseExclusive);
     }
 
-    internal sealed class Owner(TableRowLockManager manager, int maxWaitersPerRow = 0) : IDisposable
+    internal sealed class Owner(TableRowLockManager manager, int maxWaitersPerRow = 0,
+        int? maxUpdateLockWaitersPerDatabase = null) : IDisposable
     {
         internal TableRowLockManager Manager { get; } = manager;
         internal int MaxWaitersPerRow { get; } = maxWaitersPerRow;
+        internal int? MaxUpdateLockWaitersPerDatabase { get; } = maxUpdateLockWaitersPerDatabase;
         internal bool Completed { get; set; }
         public void Dispose() => Manager.Complete(this);
     }

@@ -52,10 +52,10 @@ internal sealed class KvBlockCache
     /// <summary>当前占用字节数。</summary>
     internal long UsageBytes => _shards.Sum(static shard => shard.Usage);
 
-    /// <summary>查找块；命中时移到 LRU 头部。</summary>
-    internal bool TryGet(long readerId, long offset, out KvSstBlock block)
+    /// <summary>查找块。前台命中时移到 LRU 头部，维护扫描只复用已有块。</summary>
+    internal bool TryGet(long readerId, long offset, out KvSstBlock block, bool maintenanceRead = false)
     {
-        bool hit = ShardFor(readerId, offset).TryGet((readerId, offset), out block);
+        bool hit = ShardFor(readerId, offset).TryGet((readerId, offset), out block, promote: !maintenanceRead);
         Interlocked.Increment(ref hit ? ref _hits : ref _misses);
         return hit;
     }
@@ -81,14 +81,17 @@ internal sealed class KvBlockCache
 
         internal long Usage { get { lock (_sync) return _usage; } }
 
-        internal bool TryGet((long, long) key, out KvSstBlock block)
+        internal bool TryGet((long, long) key, out KvSstBlock block, bool promote)
         {
             lock (_sync)
             {
                 if (_map.TryGetValue(key, out LinkedListNode<(long, long, KvSstBlock)>? node))
                 {
-                    _lru.Remove(node);
-                    _lru.AddFirst(node);
+                    if (promote)
+                    {
+                        _lru.Remove(node);
+                        _lru.AddFirst(node);
+                    }
                     block = node.Value.Item3;
                     return true;
                 }

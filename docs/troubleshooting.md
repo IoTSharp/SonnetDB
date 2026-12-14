@@ -17,6 +17,7 @@ permalink: /troubleshooting/
 
 ```text
 SONNETDB_SonnetDBServer__SqlHttpAdmission__PermitLimit=4
+SONNETDB_SonnetDBServer__SqlHttpAdmission__ReservedNonWaitingPermits=0
 SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueLimit=8
 SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueByteLimit=0
 SONNETDB_SonnetDBServer__SqlHttpAdmission__GlobalQueueLimit=0
@@ -25,6 +26,10 @@ SONNETDB_SonnetDBServer__SqlHttpAdmission__DrainTimeoutMilliseconds=0
 SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueTimeoutMilliseconds=30000
 ```
 
+
+`SqlHttpAdmission.ReservedNonWaitingPermits` 允许从 0 配到每库 `PermitLimit`。默认 0 关闭。若每库有 4 个许可、该值为 1，则同时等待关系锁的普通自动提交 UPDATE 最多 3 个。不同表和行共享这 3 个名额，每个请求只计一次。配置为 4 时只允许立即获锁。超限沿用 `sql_lock_limit_exceeded`。按行和按库规则同时开启时，两者都要满足。显式事务、慢查询、连接会话等待仍可占用许可。
+
+REST SQL、Frame 查询与写入、REST 和 Frame 存储过程统一先取得 SQL 许可，再取得逻辑连接会话。队列等待期间不会占住会话。过载时可能先收到 `sql_overloaded`，取得许可后才检查连接会话是否有效。SQL 队列超时与连接会话等待分别计时。
 每库许可数为 1～256，等待请求数为 0～4096，排队超时为 1～300000 毫秒。排队超时只覆盖准入等待。客户端收到明确的准入拒绝时应遵守适用的 `Retry-After` 并使用有界重试。写入结果未知时需先对账。
 
 `QueueByteLimit` 默认为 0，关闭独立字节限制。负值会导致启动校验失败。启用正值后，各数据库独立统计等待许可的编码字节。REST 单条和批量 SQL 读取正文前按 Content-Length 计算，REST 存储过程按实际读取的 JSON 长度计算，Frame SQL 和过程按帧载荷长度计算。长度未知或超出剩余预算时只能立即取得许可，否则沿用过载响应。请求出队、取消、超时或关闭均释放预留。正在执行的请求、解析后内存和其他数据库不计入本库排队字节。该值无法限制进程总内存。

@@ -65,8 +65,8 @@ public sealed class SqlExecuteFrameEndpointTests : IAsyncLifetime
         Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(Database, out var db));
         var holder = new SqlTransactionContext();
         SqlExecutor.ExecuteStatement(db, Database, SqlParser.Parse("SELECT id FROM HotRows WHERE id=1 FOR UPDATE"), null, holder);
-        Task<string?> first = UpdateHotRowAsync();
-        Task<string?> second = UpdateHotRowAsync();
+        Task<string?> first = UpdateHotRowAsync(client, http, frame, 1, deadline.Token);
+        Task<string?> second = UpdateHotRowAsync(client, http, frame, 1, deadline.Token);
         Task<string?> waiting;
         try
         {
@@ -86,34 +86,89 @@ public sealed class SqlExecuteFrameEndpointTests : IAsyncLifetime
         var rows = await QueryAsync("SELECT value FROM HotRows ORDER BY id");
         Assert.Equal(11L, rows[0][0]);
         Assert.Equal(21L, rows[1][0]);
+    }
 
-        async Task<string?> UpdateHotRowAsync()
+    /// <summary>两行争用共享一个等待名额。取消后名额可重用，空闲行始终能取得剩余的执行许可。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ReservedNonWaitingPermits_SharedAcrossDistinctRowsAndReturnedOnCancel(bool firstFrame, bool secondFrame)
+    {
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await StopAsync();
+        await StartAsync(reservedPermits: 1, canceled: canceled);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient();
+        using var http = CreateHttpClient();
+        await client.ExecuteSqlAsync(Database, "CREATE TABLE HotRows (id INT, value INT, PRIMARY KEY(id))",
+            cancellationToken: deadline.Token);
+        await client.ExecuteSqlAsync(Database, "INSERT INTO HotRows (id,value) VALUES(1,10),(2,20),(3,30)",
+            cancellationToken: deadline.Token);
+        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(Database, out var db));
+        var holder = new SqlTransactionContext();
+        SqlExecutor.ExecuteStatement(db, Database, SqlParser.Parse("SELECT id FROM HotRows WHERE id IN (1,2) FOR UPDATE"), null, holder);
+        Task<string?>? resumed = null;
+        try
         {
-            const string sql = "UPDATE HotRows SET value=value+1 WHERE id=@id";
-            if (frame)
-            {
-                try
-                {
-                    await client.ExecuteSqlAsync(Database, sql, [SqlExecuteFrameCodec.FromClr("id", 1L)],
-                        cancellationToken: deadline.Token);
-                    return null;
-                }
-                catch (SndbFrameException error)
-                {
-                    return error.Code;
-                }
-            }
-            using var content = JsonContent.Create(new SqlRequest(sql, new Dictionary<string, JsonElementValue>
-            {
-                ["id"] = new(ScalarKind.Integer, IntegerValue: 1)
-            }), ServerJsonContext.Default.SqlRequest);
-            using var response = await http.PostAsync($"/v1/db/{Database}/sql", content, deadline.Token);
-            if (response.IsSuccessStatusCode)
-                return null;
-            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            using var body = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token));
-            return body.RootElement.GetProperty("error").GetString();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var pending = await CompeteAsync(stop.Token);
+            Assert.Null(await UpdateHotRowAsync(client, http, firstFrame, 3, deadline.Token));
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            // 客户端取消并不意味着服务器已经撤回申请，等服务器管道退出再发下一批。
+            await canceled.Task.WaitAsync(deadline.Token);
+            resumed = await CompeteAsync(deadline.Token);
+            Assert.Null(await UpdateHotRowAsync(client, http, secondFrame, 3, deadline.Token));
         }
+        finally
+        {
+            SqlExecutor.ExecuteStatement(db, Database, SqlParser.Parse("ROLLBACK"), null, holder);
+        }
+        Assert.Null(await resumed.WaitAsync(deadline.Token));
+        var rows = await QueryAsync("SELECT value FROM HotRows ORDER BY id");
+        Assert.Equal(31L, Assert.IsType<long>(rows[0][0]) + Assert.IsType<long>(rows[1][0]));
+        Assert.Equal(32L, rows[2][0]);
+
+        async Task<Task<string?>> CompeteAsync(CancellationToken token)
+        {
+            var first = UpdateHotRowAsync(client, http, firstFrame, 1, token);
+            var second = UpdateHotRowAsync(client, http, secondFrame, 2, token);
+            var rejected = await Task.WhenAny(first, second).WaitAsync(deadline.Token);
+            Assert.Equal("sql_lock_limit_exceeded", await rejected);
+            var waiting = first == rejected ? second : first;
+            Assert.False(waiting.IsCompleted);
+            return waiting;
+        }
+    }
+
+    private static async Task<string?> UpdateHotRowAsync(
+        SndbFrameClient client, HttpClient http, bool frame, long id, CancellationToken cancellationToken)
+    {
+        const string sql = "UPDATE HotRows SET value=value+1 WHERE id=@id";
+        if (frame)
+        {
+            try
+            {
+                await client.ExecuteSqlAsync(Database, sql, [SqlExecuteFrameCodec.FromClr("id", id)],
+                    cancellationToken: cancellationToken);
+                return null;
+            }
+            catch (SndbFrameException error)
+            {
+                return error.Code;
+            }
+        }
+        using var content = JsonContent.Create(new SqlRequest(sql, new Dictionary<string, JsonElementValue>
+        {
+            ["id"] = new(ScalarKind.Integer, IntegerValue: id)
+        }), ServerJsonContext.Default.SqlRequest);
+        using var response = await http.PostAsync($"/v1/db/{Database}/sql", content, cancellationToken);
+        if (response.IsSuccessStatusCode)
+            return null;
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var body = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        return body.RootElement.GetProperty("error").GetString();
     }
 
     [Fact]
@@ -377,12 +432,17 @@ public sealed class SqlExecuteFrameEndpointTests : IAsyncLifetime
         return frames;
     }
 
-    private async Task StartAsync(int maxWaitersPerRow = 0)
+    private async Task StartAsync(int maxWaitersPerRow = 0, int reservedPermits = 0, TaskCompletionSource? canceled = null)
     {
         _app = TestServerHost.Build(new ServerOptions
         {
             DataRoot = _root,
             SqlExecution = new SqlExecutionResourceOptions { MaxWaitersPerRow = maxWaitersPerRow },
+            SqlHttpAdmission = new SqlHttpAdmissionOptions
+            {
+                PermitLimit = reservedPermits == 0 ? 4 : 2,
+                ReservedNonWaitingPermits = reservedPermits,
+            },
             AutoLoadExistingDatabases = true,
             AllowAnonymousProbes = true,
             Tokens = new Dictionary<string, string> { [Token] = ServerRoles.Admin, ["readonly"] = ServerRoles.ReadOnly },
@@ -397,7 +457,15 @@ public sealed class SqlExecuteFrameEndpointTests : IAsyncLifetime
                 try { ctx.Response.Body = buffer; await next(ctx); ctx.Abort(); }
                 finally { ctx.Response.Body = original; }
             }
-            else await next(ctx);
+            else
+            {
+                try { await next(ctx); }
+                finally
+                {
+                    if (ctx.RequestAborted.IsCancellationRequested)
+                        canceled?.TrySetResult();
+                }
+            }
         });
         await _app.StartAsync();
         _address = new Uri(Assert.Single(_app.Services.GetRequiredService<IServer>()

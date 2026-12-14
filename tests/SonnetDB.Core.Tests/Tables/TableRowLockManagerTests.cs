@@ -1,4 +1,5 @@
 using SonnetDB.Exceptions;
+using SonnetDB.Sql.Execution;
 using SonnetDB.Tables;
 using Xunit;
 
@@ -8,6 +9,116 @@ namespace SonnetDB.Core.Tests.Tables;
 public sealed class TableRowLockManagerTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(10);
+
+    /// <summary>关闭、零等待和管理器允许的最大等待者数均可配置，越界值应在执行前拒绝。</summary>
+    [Fact]
+    public void UpdateWaitBudget_ValidatesBoundaries()
+    {
+        Assert.Null(SqlExecutionOptions.Default.MaxUpdateLockWaitersPerDatabase);
+        new SqlExecutionOptions { MaxUpdateLockWaitersPerDatabase = 0 }.Validate();
+        new SqlExecutionOptions { MaxUpdateLockWaitersPerDatabase = 1_024 }.Validate();
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new SqlExecutionOptions { MaxUpdateLockWaitersPerDatabase = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new SqlExecutionOptions { MaxUpdateLockWaitersPerDatabase = 1_025 }.Validate());
+    }
+
+    /// <summary>跨表冲突共享等待额度，取消、超时或释放持有者都归还原请求的额度。</summary>
+    [Theory]
+    [InlineData("cancel")]
+    [InlineData("timeout")]
+    [InlineData("release")]
+    public async Task UpdateWaitBudget_CountsRequestsAcrossTablesAndReturnsSlots(string completion)
+    {
+        using var manager = new TableRowLockManager();
+        using var holder = manager.CreateOwner();
+        using var holder2 = manager.CreateOwner();
+        using var first = manager.CreateOwner(maxWaitersPerRow: 1, maxUpdateLockWaitersPerDatabase: 1);
+        using var second = manager.CreateOwner(maxWaitersPerRow: 1, maxUpdateLockWaitersPerDatabase: 1);
+        using var deadline = new CancellationTokenSource(Budget);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var a = Key(new object(), 1);
+        var b = Key(new object(), 1);
+        var cold = Key(new object(), 1);
+        using var held = manager.Acquire(holder, [a], true, Budget, deadline.Token);
+        using var held2 = manager.Acquire(holder2, [b], true, Budget, deadline.Token);
+        var earlier = manager.AcquireAsync(first, [a, cold], false,
+            completion == "timeout" ? TimeSpan.FromMilliseconds(500) : Budget, stop.Token);
+        Assert.Equal(1, manager.Inspect().Waiting);
+        var excess = await Assert.ThrowsAsync<SqlRowLockException>(() =>
+            manager.AcquireAsync(second, [b], false, Budget, deadline.Token));
+        Assert.Equal(SqlRowLockException.LimitExceeded, excess.Code);
+        Assert.Equal(1, manager.Inspect().Waiting);
+        if (completion == "cancel")
+        {
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => earlier);
+        }
+        else if (completion == "timeout")
+        {
+            var error = await Assert.ThrowsAsync<SqlRowLockException>(() => earlier);
+            Assert.Equal(SqlRowLockException.WaitTimeout, error.Code);
+        }
+        else
+        {
+            held.Dispose();
+            using var completed = await earlier.WaitAsync(deadline.Token);
+        }
+        Assert.Equal(0, manager.Inspect().Waiting);
+        var retry = manager.AcquireAsync(second, [b], false, Budget, deadline.Token);
+        Assert.Equal(1, manager.Inspect().Waiting);
+        held2.Dispose();
+        using var acquired = await retry.WaitAsync(deadline.Token);
+        Assert.Equal(0, manager.Inspect().Waiting);
+    }
+
+    /// <summary>两个数据库同时等待同形行锁，彼此不消耗等待额度。</summary>
+    [Fact]
+    public async Task UpdateWaitBudget_IsolatedPerDatabase()
+    {
+        using var left = new TableRowLockManager();
+        using var right = new TableRowLockManager();
+        using var leftOwner = left.CreateOwner();
+        using var rightOwner = right.CreateOwner();
+        using var leftWriter = left.CreateOwner(maxUpdateLockWaitersPerDatabase: 1);
+        using var rightWriter = right.CreateOwner(maxUpdateLockWaitersPerDatabase: 1);
+        using var deadline = new CancellationTokenSource(Budget);
+        var row = Key(new object(), 1);
+        using var heldLeft = left.Acquire(leftOwner, [row], true, Budget, deadline.Token);
+        using var heldRight = right.Acquire(rightOwner, [row], true, Budget, deadline.Token);
+        var first = left.AcquireAsync(leftWriter, [row], false, Budget, deadline.Token);
+        var second = right.AcquireAsync(rightWriter, [row], false, Budget, deadline.Token);
+        Assert.Equal(1, left.Inspect().Waiting);
+        Assert.Equal(1, right.Inspect().Waiting);
+        heldRight.Dispose();
+        using var acquiredRight = await second.WaitAsync(deadline.Token);
+        Assert.False(first.IsCompleted);
+        heldLeft.Dispose();
+        using var acquiredLeft = await first.WaitAsync(deadline.Token);
+    }
+
+    /// <summary>零等待只拒绝冲突的受限 UPDATE，未启用限额的申请仍可等待。</summary>
+    [Fact]
+    public async Task UpdateWaitBudget_ZeroAllowsImmediateAcquisitionAndPreservesUnmeteredWaits()
+    {
+        using var manager = new TableRowLockManager();
+        using var holder = manager.CreateOwner();
+        using var update = manager.CreateOwner(maxUpdateLockWaitersPerDatabase: 0);
+        using var transaction = manager.CreateOwner();
+        using var deadline = new CancellationTokenSource(Budget);
+        object table = new();
+        var hot = Key(table, 1);
+        using var held = manager.Acquire(holder, [hot], true, Budget, deadline.Token);
+        var error = await Assert.ThrowsAsync<SqlRowLockException>(() =>
+            manager.AcquireAsync(update, [hot], false, Budget, deadline.Token));
+        Assert.Equal(SqlRowLockException.LimitExceeded, error.Code);
+        Assert.Equal(0, manager.Inspect().Waiting);
+        var pending = manager.AcquireAsync(transaction, [hot], false, Budget, deadline.Token);
+        Assert.Equal(1, manager.Inspect().Waiting);
+        using var cold = manager.Acquire(update, [Key(table, 2)], false, Budget, deadline.Token);
+        held.Dispose();
+        using var resumed = await pending.WaitAsync(deadline.Token);
+    }
 
     /// <summary>同键排队有限额，其他行和其他表独立。取消后原键可再次排队。</summary>
     [Fact]

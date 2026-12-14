@@ -1002,8 +1002,10 @@ public sealed partial class TableManager : IDisposable
     /// <typeparam name="TResult">操作结果类型。</typeparam>
     /// <param name="action">需要在锁内执行的操作。</param>
     /// <param name="maxWaitersPerRow">普通单行更新的同一行排队上限，0 表示关闭。</param>
+    /// <param name="maxUpdateLockWaitersPerDatabase">普通更新按库等待行锁的总上限，空值表示关闭。</param>
     /// <returns>操作返回值。</returns>
-    internal TResult ExecuteLocked<TResult>(Func<TResult> action, int maxWaitersPerRow = 0)
+    internal TResult ExecuteLocked<TResult>(Func<TResult> action, int maxWaitersPerRow = 0,
+        int? maxUpdateLockWaitersPerDatabase = null)
     {
         return TableLockOperation.Run(RowLocks, () =>
         {
@@ -1015,7 +1017,7 @@ public sealed partial class TableManager : IDisposable
                 ThrowIfDisposed();
                 return action();
             }
-        }, maxWaitersPerRow);
+        }, maxWaitersPerRow, maxUpdateLockWaitersPerDatabase);
     }
 
     /// <summary>有界等待提交锁，允许调用方在等待及取得锁后检查取消和提交期限。</summary>

@@ -42,6 +42,25 @@ public sealed class KvLsmEngineTests : IDisposable
         Assert.Equal("2", Text(reopened.Get(Bytes("b"))!.Value));
     }
 
+    /// <summary>快照点查在访问内存表或冷 SST 之前检查取消，原快照仍可重试。</summary>
+    [Fact]
+    public void ColdRead_SnapshotCancellationDoesNotTouchSstOrReturnMemtableValue()
+    {
+        using var budget = new KvDiskReadBudget(1);
+        using var engine = KvLsmEngine.Open(_root, Options(backgroundFlush: false) with { ReadBudget = budget });
+        engine.Apply([Put("cold", "disk")]);
+        engine.Flush();
+        engine.Apply([Put("hot", "memory")]);
+        using var snapshot = engine.AcquireSnapshot();
+        long reads = budget.CompletedReads;
+        var canceled = new CancellationToken(canceled: true);
+        Assert.ThrowsAny<OperationCanceledException>(() => snapshot.Get("hot"u8, canceled));
+        Assert.ThrowsAny<OperationCanceledException>(() => snapshot.Get("cold"u8, canceled));
+        Assert.Equal(reads, budget.CompletedReads);
+        Assert.Equal("memory", Text(snapshot.Get("hot"u8)!.Value));
+        Assert.Equal("disk", Text(snapshot.Get("cold"u8)!.Value));
+    }
+
     [Fact]
     public void PutGetDeleteAndTtl_FollowSnapshotRules()
     {

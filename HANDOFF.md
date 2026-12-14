@@ -1,3 +1,10 @@
+## 2026-12-14（Asia/Shanghai）G2、G3、G4 代码续接
+
+- 共享 main@b8d10f7b。REST、Frame 查询/写入和两种过程统一先取得 SQL 许可，再取得连接会话。新增默认关闭的 SqlHttpAdmission.ReservedNonWaitingPermits，按库限制普通自动提交 UPDATE 同步等锁占用的许可。KV-LSM 读许可前移到块分配之前，维护扫描不填充或提升前台缓存。时序合并回收墓碑前检查活动/密封内存表和发布快照，遇到写入或锁竞争保留到下一轮。默认存储格式与精度未变。
+- 共享工作树 Release 定向回归。四个会话用例修复前均在等待准入入队时超时，server-before 共 4/8。调整顺序后 Server 140/140 PASS，含跨入口热点竞争、取消和冷行更新。Core 首批 227/227，扩大后 253/253 PASS，含按库隔离、SST 冷读与时序压缩重开。前后批次重叠。23 个 C# 文件的 format --verify-no-changes --no-restore --severity warn --include 与 git diff --check PASS，format 报工作区加载警告。未跑全量 CI、发布、性能门槛及现场资格。
+- 本机回执 artifacts/dev-01a272a2-b8d10/ 中 core-2/core-2.trx SHA-256 为 77168A401846CF9D4511299C188D85F52EFA305CB144CE2D019E31EED2C4C9FD，server-1/server-1.trx 为 D62F579EE081E924E6B762F5A54AD2828D5A23C85887384C0169F85AC9A48CF1。Cordonix 报告测试及格式进程树已清理，dotnet PID 50984、60108、58656、57220、55072。专用脚本目录已移至回收站，进程查询未见任务匹配，有不可访问项。
+- 保留其他会话稀疏投影、复合主键点查和两个子模块的改动，TableSqlExecutor.cs 本轮仅改自动提交 UPDATE 的等待配置传递。未暂存、提交、推送、部署或操作线上与现场。下一步继续 H03 管理锁与锁内复核、冷读在途字节和后台空间预算、时序分区与保留范围。显式事务和会话等待仍可能占用许可，持续写入可能让墓碑回收推迟。
+
 ## 2026-12-01（Asia/Shanghai）路线图状态核查
 
 - 核查 `main@00da08bd9c9f365a7ce7b28ed06cd77fac3dda66`，本地和 GitHub `main` 一致，最新正式版为 [v5.2.0](https://github.com/IoTSharp/SonnetDB/releases/tag/v5.2.0)。总索引 52 个编号中 30 个标为指定研发或工程完成，18 个标为部分或在验，3 个列为计划，Graph 单列 Beta。旧阶段沿用原归档合同。本轮静态对账和指定远端读回 PASS，历史回归重跑及固定硬件、现场、安装和 168 小时资格为 NOT_RUN。

@@ -386,6 +386,23 @@ public sealed partial class Tsdb : IDisposable
     /// </summary>
     internal SegmentManagerSnapshotLease AcquireReadSnapshot() => Segments.AcquireSnapshot();
 
+    /// <summary>压缩持有维护锁。只在发布墓碑回收结果时尝试获取写锁，刷盘或追加使依据变化时推迟回收。</summary>
+    internal bool TryPublishCompactedTombstones(SegmentManagerSnapshot snapshot, long? activeLsn, Func<bool> publish)
+    {
+        if (!Monitor.TryEnter(_writeSync))
+            return false;
+        try
+        {
+            return ReferenceEquals(snapshot, Segments.CurrentSnapshot)
+                && snapshot.ActiveMemTable?.LastLsn == activeLsn
+                && publish();
+        }
+        finally
+        {
+            Monitor.Exit(_writeSync);
+        }
+    }
+
     // Capture SQL measurement schema, series and the mutable MemTable under the same write gate.
     // The returned view owns its segment lease and can be consumed without holding this lock.
     internal T CaptureMeasurementReadView<T>(Func<T> capture, CancellationToken cancellationToken)

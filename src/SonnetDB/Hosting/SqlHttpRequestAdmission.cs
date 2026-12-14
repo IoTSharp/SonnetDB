@@ -13,6 +13,8 @@ internal sealed partial class SqlHttpRequestAdmission : IDisposable
 {
     internal const int RetryAfterSeconds = 1;
 
+    internal int? MaxUpdateLockWaitersPerDatabase { get; }
+
     private readonly PartitionedRateLimiter<string> _limiter;
     private readonly TimeSpan _queueTimeout;
     private readonly long _queueByteLimit;
@@ -31,6 +33,7 @@ internal sealed partial class SqlHttpRequestAdmission : IDisposable
     {
         var options = serverOptions.Value.SqlHttpAdmission;
         int permitLimit = options.PermitLimit;
+        MaxUpdateLockWaitersPerDatabase = options.GetUpdateLockWaiterLimit();
         int queueLimit = options.QueueLimit;
         _queueByteLimit = options.QueueByteLimit;
         ArgumentOutOfRangeException.ThrowIfNegative(_queueByteLimit);
