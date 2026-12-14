@@ -1,3 +1,9 @@
+## 2026-12-14（Asia/Shanghai）两轮引擎改动推送与下一阶段
+
+- 42 文件按授权提交为 29192af382f1fdd9f92599b9f87a9ed4a852e91d，本地 main、origin/main 和 GitHub main 独立读回一致。完整 restore、规定 format、暂存 diff 检查 PASS，format 有工作区加载警告。分段排除其他会话的稀疏投影、复合主键点查及两个子模块，parity-results 未更改。GitHub Docker、Docs、Code Quality PASS。[CI](https://github.com/IoTSharp/SonnetDB/actions/runs/49245309248) 与 [CodeQL](https://github.com/IoTSharp/SonnetDB/actions/runs/49245309289) 因 Identity 10.0.15 NU1902/NU1903 失败。[管理工作台](https://github.com/IoTSharp/SonnetDB/actions/runs/49245309150) 三个作业失败，其中 VS Code HTTP 打包缺 vue-tsc，其余根因未确认。
+- 此后本地实现普通显式主键 INSERT 受限批次锁外准备、跨引擎共享合并输出预留池与管理员诊断、时序段内固定窗口切块。共享额度与块窗口默认 0 关闭。保留共享事务日志和单段 checkpoint。修正既有拆块索引与块头错误使用整桶时段的问题。仍待独立表发布协调、磁盘余量和 L0 积压治理、跨段原子发布与旧段迁移。本批未暂存或推送，未部署、迁移、操作现场。
+- 首批存储回归 163/168，5 项暴露块时间范围错误。修复后 Release Core 310/310、Server 118/118，按 testId 去重 428。回执 artifacts/phase3-01a272a2-a727/ 下 storage-1、storage-2、server-1。Server 默认构建 0 警告 0 错误，27 个 C# 文件定向格式与 diff 检查通过，保留工作区加载警告。未跑完整测试、NativeAOT 发布、正式性能和现场验收。测试 PID 64820、41764、42008，构建及格式 63796、56884。Cordonix 回收受管进程树，临时补丁和脚本经哈希核对后移入回收站。进程快照无匹配且有不可访问项。
+
 ## 2026-12-14（Asia/Shanghai）H03 主键删除、G3 后台合并与 G4 窗口预览
 
 - 接续 main@a727a118 的本地实现。普通完整主键 DELETE 与 UPDATE 共享管理锁外预读和锁内身份复核。后台单作业输出字节预算 MaxBackgroundCompactionOutputBytes 默认 0 关闭，超限清理输出且不发布，诊断接口新增拒绝计数。Tsdb.PreviewTimePartitions 按指定宽度查看已发布物理段和候选时间的窗口，不迁移或改变写入路由。

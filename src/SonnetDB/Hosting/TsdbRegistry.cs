@@ -5,6 +5,7 @@ using SonnetDB.Contracts;
 using SonnetDB.Endpoints;
 using SonnetDB.Engine;
 using SonnetDB.Kv;
+using SonnetDB.Storage.Segments;
 
 namespace SonnetDB.Hosting;
 
@@ -108,6 +109,9 @@ public sealed partial class TsdbRegistry : IDisposable
     public string DataRoot => _dataRoot;
 
     internal ServerRuntimeMetrics? RuntimeMetrics { get; init; }
+
+    /// <summary>新建、挂载及自动加载数据库共同使用的段写入配置。</summary>
+    internal SegmentWriterOptions SegmentOptions { get; init; } = SegmentWriterOptions.Default;
 
     /// <summary>当前注册表使用的对象卷根目录；未配置时返回 null。</summary>
     public string? ObjectStorageRootDirectory => _objectStorageRootDirectory;
@@ -351,6 +355,7 @@ public sealed partial class TsdbRegistry : IDisposable
             RootDirectory = path,
             AllowUserFunctions = false,
             Kv = _kvOptions,
+            SegmentWriterOptions = SegmentOptions,
             SqlMemory = _sqlMemoryOptions,
             MeasurementSchemaPolicy = _measurementSchemaPolicy,
             ObjectStorageRootDirectory = ResolveObjectStorageRoot(databaseName),

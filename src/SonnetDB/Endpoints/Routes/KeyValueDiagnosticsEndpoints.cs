@@ -33,6 +33,7 @@ internal static partial class SonnetDbEndpoints
 
             registry.TryGet(db, out var tsdb);
             KvDiagnostics diagnostics = tsdb.Keyspaces.Open(keyspace).GetDiagnostics(topHotKeys);
+            bool includeSharedPool = DatabaseAccessEvaluator.IsServerAdmin(ctx);
             var response = new KvDiagnosticsResponse(
                 diagnostics.TotalKeys,
                 diagnostics.ActiveKeys,
@@ -46,6 +47,9 @@ internal static partial class SonnetDbEndpoints
                 diagnostics.HotKeys.Select(static key => new KvHotKeyResponse(key.Key, key.Reads)).ToArray())
             {
                 BackgroundCompactionOutputRejections = diagnostics.BackgroundCompactionOutputRejections,
+                SharedCompactionReservedBytes = includeSharedPool ? diagnostics.SharedCompactionReservedBytes : null,
+                SharedCompactionWaiters = includeSharedPool ? diagnostics.SharedCompactionWaiters : null,
+                SharedCompactionDeferrals = diagnostics.SharedCompactionDeferrals,
             };
             await Results.Json(response, ServerJsonContext.Default.KvDiagnosticsResponse).ExecuteAsync(ctx).ConfigureAwait(false);
         });

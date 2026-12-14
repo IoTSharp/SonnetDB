@@ -84,6 +84,7 @@ internal static class SonnetDbServiceRegistration
                 options.ObjectStorage.RootDirectory)
             {
                 RuntimeMetrics = sp.GetRequiredService<ServerRuntimeMetrics>(),
+                SegmentOptions = new() { BlockWindowWidth = options.TimeSeriesBlockWindowWidth },
             };
             if (!string.IsNullOrWhiteSpace(options.MountedDatabasePath))
                 registry.MountExisting(options.MountedDatabaseName ?? "embedded", options.MountedDatabasePath);
@@ -304,6 +305,7 @@ internal static class SonnetDbServiceRegistration
             MaxConcurrentStateReads = options.MaxConcurrentStateReads,
             MaxInFlightSstReadBytes = options.MaxInFlightSstReadBytes,
             MaxBackgroundCompactionOutputBytes = options.MaxBackgroundCompactionOutputBytes,
+            MaxSharedBackgroundCompactionOutputBytes = options.MaxSharedBackgroundCompactionOutputBytes,
             MaxQueuedStateReads = options.MaxQueuedStateReads,
             StateReadWaitTimeoutMilliseconds = options.StateReadWaitTimeoutMilliseconds,
             IndexRebuildMaxWalBytes = options.IndexRebuildMaxWalBytes,

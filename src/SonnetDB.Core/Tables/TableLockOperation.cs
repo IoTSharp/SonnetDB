@@ -61,6 +61,22 @@ internal sealed class TableLockOperation : IDisposable
     internal static void Run(TableRowLockManager manager, Action action)
         => Run(manager, () => { action(); return true; });
 
+    /// <summary>只尝试一次无持久化副作用的预演。发生竞争时由正常提交路径按原预算等待。</summary>
+    internal static T? TryPrepare<T>(TableRowLockManager manager, Func<T> prepare) where T : class
+    {
+        if (CurrentScope.Value is not null || SqlTransactionContext.Current is not null)
+            return null;
+        using var operation = new TableLockOperation(manager, 0, null);
+        try
+        {
+            return prepare();
+        }
+        catch (RetryRequired)
+        {
+            return null;
+        }
+    }
+
     internal static void Require(TableRowLockManager manager, IReadOnlyList<TableRowLockManager.Resource> resources,
         bool retain = true)
     {

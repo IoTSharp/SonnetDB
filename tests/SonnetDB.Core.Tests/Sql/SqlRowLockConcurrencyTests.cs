@@ -13,6 +13,183 @@ public sealed class SqlRowLockConcurrencyTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sndb-lock-concurrency-" + Guid.NewGuid().ToString("N"));
 
+    /// <summary>普通批量 INSERT 完成准备后不持有全库管理锁和行锁，另一张表可以完成提交。</summary>
+    [Fact]
+    public async Task InsertPrepare_IndependentTableWritesBeforePublication()
+    {
+        using var db = Open();
+        Run(db, "CREATE TABLE counters(id INT,value INT,PRIMARY KEY(id))");
+        var store = db.Tables.Open("jobs");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        store.InsertBatchPreparedTestHook = () =>
+        {
+            prepared.TrySetResult();
+            resume.Wait(deadline.Token);
+        };
+        var write = Start(() => Run(db, "INSERT INTO jobs(id,value) VALUES(4,40),(5,50) RETURNING id,value"));
+        try
+        {
+            await prepared.Task.WaitAsync(deadline.Token);
+            Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+            var other = Start(() => Run(db, "INSERT INTO counters(id,value) VALUES(1,10)"));
+            Assert.Equal(1, Assert.IsType<InsertExecutionResult>(await other.WaitAsync(deadline.Token)).RowsInserted);
+            Assert.False(write.IsCompleted);
+            Assert.Equal(3, store.RowCount);
+        }
+        finally
+        {
+            store.InsertBatchPreparedTestHook = null;
+            resume.Set();
+            await write.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        var result = Assert.IsType<InsertExecutionResult>(await write);
+        Assert.Equal(2, result.RowsInserted);
+        Assert.Equal([new object?[] { 4L, 40L }, new object?[] { 5L, 50L }], result.Returning!.Rows);
+        Assert.Equal(5, store.RowCount);
+        Assert.Equal(10L, Value(db, "SELECT value FROM counters WHERE id=1"));
+    }
+
+    /// <summary>准备之后同表发布要求重新准备；相同主键由现有唯一性校验拒绝整批。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InsertPrepare_RevalidatesConcurrentPublication(bool sameKey)
+    {
+        using var db = Open();
+        var store = db.Tables.Open("jobs");
+        store.InsertBatchPreparedTestHook = () =>
+        {
+            store.InsertBatchPreparedTestHook = null;
+            Run(db, sameKey ? "INSERT INTO jobs(id,value) VALUES(5,75)" : "INSERT INTO jobs(id,value) VALUES(6,76)");
+        };
+        const string sql = "INSERT INTO jobs(id,value) VALUES(4,40),(5,50)";
+        if (sameKey)
+        {
+            var error = Assert.Throws<TableConstraintException>(() => Run(db, sql));
+            Assert.Equal(TableConstraintException.UniqueViolation, error.ErrorCode);
+            Assert.Equal(75L, Value(db, "SELECT value FROM jobs WHERE id=5"));
+            Assert.Empty(Assert.IsType<SelectExecutionResult>(Run(db, "SELECT id FROM jobs WHERE id=4")).Rows);
+            Assert.Equal(4, store.RowCount);
+        }
+        else
+        {
+            Assert.Equal(2, Assert.IsType<InsertExecutionResult>(Run(db, sql)).RowsInserted);
+            Assert.Equal(76L, Value(db, "SELECT value FROM jobs WHERE id=6"));
+            Assert.Equal(6, store.RowCount);
+        }
+    }
+
+    /// <summary>预演遇到行锁冲突立即放弃，持有者删除旧行并提交后由正常等待路径重试。</summary>
+    [Fact]
+    public async Task InsertPrepare_HeldKeyWaitsOnlyInOriginalCommitPath()
+    {
+        using var db = Open();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var holder = new SqlTransactionContext();
+        var store = db.Tables.Open("jobs");
+        int prepared = 0;
+        try
+        {
+            Run(db, "SELECT id FROM jobs WHERE id=1 FOR UPDATE", holder);
+            Run(db, "DELETE FROM jobs WHERE id=1", holder);
+            store.InsertBatchPreparedTestHook = () => Interlocked.Increment(ref prepared);
+            var pending = Start(() => Run(db, "INSERT INTO jobs(id,value) VALUES(1,99) RETURNING value",
+                options: new SqlExecutionOptions { CancellationToken = deadline.Token }));
+            WaitQueued(db);
+            Run(db, "COMMIT", holder);
+            var result = Assert.IsType<InsertExecutionResult>(await pending.WaitAsync(deadline.Token));
+            Assert.Equal(0, prepared);
+            Assert.Equal([new object?[] { 99L }], result.Returning!.Rows);
+            Assert.Equal(99L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+        }
+        finally
+        {
+            store.InsertBatchPreparedTestHook = null;
+            Finish(holder);
+        }
+        Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+    }
+
+    /// <summary>准备期间换表、换代或添加触发器，旧请求必须在提交前被拒绝。</summary>
+    [Theory]
+    [InlineData("recreate")]
+    [InlineData("truncate")]
+    [InlineData("trigger")]
+    public void InsertPrepare_DdlInvalidatesPreparedBatch(string change)
+    {
+        using var db = Open();
+        Run(db, "CREATE TABLE audit_rows(id INT,PRIMARY KEY(id))");
+        db.Tables.Open("jobs").InsertBatchPreparedTestHook = () =>
+        {
+            if (change == "recreate")
+            {
+                Run(db, "DROP TABLE jobs");
+                Run(db, "CREATE TABLE jobs(id INT,value INT,PRIMARY KEY(id))");
+            }
+            else if (change == "truncate")
+                Run(db, "TRUNCATE TABLE jobs");
+            else
+                Run(db, "CREATE TRIGGER jobs_insert AFTER INSERT ON jobs FOR EACH ROW LANGUAGE SQL AS BEGIN INSERT INTO audit_rows(id) VALUES(NEW.id); END");
+        };
+        const string sql = "INSERT INTO jobs(id,value) VALUES(4,40)";
+        var error = Assert.Throws<TableConstraintException>(() => Run(db, sql));
+        Assert.Equal(TableConstraintException.ConcurrencyConflict, error.ErrorCode);
+        Assert.Empty(Assert.IsType<SelectExecutionResult>(Run(db, "SELECT id FROM jobs WHERE id=4")).Rows);
+        Assert.Empty(Assert.IsType<SelectExecutionResult>(Run(db, "SELECT id FROM audit_rows")).Rows);
+        if (change == "trigger")
+        {
+            db.Tables.Open("jobs").InsertBatchPreparedTestHook = () => throw new InvalidOperationException("触发器路径不得提前准备。");
+            Run(db, sql);
+            Assert.Equal(4L, Value(db, "SELECT id FROM audit_rows"));
+        }
+    }
+
+    /// <summary>目录新增入站外键后用原约束路径提交，后续父子表写入均不再提前准备。</summary>
+    [Fact]
+    public void InsertPrepare_InboundForeignKeyAddedBeforePublish()
+    {
+        using var db = Open();
+        var store = db.Tables.Open("jobs");
+        store.InsertBatchPreparedTestHook = () => Run(db,
+            "CREATE TABLE children(id INT,parent_id INT,PRIMARY KEY(id),FOREIGN KEY(parent_id) REFERENCES jobs(id))");
+        Run(db, "INSERT INTO jobs(id,value) VALUES(4,40)");
+        store.InsertBatchPreparedTestHook = () => throw new InvalidOperationException("入站外键不能提前准备。");
+        db.Tables.Open("children").InsertBatchPreparedTestHook = () => throw new InvalidOperationException("出站外键不能提前准备。");
+        Run(db, "INSERT INTO jobs(id,value) VALUES(5,50)");
+        Run(db, "INSERT INTO children(id,parent_id) VALUES(10,5)");
+        Assert.Throws<TableConstraintException>(() => Run(db, "INSERT INTO children(id,parent_id) VALUES(20,6)"));
+        Assert.Equal(5L, Value(db, "SELECT parent_id FROM children"));
+    }
+
+    /// <summary>提交前取消不发布任何行，重试及显式事务回滚沿用原路径。</summary>
+    [Fact]
+    public void InsertPrepare_CancellationAndRollbackDoNotPublishPartialBatch()
+    {
+        using var db = Open();
+        var store = db.Tables.Open("jobs");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        store.InsertBatchPreparedTestHook = deadline.Cancel;
+        const string sql = "INSERT INTO jobs(id,value) VALUES(4,40),(5,50)";
+        var error = Assert.Throws<RoutineExecutionException>(() =>
+            Run(db, sql, options: new SqlExecutionOptions { CancellationToken = deadline.Token }));
+        Assert.Equal(RoutineErrorCodes.Cancelled, error.Code);
+        Assert.Equal(3, store.RowCount);
+        Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+        store.InsertBatchPreparedTestHook = () => throw new InvalidOperationException("显式事务不得提前准备。");
+        var transaction = new SqlTransactionContext();
+        try
+        {
+            Run(db, sql, transaction);
+            Run(db, "ROLLBACK", transaction);
+        }
+        finally { Finish(transaction); }
+        Assert.Equal(3, store.RowCount);
+        store.InsertBatchPreparedTestHook = null;
+        Assert.Equal(2, Assert.IsType<InsertExecutionResult>(Run(db, sql)).RowsInserted);
+    }
+
     /// <summary>完整主键的候选已经读出，准备暂停时其他表仍能在另一个线程上完成写入。</summary>
     [Theory]
     [InlineData(false)]

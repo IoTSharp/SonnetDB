@@ -84,6 +84,9 @@ internal sealed record KvLsmEngineOptions
     /// <summary>单个后台作业的累计 SST 输出字节上限，0 表示关闭。</summary>
     internal long MaxBackgroundCompactionOutputBytes { get; init; }
 
+    /// <summary>跨引擎协调后台输出的共享额度，未配置时为空。</summary>
+    internal KvSharedCompactionOutputPool? SharedCompactionPool { get; init; }
+
     /// <summary>仅后台 compaction 的暂停条件；flush 与显式 Compact 不受影响，L0 停写水位强制推进。</summary>
     internal Func<KvCleanupThrottleReason>? CompactionPauseReason { get; init; }
 
@@ -179,12 +182,16 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     private readonly Action _flushJob;
     private readonly Action _compactionJob;
     private readonly Timer? _compactionDelay;
+    private readonly KvSharedCompactionOutputPool.Request? _sharedOutput;
     private long _compactionPauseCount;
     private long _backgroundCompactionOutputRejections;
     private WeakReference<KvVersion>? _deferredCompactionVersion;
 
     internal long CompactionPauseCount => Interlocked.Read(ref _compactionPauseCount);
     internal long BackgroundCompactionOutputRejections => Interlocked.Read(ref _backgroundCompactionOutputRejections);
+    internal long SharedCompactionDeferrals => _sharedOutput?.Deferrals ?? 0;
+    internal long SharedCompactionReservedBytes => _options.SharedCompactionPool?.ReservedBytes ?? 0;
+    internal int SharedCompactionWaiters => _options.SharedCompactionPool?.Waiters ?? 0;
     private readonly object _backgroundSync = new();
     private int _backgroundJobs;
     private bool _shuttingDown;
@@ -225,6 +232,8 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
         _blockCache = options.BlockCache ?? new KvBlockCache(32L * 1024 * 1024);
         _flushJob = RunScheduledFlush;
         _compactionJob = RunScheduledCompaction;
+        if (options.BackgroundFlush && options.SharedCompactionPool is { } pool)
+            _sharedOutput = new KvSharedCompactionOutputPool.Request(pool, options.MaxBackgroundCompactionOutputBytes, ScheduleCompaction);
         if (options.BackgroundFlush && options.CompactionPauseReason is not null)
             _compactionDelay = new Timer(static state => ((KvLsmEngine)state!).ScheduleCompaction(), this, Timeout.Infinite, Timeout.Infinite);
         _writeBufferManager = options.WriteBufferManager;
@@ -368,6 +377,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                 {
                     if (ShouldDelayCompaction())
                     {
+                        _sharedOutput?.Finish();
                         Interlocked.Increment(ref _compactionPauseCount);
                         // Idle engines never arm a polling timer. Only pending compaction work
                         // retries under pressure, without occupying a shared worker.
@@ -376,7 +386,13 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                         return;
                     }
                     more = CompactCore(_shutdown.Token, Math.Max(1, _options.MaxCompactionJobsPerTurn),
-                        _options.MaxBackgroundCompactionOutputBytes);
+                        _sharedOutput?.Bytes ?? _options.MaxBackgroundCompactionOutputBytes, _sharedOutput);
+                }
+                catch
+                {
+                    // 对已获通知的队首，即使节流检查本身失败也必须让出排队位置。
+                    _sharedOutput?.Finish();
+                    throw;
                 }
                 finally
                 {
@@ -465,6 +481,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             _flushGate.Release();
             throw;
         }
+        _sharedOutput?.Finish();
         return new MaintenancePause(this);
     }
 
@@ -873,6 +890,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             _compactionGate.Wait(cancellationToken);
             try
             {
+                _sharedOutput?.Finish();
                 long walNumber;
                 lock (_writeLock)
                 {
@@ -1089,6 +1107,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             Monitor.PulseAll(_writeLock);
         }
 
+        _sharedOutput?.Close();
         _shutdown.Cancel();
         _compactionDelay?.Dispose();
         // 停止接收新的后台作业，并等待本引擎正在执行的 flush/compaction 观察到取消后退出。
@@ -1349,6 +1368,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
         _compactionGate.Wait(cancellationToken);
         try
         {
+            _sharedOutput?.Finish();
             KvVersion version = _versions.AcquireCurrent();
             try
             {
@@ -1386,19 +1406,21 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     }
 
     /// <summary>调用方已持有 compaction 门；执行最多 <paramref name="maxJobs"/> 个作业，返回是否仍有待执行的作业。</summary>
-    private bool CompactCore(CancellationToken cancellationToken, int maxJobs, long maxOutputBytes = 0)
+    private bool CompactCore(CancellationToken cancellationToken, int maxJobs, long maxOutputBytes = 0,
+        KvSharedCompactionOutputPool.Request? sharedOutput = null)
     {
         for (int executed = 0; ; executed++)
         {
-            lock (_writeLock)
-            {
-                if (_fault is not null || _disposed)
-                    return false;
-            }
-
-            KvVersion version = _versions.AcquireCurrent();
+            bool waiting = false;
+            KvVersion? version = null;
             try
             {
+                lock (_writeLock)
+                {
+                    if (_fault is not null || _disposed)
+                        return false;
+                }
+                version = _versions.AcquireCurrent();
                 // 排队中的重复调度不能重新写出同一版输入。新刷盘或重开会提供新版本。
                 if (maxOutputBytes > 0 && IsCompactionDeferred(version))
                     return false;
@@ -1407,12 +1429,20 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                     return false;
                 if (executed >= maxJobs)
                     return true;
+                // 空闲引擎和只改变层号的作业无需预留。拿不到额度时由队首通知重新调度。
+                if (!job.IsTrivialMove && sharedOutput is not null && !sharedOutput.TryReserve())
+                {
+                    waiting = true;
+                    return false;
+                }
                 if (!RunCompactionJob(job, version, cancellationToken, maxOutputBytes))
                     return false;
             }
             finally
             {
-                version.Release();
+                if (!waiting)
+                    sharedOutput?.Finish();
+                version?.Release();
             }
             CleanupObsoleteFiles();
         }

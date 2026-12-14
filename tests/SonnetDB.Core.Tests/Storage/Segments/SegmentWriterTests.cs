@@ -84,6 +84,64 @@ public sealed class SegmentWriterTests : IDisposable
         Assert.True(segHeader.IsValid());
     }
 
+    [Theory]
+    [InlineData(BlockEncoding.None)]
+    [InlineData(BlockEncoding.DeltaTimestamp)]
+    public void BlockWindow_CombinesPointCapWithAlignedBoundariesAndKeepsStableDuplicates(BlockEncoding encoding)
+    {
+        var table = new MemTable();
+        table.Append(1UL, 10L, "v", FieldValue.FromDouble(1), 1);
+        table.Append(1UL, 9L, "v", FieldValue.FromDouble(2), 2);
+        table.Append(1UL, 10L, "v", FieldValue.FromDouble(3), 3);
+        table.Append(1UL, 10L, "v", FieldValue.FromDouble(4), 4);
+        table.Append(1UL, 19L, "v", FieldValue.FromDouble(5), 5);
+        table.Append(1UL, 1_000_000_000_000L, "v", FieldValue.FromDouble(6), 6);
+        var writer = new SegmentWriter(new SegmentWriterOptions
+        {
+            FsyncOnCommit = false,
+            MaxPointsPerBlock = 2,
+            BlockWindowWidth = 10,
+            TimestampEncoding = encoding,
+        });
+        string path = TempPath();
+        writer.WriteFrom(table, 1, path);
+        using var reader = SegmentReader.Open(path);
+        Assert.Equal([1, 2, 2, 1], reader.Blocks.Select(b => b.Count));
+        Assert.All(reader.Blocks, b => Assert.Equal(b.MinTimestamp / 10, b.MaxTimestamp / 10));
+        var points = reader.Blocks.SelectMany(block => reader.DecodeBlock(block)).ToArray();
+        Assert.Equal([9L, 10L, 10L, 10L, 19L, 1_000_000_000_000L], points.Select(p => p.Timestamp));
+        Assert.Equal([2d, 1d, 3d, 4d, 5d, 6d], points.Select(p => p.Value.AsDouble()));
+        AssertSegmentInvariants(path);
+    }
+
+    [Fact]
+    public void BlockWindow_ExtremeTimestampsStillProduceOneBlockPerOccupiedWindow()
+    {
+        var table = new MemTable();
+        table.Append(1UL, long.MinValue, "v", FieldValue.FromDouble(1), 1);
+        table.Append(1UL, -1L, "v", FieldValue.FromDouble(2), 2);
+        table.Append(1UL, 0L, "v", FieldValue.FromDouble(3), 3);
+        table.Append(1UL, long.MaxValue - 1, "v", FieldValue.FromDouble(4), 4);
+        table.Append(1UL, long.MaxValue, "v", FieldValue.FromDouble(5), 5);
+        var writer = new SegmentWriter(new SegmentWriterOptions { FsyncOnCommit = false, BlockWindowWidth = long.MaxValue });
+        string path = TempPath();
+        writer.WriteFrom(table, 1, path);
+        using var reader = SegmentReader.Open(path);
+        Assert.Equal([1, 1, 2, 1], reader.Blocks.Select(b => b.Count));
+        Assert.Equal([long.MinValue, -1L, 0L, long.MaxValue], reader.Blocks.Select(b => b.MinTimestamp));
+        AssertSegmentInvariants(path);
+    }
+
+    [Fact]
+    public void BlockWindow_RejectsNegativeWidthAndUnreadableIndexBeforePublication()
+    {
+        Assert.Equal(0L, SegmentWriterOptions.Default.BlockWindowWidth);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SegmentWriterOptions { BlockWindowWidth = -1 });
+        const int maximum = int.MaxValue / FormatSizes.BlockIndexEntrySize;
+        SegmentWriter.EnsureBlockIndexRoom(maximum - 1);
+        Assert.Throws<InvalidOperationException>(() => SegmentWriter.EnsureBlockIndexRoom(maximum));
+    }
+
     [Fact]
     public void SingleBucket_SplitsByMaxPoints_RoundTripsDuplicatesAndKeepsIndexesValid()
     {
@@ -103,6 +161,8 @@ public sealed class SegmentWriterTests : IDisposable
         Assert.Equal(3, result.BlockCount);
         using var reader = SegmentReader.Open(path);
         Assert.Equal(3, reader.BlockCount);
+        Assert.Equal([1000L, 2003L, 2006L], reader.Blocks.Select(b => b.MinTimestamp));
+        Assert.Equal([1000L, 2005L, 2006L], reader.Blocks.Select(b => b.MaxTimestamp));
         var decoded = reader.Blocks.SelectMany(block => reader.DecodeBlock(block)).ToArray();
         Assert.Equal(7, decoded.Length);
         Assert.Equal([0d, 1d, 2d, 3d, 4d, 5d, 6d], decoded.Select(static point => point.Value.AsDouble()));

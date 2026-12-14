@@ -30,9 +30,9 @@ G0～G14 用来对照模型和能力归属。M42～M51 与专题编号保持原�
 | --- | --- | --- | --- |
 | G0 | P0 | ✅ [十四项能力索引](docs/audits/fourteen-capability-evidence-index.json)已记录源码、时间、工作树摘要与五层状态，更新器和校验器已实现 | 快照按生成时的版本解读。未配置自动过期规则，新鲜度为 UNKNOWN |
 | G1 | P0 | ✅ [恢复账本](docs/design/recovery-evidence-ledger.md)已支持重开、Core 异常、强杀和 TRX 导入。原审计三批分别通过 9、19、9 项 | ⏳ P0-2 完整故障矩阵与资源曲线、P0-1 木垒、P0-5 线上同版均转入独立验证。数据库、实例 MQ、身份配置、外部对象及派生状态分域验收 |
-| G2 | P0 | 🟡 H01 基线工具与复算器、H02 队列与 UPDATE 锁等待保护已接通。H03 已将完整主键 UPDATE 和 DELETE 的候选预读移出管理锁 | 其他写路径、独立表发布协调及混合负载公平性待推进。正式门槛为 NOT_READY |
-| G3 | P0 | 🟡 KV-LSM 有分阶段计量、TTL 快照扫描、前台 SST 冷读额度及后台合并输出额度。诊断可读回超限次数 | 继续多作业与目录空间协调、积压处理。物理写放大、原规模、空间与 fsync 实测归独立验证 |
-| G4 | P0 | 🟡 整点恢复、全局 TTL、跨段补录保护及保留计划和分区窗口只读预览已实现 | 物理分区、按 measurement 保留、跨段重复点和库级精度仍待实现。默认 ms、KeepAll 不变 |
+| G2 | P0 | 🟡 H02 有队列与锁等待保护。H03 锁外准备覆盖完整主键 UPDATE、DELETE 和受限显式主键 INSERT | 独立表最终发布与共享日志协调仍待推进。正式性能门槛为 NOT_READY |
+| G3 | P0 | 🟡 KV-LSM 有前台冷读、单作业合并输出和跨引擎共享输出预算。支持查询额度占用和延后次数 | 文件系统剩余空间、历史残留和 L0 积压治理继续推进。物理写放大与原规模测试归独立验证 |
+| G4 | P0 | 🟡 全局 TTL、补录保护与窗口预览已接入。新刷盘和压缩可以按时间窗口切块 | 分区文件原子发布、旧段迁移、分级保留和跨段重复点仍待实现。默认 ms、KeepAll 不变 |
 | G5 | P1 | 文档 cursor、索引一致性、全文质量评测和大文档预算 | 语料哈希、Recall/MRR/NDCG、分页一致性和取消可复现 |
 | G6 | P1 | 向量 filtered ANN、exact fallback、删除重建、Frame E2E 和 Recall@K | embedding profile、数据集、硬件、P95/P99 和质量阈值绑定 |
 | G7 | P1 | 对象 multipart 强杀、checksum、version GC、外置卷和备份对账 | 大文件、空间不足、断点、恢复和权限记录完整 |
@@ -52,9 +52,9 @@ G0～G14 用来对照模型和能力归属。M42～M51 与专题编号保持原�
 
 | 顺序 | 归属 | 已完成的代码 | 下一项编码工作 |
 | --- | --- | --- | --- |
-| 1 | P0-4 · G2 · [M42-H02/H03](docs/design/m42-relational-hot-write-concurrency.md) | ✅ 队列预算、排空、统一会话顺序、UPDATE 等锁限额。普通完整主键 UPDATE 与 DELETE 在管理锁外预读，锁内复核并按需重读 | 🟡 H03 继续独立表发布协调、其他写路径和 DDL 锁顺序，保留共享恢复日志边界。H04～H06 再推进异键并发、组提交与同键分组 |
-| 2 | P0-6 · G3 · [KV-LSM](docs/design/kv-lsm-storage-engine.md) · M41/M46 | ✅ TTL 元数据扫描、前台冷读额度、缓存隔离、[后台单作业输出预算](docs/troubleshooting.md#kv-后台合并输出预算)和拒绝计数 | 🟡 跨作业空间与积压治理、混合布局及 TRUNCATE / DROP 回收，保留 journal 恢复边界 |
-| 3 | P0-7 · G4 · [时序 T2/T3](docs/design/time-series-write-partition-duplicates-decisions.md) · M50 | ✅ T1 整点恢复、全局 TTL、补录保护、保留计划预览和候选窗口预览。当前 MemTable 和 WAL 回放支持 KeepFirst / KeepLast | 🟡 根据物理段跨窗情况确定旧段归属、迟到写及迁移规则，再实施分区与分级保留。跨段重复顺序和按库精度单列 |
+| 1 | P0-4 · G2 · [M42-H02/H03](docs/design/m42-relational-hot-write-concurrency.md) | ✅ 普通自动提交的完整主键 UPDATE 和 DELETE 可预读。符合条件的 INSERT 在管理锁外准备私有批次，锁内复核并按需重算 | 🟡 独立表发布与共享日志恢复边界、DDL 锁顺序。H04～H06 再推进异键并发、组提交与同键分组 |
+| 2 | P0-6 · G3 · [KV-LSM](docs/design/kv-lsm-storage-engine.md) | ✅ TTL 扫描、冷读额度、缓存隔离、[后台单作业和共享输出预算](docs/troubleshooting.md#kv-后台合并输出预算)、等待及拒绝诊断 | 🟡 磁盘余量、L0 积压与历史文件回收，保留 journal 恢复边界 |
+| 3 | P0-7 · G4 · [时序 T2/T3](docs/design/time-series-write-partition-duplicates-decisions.md) · M50 | ✅ 保留计划、窗口预览及可选段内时间窗口切块。刷盘仍然一次发布一个段，支持旧段混读与重开 | 🟡 先设计多段原子发布和旧端拒绝，再推进旧段迁移、迟到写与分级保留。跨段重复顺序和按库精度单列 |
 | 4 | G5～G10 · M43/M45 | ✅ 已有文档与索引查询、向量候选、分片对象、MQ 确认、图维护、CDC 与本地窗口 | 按模型补游标一致性、过滤回退、对象版本回收、消息回执、图分页和增量撤回。明确重试与业务副作用边界 |
 | 5 | G11～G12 · V45-X01/X02 · M49 | ✅ #440 的指定排序已支持完整结果，#425 已有提交未知与对账基础 | 扩展端到端 pull 与背压、Frame/TLS、EF 最小消费程序、CAP 同组租约和 ACK。公开包和真实宿主单独验收 |
 | 6 | G13～G14 · M44/M47/M48/M51 | ✅ 限定 Windows R1 Web、VS Code 0.4.2 与 MCP 43 个工具 | 接通九模型操作、授权与预算反馈，推进 Studio、VS Code、日志及 AI/RAG 的已规划旅程 |

@@ -14,6 +14,159 @@ public sealed class KvLsmCompactionTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch { }
     }
 
+    /// <summary>同一组配置的副本复用额度，独立配置按值相等且各自隔离。</summary>
+    [Fact]
+    public void SharedCompaction_OptionsPreserveValueEqualityAndPoolOwnership()
+    {
+        Assert.Null(KvOptions.Default.SharedCompactionPool);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KvOptions { MaxSharedBackgroundCompactionOutputBytes = -1 });
+        var first = new KvOptions { MaxSharedBackgroundCompactionOutputBytes = 8192 };
+        var second = new KvOptions { MaxSharedBackgroundCompactionOutputBytes = 8192 };
+        var copy = first with { MaxSharedBackgroundCompactionOutputBytes = 8192, MaxBackgroundCompactionOutputBytes = 4096 };
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.NotSame(first.SharedCompactionPool, second.SharedCompactionPool);
+        Assert.Same(first.SharedCompactionPool, copy.SharedCompactionPool);
+        Assert.NotSame(first.SharedCompactionPool, (first with { MaxSharedBackgroundCompactionOutputBytes = 16384 }).SharedCompactionPool);
+        Assert.Null((first with { MaxSharedBackgroundCompactionOutputBytes = 0 }).SharedCompactionPool);
+        using var budget = new KvDiskReadBudget(copy);
+        var engineOptions = KvLsmKeyspaceBackend.CreateEngineOptions(copy, budget);
+        Assert.Same(first.SharedCompactionPool, engineOptions.SharedCompactionPool);
+        var request = new KvSharedCompactionOutputPool.Request(engineOptions.SharedCompactionPool!, 4096, () => { });
+        Assert.True(request.TryReserve());
+        Assert.Equal(4096, first.SharedCompactionPool!.ReservedBytes);
+        Assert.Equal(0, second.SharedCompactionPool!.ReservedBytes);
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        request.Finish();
+    }
+
+    /// <summary>原子预留、队首优先、重复排队、排队撤销和关闭中作业的延迟释放。</summary>
+    [Fact]
+    public void SharedCompaction_FifoCancellationAndCloseReleaseExactlyOnce()
+    {
+        var pool = new KvSharedCompactionOutputPool(10);
+        int signals = 0;
+        var active = new KvSharedCompactionOutputPool.Request(pool, 6, () => { });
+        var head = new KvSharedCompactionOutputPool.Request(pool, 0, () => { });
+        var tail = new KvSharedCompactionOutputPool.Request(pool, 4, () => signals++);
+        Assert.True(active.TryReserve());
+        Assert.False(head.TryReserve());
+        Assert.False(head.TryReserve());
+        Assert.False(tail.TryReserve());
+        Assert.Equal(2, pool.Waiters);
+        Assert.Equal(1, head.Deferrals);
+        Assert.Equal(10, head.Bytes);
+        head.Close();
+        Assert.Equal(1, signals);
+        Assert.True(tail.TryReserve());
+        Assert.Equal(10, pool.ReservedBytes);
+        Assert.Equal(0, pool.Waiters);
+        active.Close();
+        Assert.Equal(10, pool.ReservedBytes);
+        active.Finish();
+        active.Finish();
+        Assert.Equal(4, pool.ReservedBytes);
+        Assert.False(active.TryReserve());
+        tail.Finish();
+        Assert.Equal(0, pool.ReservedBytes);
+    }
+
+    /// <summary>一个引擎持有全部额度时其他引擎可以刷盘并返回。排队方关闭撤回，剩余作业由释放通知唤醒。</summary>
+    [Fact]
+    public void SharedCompaction_EnginesWithdrawOnDisposeAndResumeAfterPublication()
+    {
+        using var firstLane = new KvLsmBackgroundScheduler(1, 1);
+        using var otherLane = new KvLsmBackgroundScheduler(1, 1);
+        using var ready = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var pool = new KvSharedCompactionOutputPool(8192);
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = otherLane,
+            SharedCompactionPool = pool,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+        };
+        using var first = KvLsmEngine.Open(Path.Combine(_root, "first"), options with
+        {
+            Scheduler = firstLane,
+            TestHook = phase =>
+            {
+                if (phase == KvLsmEnginePhase.CompactionAfterOutputsWritten)
+                {
+                    ready.Set();
+                    if (!finish.Wait(TimeSpan.FromSeconds(15)))
+                        throw new TimeoutException("等待首个合并发布超时。");
+                }
+            },
+        });
+        using var canceled = KvLsmEngine.Open(Path.Combine(_root, "cancel"), options);
+        using var other = KvLsmEngine.Open(Path.Combine(_root, "other"), options);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        void Trigger(KvLsmEngine engine)
+        {
+            engine.Apply([Put("a", "old")], deadline.Token);
+            engine.Flush(deadline.Token);
+            engine.Apply([Put("a", "new")], deadline.Token);
+            engine.Flush(deadline.Token);
+        }
+        try
+        {
+            Trigger(first);
+            Assert.True(ready.Wait(TimeSpan.FromSeconds(5)));
+            Trigger(canceled);
+            DrainScheduler(otherLane);
+            Trigger(other);
+            DrainScheduler(otherLane);
+            Assert.Equal(8192, other.SharedCompactionReservedBytes);
+            Assert.Equal(2, other.SharedCompactionWaiters);
+            Assert.Equal(1, other.SharedCompactionDeferrals);
+            Assert.Equal(0, other.GetStats().CompactionCount);
+            Assert.Equal("new", Text(other.Get("a"u8)!.Value));
+            canceled.Dispose();
+            Assert.Equal(1, pool.Waiters);
+        }
+        finally
+        {
+            finish.Set();
+        }
+        DrainScheduler(firstLane);
+        DrainScheduler(otherLane);
+        Assert.Equal(0, pool.Waiters);
+        Assert.Equal(0, pool.ReservedBytes);
+        Assert.Equal(1, first.GetStats().CompactionCount);
+        Assert.Equal(1, other.GetStats().CompactionCount);
+        Assert.Equal(0, other.BackgroundCompactionOutputRejections);
+        Assert.Equal("new", Text(other.Get("a"u8)!.Value));
+    }
+
+    /// <summary>共享总额小于单作业上限时以总额为准，输出超额后不占用额度。</summary>
+    [Fact]
+    public void SharedCompaction_SmallerPoolCapsOutputAndReleasesAfterRejection()
+    {
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        var pool = new KvSharedCompactionOutputPool(1);
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            MaxBackgroundCompactionOutputBytes = 4096,
+            SharedCompactionPool = pool,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+        };
+        using var engine = KvLsmEngine.Open(_root, options);
+        engine.Apply([Put("a", "old")]);
+        engine.Flush();
+        engine.Apply([Put("a", "new")]);
+        engine.Flush();
+        DrainScheduler(scheduler);
+        Assert.Equal(1, engine.BackgroundCompactionOutputRejections);
+        Assert.Equal(0, pool.ReservedBytes);
+        Assert.Equal(0, pool.Waiters);
+        Assert.Equal("new", Text(engine.Get("a"u8)!.Value));
+        engine.CompactAll();
+        Assert.Equal(1, engine.GetStats().CompactionCount);
+    }
+
     /// <summary>同一作业的第二个 SST 超额时清理全部未发布文件。同版本不重复写，输入改变后重新调度。</summary>
     [Fact]
     public void BackgroundOutputBudget_RejectsAcrossFiles_CleansAndRetriesOnNewVersion()

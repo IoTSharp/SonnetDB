@@ -44,6 +44,11 @@ public sealed partial class TableStore
 
     internal static TableConstraintException MutationTargetChanged(TableSchema schema, SqlTriggerEvent operation)
         => new(TableConstraintException.ConcurrencyConflict, schema.Name,
-            operation == SqlTriggerEvent.Delete ? "delete_target" : "update_target",
+            operation switch
+            {
+                SqlTriggerEvent.Insert => "insert_target",
+                SqlTriggerEvent.Delete => "delete_target",
+                _ => "update_target",
+            },
             $"table '{schema.Name}' 的写入目标在准备期间发生变化，请重新绑定后重试。");
 }

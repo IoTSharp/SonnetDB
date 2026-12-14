@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using SonnetDB.Diagnostics;
 using SonnetDB.Exceptions;
 using SonnetDB.Kv;
+using SonnetDB.Routines;
 using SonnetDB.Sql.Ast;
 using SonnetDB.Sql.Execution;
 
@@ -1324,18 +1325,40 @@ public sealed partial class TableManager : IDisposable
         return affected;
     }
 
+    /// <summary>普通 SQL INSERT 尝试在管理锁外准备独立表批次，提交仍进入原有原子发布流程。</summary>
+    internal int ApplySqlInsert(TableSchema schema, IReadOnlyList<TableRowMutation> mutations,
+        RoutineManager routines, bool includeFinalRows,
+        out IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRow>> finalRows)
+    {
+        var byTable = new Dictionary<TableObjectName, IReadOnlyList<TableRowMutation>>(TableObjectName.ExactComparer)
+        {
+            [schema.ObjectName] = mutations,
+        };
+        TableStore.InsertPreparation? insert = null;
+        if (SqlTransactionContext.Current is null && mutations.Count != 0
+            && schema.PrimaryKey.Count != 0 && schema.AutoIncrementColumn is null
+            && schema.Indexes.Count == 0 && schema.ForeignKeys.Count == 0 && schema.CheckConstraints.Count == 0
+            && !_catalog.IsForeignKeyPrincipal(schema.ObjectName) && TemporaryManager(schema.ObjectName) is null)
+        {
+            var store = Open(schema.ObjectName);
+            insert = store.PrepareInsertBeforePublication(schema, mutations, routines);
+        }
+        return ApplyTransactionCore(byTable, null, includeFinalRows, out finalRows, insert);
+    }
+
     private int ApplyTransactionCore(
         IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRowMutation>> mutationsByTable,
         CascadeDeleteExecutionMetrics? metrics,
         bool includeFinalRows,
-        out IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRow>> finalRows)
+        out IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRow>> finalRows,
+        TableStore.InsertPreparation? insert = null)
     {
         ArgumentNullException.ThrowIfNull(mutationsByTable);
         if (TemporaryMutationManager(mutationsByTable) is { } temporary)
             return temporary.ApplyTransactionCore(mutationsByTable, metrics, includeFinalRows, out finalRows);
         IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRow>> rows = _emptyFinalRows;
         int affected = TableLockOperation.Run(RowLocks, () =>
-            ApplyTransactionCoreLocked(mutationsByTable, metrics, includeFinalRows, out rows));
+            ApplyTransactionCoreLocked(mutationsByTable, metrics, includeFinalRows, out rows, insert));
         finalRows = rows;
         return affected;
     }
@@ -1344,7 +1367,8 @@ public sealed partial class TableManager : IDisposable
         IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRowMutation>> mutationsByTable,
         CascadeDeleteExecutionMetrics? metrics,
         bool includeFinalRows,
-        out IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRow>> finalRows)
+        out IReadOnlyDictionary<TableObjectName, IReadOnlyList<TableRow>> finalRows,
+        TableStore.InsertPreparation? insert)
     {
         ArgumentNullException.ThrowIfNull(mutationsByTable);
         if (mutationsByTable.Count == 0)
@@ -1358,6 +1382,15 @@ public sealed partial class TableManager : IDisposable
         {
             SonnetDbMeter.RecordTableManagerLockWait(lockWait);
             ThrowIfDisposed();
+            if (insert is not null)
+            {
+                SqlExecutor.ThrowIfCancellationRequested();
+                TableObjectName name = insert.Schema.ObjectName;
+                if (!ReferenceEquals(_catalog.TryGet(name), insert.Schema)
+                    || !ReferenceEquals(_stores.GetValueOrDefault(name), insert.Store)
+                    || insert.Routines.FindTriggers(name.Name, SqlTriggerEvent.Insert).Count != 0)
+                    throw TableStore.MutationTargetChanged(insert.Schema, SqlTriggerEvent.Insert);
+            }
             // 在准备 batch 之前展开 ON DELETE CASCADE：递归把所有引用了被删父行的级联子行加入待删队列，
             // 这样后续 ValidatePrincipalDeletesLocked 看到子行已被该事务删除，不会误报外键违反。
             var expandedMutations = ExpandCascadeDeletesLocked(mutationsByTable, metrics);
@@ -1392,13 +1425,22 @@ public sealed partial class TableManager : IDisposable
                     Monitor.Enter(store.SynchronizationRoot);
                     lockedStores.Add(store);
                 }
-                var lockedMutations = new Dictionary<TableObjectName, IReadOnlyList<TableRowMutation>>(TableObjectName.ExactComparer);
-                foreach (var (tableName, mutations) in expandedMutations)
-                    lockedMutations.Add(tableName, _stores[tableName].PrepareLockingMutations(mutations));
-                foreach (var (tableName, mutations) in lockedMutations)
+                var batch = insert?.Store.RecheckInsertLocked(insert);
+                if (insert is not null && batch is not null && expandedMutations.Count == 1
+                    && !_catalog.IsForeignKeyPrincipal(insert.Schema.ObjectName))
                 {
-                    var store = _stores[tableName];
-                    prepared.Add(tableName, (store, store.PrepareBatch(mutations)));
+                    prepared.Add(insert.Schema.ObjectName, (insert.Store, batch));
+                }
+                else
+                {
+                    var lockedMutations = new Dictionary<TableObjectName, IReadOnlyList<TableRowMutation>>(TableObjectName.ExactComparer);
+                    foreach (var (tableName, mutations) in expandedMutations)
+                        lockedMutations.Add(tableName, _stores[tableName].PrepareLockingMutations(mutations));
+                    foreach (var (tableName, mutations) in lockedMutations)
+                    {
+                        var store = _stores[tableName];
+                        prepared.Add(tableName, (store, store.PrepareBatch(mutations)));
+                    }
                 }
                 ValidateCheckConstraintsLocked(prepared);
                 ValidateForeignKeysLocked(prepared);

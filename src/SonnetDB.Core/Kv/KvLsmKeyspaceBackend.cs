@@ -125,6 +125,7 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
             Scheduler = KvLsmBackgroundScheduler.Shared,
             CompactionPauseReason = new KvLsmCompactionThrottle(options).GetReason,
             MaxBackgroundCompactionOutputBytes = options.MaxBackgroundCompactionOutputBytes,
+            SharedCompactionPool = options.SharedCompactionPool,
         };
 
     /// <summary>打开（或创建）独立 LSM 引擎，并确保目录带有独立布局标记（降级防线）。调用方已持有目录生命周期租约。</summary>

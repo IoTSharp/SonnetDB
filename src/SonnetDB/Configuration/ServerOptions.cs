@@ -71,6 +71,9 @@ public sealed class ServerOptions
     /// </summary>
     public int MetricsTickSeconds { get; set; } = 5;
 
+    /// <summary>新刷盘及合并时按 Unix 零点对齐的块窗口宽度，当前单位为毫秒。默认 0 关闭。</summary>
+    public long TimeSeriesBlockWindowWidth { get; set; }
+
     /// <summary>
     /// REST 与 frame-http2 SQL 请求的数据库级并发准入配置。
     /// </summary>
@@ -184,6 +187,9 @@ public sealed class KvStorageOptions
 
     /// <summary>一次后台 KV 合并允许写出的 SST 文件总字节数。默认 0 关闭。超限时放弃该批输出并保留原输入。</summary>
     public long MaxBackgroundCompactionOutputBytes { get; set; }
+
+    /// <summary>同一注册表下后台合并作业可同时预留的 SST 输出总字节数。默认 0 关闭。</summary>
+    public long MaxSharedBackgroundCompactionOutputBytes { get; set; }
 
     /// <summary>
     /// 同一数据库物理 KV 读等待队列最大长度，默认 64；超出后请求快速失败，避免无界堆积。

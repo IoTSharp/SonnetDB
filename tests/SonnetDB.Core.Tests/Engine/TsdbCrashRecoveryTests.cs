@@ -1,6 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using SonnetDB.Catalog;
 using SonnetDB.Engine;
+using SonnetDB.Engine.Compaction;
 using SonnetDB.Exceptions;
 using SonnetDB.Memory;
 using SonnetDB.Model;
@@ -56,6 +57,85 @@ public sealed class TsdbCrashRecoveryTests : IDisposable
         Point.Create(measurement, timestamp,
             new Dictionary<string, string> { ["host"] = host },
             new Dictionary<string, FieldValue> { ["v"] = FieldValue.FromDouble(value) });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BlockWindow_PartialEncodingOrRenameFailure_ReplaysWholeFlushExactlyOnce(bool afterRename)
+    {
+        int blocks = 0;
+        var writer = new SegmentWriterOptions
+        {
+            FsyncOnCommit = false,
+            BlockWindowWidth = 10L,
+            FailAt = _ =>
+            {
+                if (++blocks == 2 && !afterRename)
+                    throw new IOException("第二个窗口编码失败。");
+            },
+            PostRenameAction = () => throw new IOException("段已重命名，检查点尚未发布。"),
+        };
+        var db = Tsdb.Open(MakeOptions(writer));
+        try
+        {
+            db.Write(MakePoint("cpu", 9L, "srv1", 1));
+            db.Write(MakePoint("cpu", 10L, "srv1", 2));
+            Assert.Throws<IOException>(() => db.FlushNow());
+            Assert.Equal(2, blocks);
+            Assert.Equal(afterRename, File.Exists(TsdbPaths.SegmentPath(_tempDir, 1L)));
+        }
+        finally
+        {
+            db.CrashSimulationCloseWal();
+        }
+
+        using var recovered = Tsdb.Open(MakeOptions());
+        var series = Assert.Single(recovered.Catalog.Snapshot());
+        var points = recovered.Query.Execute(new PointQuery(series.Id, "v", TimeRange.All)).ToArray();
+        Assert.Equal([9L, 10L], points.Select(p => p.Timestamp));
+        Assert.Equal([1d, 2d], points.Select(p => p.Value.AsDouble()));
+    }
+
+    [Fact]
+    public void BlockWindow_ReopenOldSegmentFlushAndCompactPreservesSingleSegmentPublication()
+    {
+        var options = MakeOptions() with
+        {
+            BackgroundFlush = new BackgroundFlushOptions { Enabled = false },
+            Compaction = new CompactionPolicy { Enabled = false },
+        };
+        using (var original = Tsdb.Open(options))
+        {
+            original.Write(MakePoint("cpu", 9L, "srv1", 1));
+            original.Write(MakePoint("cpu", 20L, "srv1", 2));
+            original.FlushNow();
+            Assert.Single(Assert.Single(original.Segments.Readers).Blocks);
+        }
+
+        var split = options with { SegmentWriterOptions = options.SegmentWriterOptions with { BlockWindowWidth = 10L } };
+        using (var db = Tsdb.Open(split))
+        {
+            Assert.Single(Assert.Single(db.Segments.Readers).Blocks);
+            db.Write(MakePoint("cpu", 19L, "srv1", 3));
+            db.Write(MakePoint("cpu", 8L, "srv1", 4));
+            db.FlushNow();
+            Assert.Equal(2, db.Segments.SegmentCount);
+            Assert.Equal([1, 2], db.Segments.Readers.Select(r => r.BlockCount).Order());
+            using var compaction = new CompactionWorker(db, new CompactionPolicy { MinTierSize = 2 });
+            compaction.RunOnce();
+            Assert.Null(compaction.LastError);
+            var merged = Assert.Single(db.Segments.Readers);
+            Assert.Equal([2, 1, 1], merged.Blocks.Select(b => b.Count));
+            Assert.All(merged.Blocks, b => Assert.Equal(b.MinTimestamp / 10, b.MaxTimestamp / 10));
+        }
+
+        using var reopened = Tsdb.Open(options);
+        var id = Assert.Single(reopened.Catalog.Snapshot()).Id;
+        Assert.Equal(3, Assert.Single(reopened.Segments.Readers).BlockCount);
+        var points = reopened.Query.Execute(new PointQuery(id, "v", TimeRange.All)).ToArray();
+        Assert.Equal([8L, 9L, 19L, 20L], points.Select(p => p.Timestamp));
+        Assert.Equal([4d, 1d, 3d, 2d], points.Select(p => p.Value.AsDouble()));
+    }
 
     private static IReadOnlyList<WalRecord> ReadAllWalRecords(string rootDirectory)
     {

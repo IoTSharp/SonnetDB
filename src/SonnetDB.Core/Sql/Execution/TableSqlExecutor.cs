@@ -604,24 +604,18 @@ internal static partial class TableSqlExecutor
             .Select(static values => new TableRowMutation(PrimaryKeyValues: null, values))
             .ToList();
 
-        var mutationsByTable = new Dictionary<TableObjectName, IReadOnlyList<TableRowMutation>>(TableObjectName.ExactComparer)
-        {
-            [schema.ObjectName] = mutations,
-        };
+        int inserted = tsdb.Tables.ApplySqlInsert(schema, mutations, tsdb.Routines,
+            returningColumns.Length != 0, out var finalRowsByTable);
         if (returningColumns.Length == 0)
-        {
-            int inserted = tsdb.Tables.ApplyTransaction(mutationsByTable);
             return new InsertExecutionResult(schema.Name, inserted);
-        }
 
-        int insertedWithRows = tsdb.Tables.ApplyTransaction(mutationsByTable, out var finalRowsByTable);
         if (!finalRowsByTable.TryGetValue(schema.ObjectName, out var finalRows))
             throw new InvalidOperationException($"table '{schema.Name}' 的 INSERT 提交结果缺少最终行。");
 
         var insertedRows = finalRows
             .Select(static row => row.Values.ToArray())
             .ToArray();
-        return CreateInsertResult(schema.Name, insertedWithRows, returningColumns, insertedRows);
+        return CreateInsertResult(schema.Name, inserted, returningColumns, insertedRows);
     }
 
     private static InsertExecutionResult ExecuteInsertOnConflict(

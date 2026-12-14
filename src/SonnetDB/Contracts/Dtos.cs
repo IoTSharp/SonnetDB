@@ -341,6 +341,15 @@ public sealed record KvDiagnosticsResponse(
 {
     /// <summary>本次打开后因后台合并输出超限而放弃的作业数。共享 LSM 按整个实例统计。</summary>
     public long BackgroundCompactionOutputRejections { get; init; }
+
+    /// <summary>共享池当前预留的合并输出字节数，仅服务器管理员可见。</summary>
+    public long? SharedCompactionReservedBytes { get; init; }
+
+    /// <summary>等待共享池额度的引擎数，仅服务器管理员可见。</summary>
+    public int? SharedCompactionWaiters { get; init; }
+
+    /// <summary>当前引擎因共享池额度不足而延后合并的累计次数。</summary>
+    public long SharedCompactionDeferrals { get; init; }
 }
 
 /// <summary>KV 诊断请求。</summary>

@@ -104,6 +104,32 @@ public sealed record KvOptions
     /// </summary>
     public long MaxBackgroundCompactionOutputBytes { get; init; }
 
+    /// <summary>
+    /// 共用本组选项的后台合并作业的临时 SST 输出预留总上限，0 关闭。未指定单作业上限时一次只执行一个输出作业。
+    /// 使用 <c>with</c> 且未改变总上限时共享原额度。独立创建的选项各自持有额度。
+    /// </summary>
+    public long MaxSharedBackgroundCompactionOutputBytes
+    {
+        get => _sharedOutputLimit.Bytes;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            if (value != _sharedOutputLimit.Bytes)
+                _sharedOutputLimit = new SharedOutputLimit(value);
+        }
+    }
+
+    private readonly SharedOutputLimit _sharedOutputLimit;
+    internal Lsm.KvSharedCompactionOutputPool? SharedCompactionPool => _sharedOutputLimit.Pool;
+
+    // KvOptions 是值记录。只用配置值参与相等性和哈希计算，排队与占用变化不能改变它的值语义。
+    private readonly record struct SharedOutputLimit(long Bytes)
+    {
+        internal Lsm.KvSharedCompactionOutputPool? Pool { get; } = Bytes > 0 ? new(Bytes) : null;
+        public bool Equals(SharedOutputLimit other) => Bytes == other.Bytes;
+        public override int GetHashCode() => Bytes.GetHashCode();
+    }
+
     /// <summary>物理 KV 请求读等待许可的最长毫秒数，默认 5 秒；必须非负且有限。</summary>
     public int StateReadWaitTimeoutMilliseconds { get; init; } = KvDiskReadBudget.DefaultReadWaitTimeoutMilliseconds;
 

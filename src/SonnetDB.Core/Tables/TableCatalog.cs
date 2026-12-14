@@ -233,7 +233,17 @@ public sealed partial class TableCatalog
             MutationGuard?.Invoke(schema.Name, operation);
     }
 
+    // INSERT 准备与提交复核均使用同一版目录维护的入站外键集合，避免每批扫描全部表。
+    internal bool IsForeignKeyPrincipal(TableObjectName name)
+        => Volatile.Read(ref _snapshot).ForeignKeyPrincipals.Contains(name);
+
     private sealed record CatalogSnapshot(
         FrozenDictionary<TableObjectName, TableSchema> Exact,
-        FrozenDictionary<TableObjectName, TableSchema?> Unquoted);
+        FrozenDictionary<TableObjectName, TableSchema?> Unquoted)
+    {
+        internal HashSet<TableObjectName> ForeignKeyPrincipals { get; } = Exact.Values
+            .SelectMany(static table => table.ForeignKeys)
+            .Select(static foreignKey => foreignKey.PrincipalObjectName)
+            .ToHashSet(TableObjectName.ExactComparer);
+    }
 }

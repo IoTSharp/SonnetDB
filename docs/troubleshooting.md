@@ -56,6 +56,14 @@ REST SQL、Frame 查询与写入、REST 和 Frame 存储过程统一先取得 SQ
 
 通过 `POST /v1/db/{db}/kv/{keyspace}/diagnostics` 读取 `backgroundCompactionOutputRejections`，请求体可用 `{"topHotKeys":0}`。该值从本次打开开始计数，共享引擎按整个实例统计。持续拒绝可能导致 L0 文件积压和写入超时。应核对可用空间与单次合并规模，再调整配置。手动合并须另行评估所需空间。
 
+### 跨引擎共享合并输出预算
+
+`SonnetDBServer:Kv:MaxSharedBackgroundCompactionOutputBytes` 默认为 0，正值开启。负值拒绝启动。Server 在同一注册表共用一份 KV 配置。嵌入式宿主可以复用同一个 `KvOptions`，保留共享上限的 `with` 副本沿用同一个池，单独构造的配置各有自己的池。
+
+需要写 SST 的后台合并按共享上限和单作业上限中较小的值预留额度。只设置共享上限时，一个作业会独占该池。若共享上限是 1 GiB，单作业上限是 256 MiB，该池至多容纳四个同时预留的作业，实际并行数还取决于调度器。额度不足时按 FIFO 排队并让出工作线程。作业退出后释放额度。输入、旧文件、WAL、普通刷盘和手动合并另计。
+
+KV 诊断中的 `sharedCompactionDeferrals` 表示本引擎因额度不足进入等待的累计次数。服务器管理员还可查看 `sharedCompactionReservedBytes` 和 `sharedCompactionWaiters`。预留量与实际写出的字节数分别计算。
+
 ## SQL 内部资源预算
 
 `SqlHttpAdmission` 控制进入数据库的 HTTP/Frame SQL 请求数；`SqlExecution` 控制每个数据库实例内部的阻塞算子内存和查询内部 worker。两者不是同一个并发旋钮，不能通过无限增加内部 worker 代替请求排队治理。

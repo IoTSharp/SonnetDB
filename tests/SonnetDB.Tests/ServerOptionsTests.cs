@@ -8,6 +8,30 @@ namespace SonnetDB.Tests;
 
 public sealed class ServerOptionsTests
 {
+    /// <summary>时间窗口和跨引擎合并预算默认关闭，拒绝负数，独立保留长整型配置。</summary>
+    [Fact]
+    public void Bind_BlockWindowsAndSharedOutput_ValidateIndependentLimits()
+    {
+        const string width = "SonnetDBServer:TimeSeriesBlockWindowWidth";
+        const string pool = "SonnetDBServer:Kv:MaxSharedBackgroundCompactionOutputBytes";
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var defaults = ServerOptionsBinder.Bind(config);
+        Assert.Equal(0, defaults.TimeSeriesBlockWindowWidth);
+        Assert.Equal(0, defaults.Kv.MaxSharedBackgroundCompactionOutputBytes);
+        config[width] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[width] = "3600000";
+        config[pool] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[pool] = "4294967296";
+        config["SonnetDBServer:Kv:MaxBackgroundCompactionOutputBytes"] = "536870912";
+        var options = ServerOptionsBinder.Bind(config);
+        Assert.Equal(3_600_000L, options.TimeSeriesBlockWindowWidth);
+        var core = SonnetDbServiceRegistration.CreateKvOptions(options.Kv);
+        Assert.Equal(4_294_967_296L, core.MaxSharedBackgroundCompactionOutputBytes);
+        Assert.Equal(536_870_912L, core.MaxBackgroundCompactionOutputBytes);
+    }
+
     [Fact]
     public void Bind_MeasurementSchemaPolicy_PreservesLimitsAndNameOverrides()
     {

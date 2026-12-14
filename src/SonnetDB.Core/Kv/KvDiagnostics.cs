@@ -32,6 +32,15 @@ public sealed record KvDiagnostics(
 {
     /// <summary>本次打开后因后台合并输出超限而放弃的作业次数。共享 LSM 的计数属于整个实例。</summary>
     public long BackgroundCompactionOutputRejections { get; init; }
+
+    /// <summary>同一共享池内的后台合并作业已预留的总字节数。</summary>
+    public long SharedCompactionReservedBytes { get; init; }
+
+    /// <summary>同一共享池内等待后台合并输出额度的引擎数量。</summary>
+    public int SharedCompactionWaiters { get; init; }
+
+    /// <summary>本次打开后本 LSM 引擎因共享额度不足而首次入队的累计次数，重复调度不重复计数。</summary>
+    public long SharedCompactionDeferrals { get; init; }
 }
 
 public sealed partial class KvKeyspace

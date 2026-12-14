@@ -20,6 +20,24 @@ public sealed record SegmentWriterOptions
     /// </summary>
     public int MaxPointsPerBlock { get; init; } = 65_536;
 
+    private readonly long _blockWindowWidth;
+
+    /// <summary>
+    /// 新写入和合并生成的数据块的固定窗口宽度，单位与时间戳相同，当前为毫秒。
+    /// 默认 0 关闭按窗口切块。正值以 Unix 零点对齐，每块仍受 <see cref="MaxPointsPerBlock"/> 限制。
+    /// 一次刷盘仍生成一个段，旧段保持可读。窗口越小，块索引及每块附加元数据的开销可能越大。
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">宽度小于零。</exception>
+    public long BlockWindowWidth
+    {
+        get => _blockWindowWidth;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value, nameof(BlockWindowWidth));
+            _blockWindowWidth = value;
+        }
+    }
+
     /// <summary>
     /// 时间戳载荷编码方式：
     /// <list type="bullet">

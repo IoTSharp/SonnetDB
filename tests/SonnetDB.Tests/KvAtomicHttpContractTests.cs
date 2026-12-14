@@ -37,8 +37,20 @@ public sealed class KvAtomicHttpContractTests(KvAtomicHttpContractFixture fixtur
         using var document = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token));
         var root = document.RootElement;
         Assert.Equal(0L, root.GetProperty("backgroundCompactionOutputRejections").GetInt64());
+        Assert.Equal(0L, root.GetProperty("sharedCompactionReservedBytes").GetInt64());
+        Assert.Equal(0, root.GetProperty("sharedCompactionWaiters").GetInt32());
+        Assert.Equal(0L, root.GetProperty("sharedCompactionDeferrals").GetInt64());
         Assert.Equal(1, root.GetProperty("activeKeys").GetInt32());
         Assert.Equal(0, root.GetProperty("hotKeys").GetArrayLength());
+
+        using var reader = fixture.CreateClient(KvAtomicHttpContractFixture.ReadOnlyToken);
+        using var readBody = JsonContent.Create(new KvDiagnosticsRequest(0), ServerJsonContext.Default.KvDiagnosticsRequest);
+        using var readResponse = await reader.PostAsync(Route(keyspace, "diagnostics"), readBody, deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, readResponse.StatusCode);
+        using var readResult = System.Text.Json.JsonDocument.Parse(await readResponse.Content.ReadAsByteArrayAsync(deadline.Token));
+        Assert.False(readResult.RootElement.TryGetProperty("sharedCompactionReservedBytes", out _));
+        Assert.False(readResult.RootElement.TryGetProperty("sharedCompactionWaiters", out _));
+        Assert.Equal(0L, readResult.RootElement.GetProperty("sharedCompactionDeferrals").GetInt64());
     }
 
     /// <summary>无效参数稳定返回 bad_request，保留请求关联头且不写入或消耗版本。</summary>

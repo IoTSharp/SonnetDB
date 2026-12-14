@@ -4,6 +4,7 @@ using System.IO.Hashing;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using SonnetDB.Engine;
 using SonnetDB.Memory;
 using SonnetDB.Model;
 using SonnetDB.Storage.Format;
@@ -221,7 +222,16 @@ public sealed class SegmentWriter
                     for (int start = 0; start < points.Length;)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        EnsureBlockIndexRoom(indexEntries.Count);
                         int count = Math.Min(_options.MaxPointsPerBlock, points.Length - start);
+                        if (_options.BlockWindowWidth > 0 && count > 1)
+                        {
+                            // 桶快照已按时间稳定排序。首点必在本窗内，每次至少前进一个点，不枚举空窗。
+                            var candidate = points.Span.Slice(start, count);
+                            long end = TimePartitionWindow.Locate(candidate[0].Timestamp, _options.BlockWindowWidth).ToInclusive;
+                            if (candidate[^1].Timestamp > end)
+                                count = MemTableSeries.UpperBound(candidate, end, 1);
+                        }
                         ReadOnlyMemory<DataPoint> blockPoints = points.Slice(start, count);
                         start += count;
 
@@ -360,6 +370,13 @@ public sealed class SegmentWriter
 
     // ── 私有辅助 ──────────────────────────────────────────────────────────────
 
+    // 读取器一次读取整个索引，超出其 Int32 字节上限的文件不得发布。
+    internal static void EnsureBlockIndexRoom(int existingBlockCount)
+    {
+        if (existingBlockCount >= int.MaxValue / FormatSizes.BlockIndexEntrySize)
+            throw new InvalidOperationException("段索引将超过读取器的字节上限，请增大块窗口宽度或减少单次刷盘点数。");
+    }
+
     /// <summary>
     /// 把已编码的时间戳载荷连同字段名/值载荷写入流，并构造对应的 BlockHeader 与 BlockIndexEntry。
     /// </summary>
@@ -421,10 +438,13 @@ public sealed class SegmentWriter
             int fieldNameHash = FieldNameHash.Compute(fieldNameSpan);
 
             int blockLength = FormatSizes.BlockHeaderSize + fieldNameSpan.Length + tsSpan.Length + valSpan.Length;
+            // 桶可能因点数或时间边界拆成多个块，块头和块索引必须描述本次实际写出的有序切片。
+            long blockMinTs = points.Span[0].Timestamp;
+            long blockMaxTs = points.Span[^1].Timestamp;
             var bh = BlockHeader.CreateNew(
                 seriesId: bucket.Key.SeriesId,
-                min: bucket.MinTimestamp,
-                max: bucket.MaxTimestamp,
+                min: blockMinTs,
+                max: blockMaxTs,
                 count: points.Length,
                 fieldType: bucket.FieldType,
                 fieldNameLen: fieldNameSpan.Length,
@@ -459,15 +479,15 @@ public sealed class SegmentWriter
             bs.Write(tsSpan);
             bs.Write(valSpan);
 
-            if (bucket.MinTimestamp < segMinTs) segMinTs = bucket.MinTimestamp;
-            if (bucket.MaxTimestamp > segMaxTs) segMaxTs = bucket.MaxTimestamp;
+            if (blockMinTs < segMinTs) segMinTs = blockMinTs;
+            if (blockMaxTs > segMaxTs) segMaxTs = blockMaxTs;
 
             int blockIndex = indexEntries.Count;
             indexEntries.Add(new BlockIndexEntry
             {
                 SeriesId = bucket.Key.SeriesId,
-                MinTimestamp = bucket.MinTimestamp,
-                MaxTimestamp = bucket.MaxTimestamp,
+                MinTimestamp = blockMinTs,
+                MaxTimestamp = blockMaxTs,
                 FileOffset = blockOffset,
                 BlockLength = blockLength,
                 FieldNameHash = fieldNameHash,

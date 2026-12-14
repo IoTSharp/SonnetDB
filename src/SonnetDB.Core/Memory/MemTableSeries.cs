@@ -582,7 +582,7 @@ public sealed class MemTableSeries
         return lo;
     }
 
-    private static int UpperBound(ReadOnlySpan<DataPoint> sorted, long timestamp, int start)
+    internal static int UpperBound(ReadOnlySpan<DataPoint> sorted, long timestamp, int start)
     {
         int lo = start;
         int hi = sorted.Length;
