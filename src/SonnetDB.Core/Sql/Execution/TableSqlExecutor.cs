@@ -3011,7 +3011,7 @@ internal static partial class TableSqlExecutor
             return false;
 
         rows = plan.UsesPrimaryKey
-            ? store.GetByEncodedPrimaryKeys(plan.LookupKeys)
+            ? store.GetByEncodedPrimaryKeys(schema, plan.LookupKeys)
             : store.GetByEncodedIndexPrefixes(
                 plan.Index!,
                 plan.LookupKeys,
@@ -3019,7 +3019,7 @@ internal static partial class TableSqlExecutor
         return true;
     }
 
-    /// <summary>识别单列主键，或复合索引“连续等值前缀 + 下一列 IN”，并完成键值转换。</summary>
+    /// <summary>识别完整主键批量点查或二级索引的连续等值前缀加下一列 IN，并完成键值转换。</summary>
     internal static bool TryChooseInAccessPlan(
         TableSchema schema,
         SqlExpression? where,
@@ -3064,6 +3064,17 @@ internal static partial class TableSqlExecutor
         IReadOnlyList<object?> equalityPrefixValues = [];
         bool usesPrimaryKey = schema.PrimaryKey.Count == 1
             && string.Equals(schema.PrimaryKey[0], column.Name, StringComparison.Ordinal);
+        Dictionary<string, SqlExpression>? equalityByColumn = null;
+        // 仅当末列为 IN 且其余主键列全部精确绑定时，每个候选值才对应一个完整物理键。
+        if (schema.PrimaryKey.Count > 1
+            && string.Equals(schema.PrimaryKey[^1], column.Name, StringComparison.Ordinal))
+        {
+            equalityCollectionTestHook?.Invoke();
+            if (!TryCollectEqualityExpressions(where, allowNonEquality: true, out equalityByColumn))
+                equalityByColumn.Clear();
+            usesPrimaryKey = TryBindPrimaryKeyPrefix(
+                schema, equalityByColumn, schema.PrimaryKey.Count - 1, out equalityPrefixValues);
+        }
         if (!usesPrimaryKey)
         {
             int bestMatchedColumns = 0;
@@ -3101,9 +3112,12 @@ internal static partial class TableSqlExecutor
 
             if (hasPrefixedIndexCandidate)
             {
-                equalityCollectionTestHook?.Invoke();
-                if (!TryCollectEqualityExpressions(where, allowNonEquality: true, out var equalityByColumn))
-                    equalityByColumn.Clear();
+                if (equalityByColumn is null)
+                {
+                    equalityCollectionTestHook?.Invoke();
+                    if (!TryCollectEqualityExpressions(where, allowNonEquality: true, out equalityByColumn))
+                        equalityByColumn.Clear();
+                }
 
                 foreach (TableIndex candidate in schema.Indexes)
                 {
@@ -3211,7 +3225,6 @@ internal static partial class TableSqlExecutor
 
             byte[] encoded = EncodeInLookupKey(
                 schema,
-                column,
                 index,
                 usesPrimaryKey,
                 equalityPrefixValues,
@@ -3264,17 +3277,15 @@ internal static partial class TableSqlExecutor
     /// <summary>为主键或二级索引点查生成稳定去重键。</summary>
     private static byte[] EncodeInLookupKey(
         TableSchema schema,
-        TableColumn column,
         TableIndex? index,
         bool usesPrimaryKey,
         IReadOnlyList<object?> equalityPrefixValues,
         object value)
     {
-        if (usesPrimaryKey)
-            return TableKeyCodec.EncodePrimaryKeyValues(schema, [value]);
-
         object?[] lookupValues = BuildInLookupValues(equalityPrefixValues, value);
-        return TableIndexCodec.EncodeLookupPrefix(index!, lookupValues, schema)!;
+        return usesPrimaryKey
+            ? TableKeyCodec.EncodePrimaryKeyValues(schema, lookupValues)
+            : TableIndexCodec.EncodeLookupPrefix(index!, lookupValues, schema)!;
     }
 
     /// <summary>把已绑定的索引等值前缀和一个 IN 值组合为连续物理查找键。</summary>
@@ -4077,7 +4088,7 @@ internal static partial class TableSqlExecutor
         if (plan.InPlan is { } inPlan)
         {
             IReadOnlyList<TableRow> rows = inPlan.UsesPrimaryKey
-                ? store.GetByEncodedPrimaryKeys(inPlan.LookupKeys, candidateLimit)
+                ? store.GetByEncodedPrimaryKeys(schema, inPlan.LookupKeys, candidateLimit)
                 : store.GetByEncodedIndexPrefixes(
                     inPlan.Index!,
                     inPlan.LookupKeys,
@@ -5145,9 +5156,8 @@ internal static partial class TableSqlExecutor
         if (where is null)
             return false;
 
-        string inColumnName = plan.UsesPrimaryKey
-            ? schema.PrimaryKey[0]
-            : plan.Index!.Columns[plan.EqualityPrefixValues.Count];
+        var keyColumns = plan.UsesPrimaryKey ? schema.PrimaryKey : plan.Index!.Columns;
+        string inColumnName = keyColumns[plan.EqualityPrefixValues.Count];
         var matchedPrefix = new bool[plan.EqualityPrefixValues.Count];
         bool matchedIn = false;
 
@@ -5170,13 +5180,13 @@ internal static partial class TableSqlExecutor
                 return false;
 
             var (identifier, expression) = NormalizeIdentifierComparison(equality);
-            if (identifier is null || expression is null || plan.UsesPrimaryKey)
+            if (identifier is null || expression is null)
                 return false;
 
             int prefixIndex = -1;
             for (int index = 0; index < plan.EqualityPrefixValues.Count; index++)
             {
-                if (string.Equals(plan.Index!.Columns[index], identifier.Name, StringComparison.Ordinal))
+                if (string.Equals(keyColumns[index], identifier.Name, StringComparison.Ordinal))
                 {
                     prefixIndex = index;
                     break;
@@ -5187,7 +5197,7 @@ internal static partial class TableSqlExecutor
 
             TableColumn column = schema.TryGetColumn(identifier.Name)
                 ?? throw new InvalidOperationException(
-                    $"索引 '{plan.Index!.Name}' 引用了未知列 '{identifier.Name}'。");
+                    $"索引 '{plan.Index?.Name ?? "primary"}' 引用了未知列 '{identifier.Name}'。");
             if (!CanUseIndexEqualityLookup(column, expression))
                 return false;
 
@@ -5346,11 +5356,22 @@ internal static partial class TableSqlExecutor
             out var equalityByColumn))
             return false;
 
-        var values = new object?[schema.PrimaryKey.Count];
         if (!allowExtraPredicates && equalityByColumn.Count != schema.PrimaryKey.Count)
             return false;
 
-        for (int i = 0; i < schema.PrimaryKey.Count; i++)
+        return TryBindPrimaryKeyPrefix(schema, equalityByColumn, schema.PrimaryKey.Count, out keyValues);
+    }
+
+    /// <summary>按主键列顺序无损绑定等值前缀。缺列、空值或转换不安全时交回其他访问路径。</summary>
+    private static bool TryBindPrimaryKeyPrefix(
+        TableSchema schema, Dictionary<string, SqlExpression> equalityByColumn, int count,
+        out IReadOnlyList<object?> keyValues)
+    {
+        keyValues = [];
+        if (equalityByColumn.Count < count)
+            return false;
+        var values = new object?[count];
+        for (int i = 0; i < count; i++)
         {
             var keyColumnName = schema.PrimaryKey[i];
             if (!equalityByColumn.TryGetValue(keyColumnName, out var expression))

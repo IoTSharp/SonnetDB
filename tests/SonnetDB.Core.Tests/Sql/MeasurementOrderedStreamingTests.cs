@@ -159,6 +159,99 @@ public sealed class MeasurementOrderedStreamingTests : IDisposable
     }
 
     [Fact]
+    public void SparseProjection_OneMillisecondMatchesFieldAndCountAfterReopen()
+    {
+        const long timestamp = 1_796_817_587_814;
+        using (var db = Open())
+        {
+            Write(db, timestamp - 1, "a", 1, null);
+            Write(db, timestamp, "a", null, 20);
+            Write(db, timestamp + 1, "a", 3, null);
+            Verify(db);
+            db.FlushNow();
+            Verify(db);
+        }
+
+        using var reopened = Tsdb.Open(new TsdbOptions { RootDirectory = _root });
+        Verify(reopened);
+
+        static void Verify(Tsdb database)
+        {
+            const string range = " FROM cpu WHERE time >= 1796817587814 AND time < 1796817587815";
+            IReadOnlyList<object?> SingleRow(string columns)
+                => Assert.Single(Assert.IsType<SelectExecutionResult>(
+                    SqlExecutor.Execute(database, "SELECT " + columns + range + " LIMIT 10")).Rows);
+
+            Assert.Equal(1L, SingleRow("count(*)")[0]);
+            Assert.Equal(new object?[] { timestamp, 20L }, SingleRow("time, count"));
+            Assert.Equal(new object?[] { timestamp }, SingleRow("time"));
+            Assert.Equal(new object?[] { "a" }, SingleRow("host"));
+        }
+    }
+
+    [Fact]
+    public void SparseProjection_UsesAllFieldsOncePerSeriesWithoutChangingFieldSelection()
+    {
+        using var db = Open();
+        Write(db, 100, "a", 1, null);
+        Write(db, 200, "a", null, 2);
+        Write(db, 300, "a", 3, 3);
+        db.FlushNow();
+        Write(db, 200, "b", null, 4);
+        Write(db, 300, "a", null, 5);
+        Write(db, 400, "a", 6, null);
+        Assert.True(db.Delete("cpu", new Dictionary<string, string> { ["host"] = "a" }, "usage", 400, 400));
+
+        IReadOnlyList<IReadOnlyList<object?>> Rows(string sql, SqlExecutionOptions? options = null)
+            => Assert.IsType<SelectExecutionResult>(
+                SqlExecutor.Execute(db, null, sql, null, null, options ?? SqlExecutionOptions.Default)).Rows;
+
+        Assert.Equal(4L, Assert.Single(Rows("SELECT count(*) FROM cpu"))[0]);
+        Assert.Equal([100L, 200L, 200L, 300L], Rows("SELECT time FROM cpu")
+            .Select(row => Assert.IsType<long>(row[0])).Order());
+        Assert.Equal([100L, 300L], Rows("SELECT time, usage FROM cpu")
+            .Select(row => Assert.IsType<long>(row[0])));
+        Assert.Equal([101L, 201L, 301L], Rows("SELECT time + 1 FROM cpu WHERE host = 'a'")
+            .Select(row => Assert.IsType<long>(row[0])));
+        Assert.Equal([100L, 200L, 300L], Rows("SELECT time FROM cpu WHERE host = 'a'",
+            new SqlExecutionOptions { MaxMaterializedRows = 3 })
+            .Select(row => Assert.IsType<long>(row[0])));
+        Assert.Empty(Rows("SELECT time FROM cpu WHERE time >= 400"));
+        Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SparseProjection_OrderedPagesMatchStreamAndKeepSnapshot(bool descending)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var db = Open();
+        Write(db, 100, "a", 1, null);
+        Write(db, 200, "a", null, 2);
+        db.FlushNow();
+        Write(db, 300, "a", 3, 3);
+        Write(db, 400, "a", null, 4);
+        string sql = "SELECT time, host FROM cpu ORDER BY time " + (descending ? "DESC" : "ASC") + " LIMIT 2 OFFSET 1";
+        IReadOnlyList<object?>[] expected = descending
+            ? [[300L, "a"], [200L, "a"]]
+            : [[200L, "a"], [300L, "a"]];
+        Assert.Equal(expected, Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, sql)).Rows);
+
+        using var stream = OpenStream(db, sql, new SqlExecutionOptions
+        {
+            StreamResults = true,
+            CancellationToken = deadline.Token,
+        });
+        Write(db, 250, "a", null, 5);
+        Assert.True(db.Delete("cpu", new Dictionary<string, string> { ["host"] = "a" }, "count", 200, 200));
+        AssertRows(stream, expected);
+        Assert.Equal([100L, 250L, 300L, 400L], Assert.IsType<SelectExecutionResult>(
+            SqlExecutor.Execute(db, "SELECT time FROM cpu ORDER BY time ASC")).Rows
+            .Select(row => Assert.IsType<long>(row[0])));
+    }
+
+    [Fact]
     public void FullRange_OrdersEpochAndMaximumTimestamp()
     {
         using var db = Open();

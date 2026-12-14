@@ -325,7 +325,7 @@ internal static partial class SelectExecutor
         foreach (var series in matchedSeries)
         {
             SqlExecutor.ThrowIfCancellationRequested();
-            foreach (var pointRow in EnumerateBudgetedPointRows(tsdb, series, fieldNames, where.TimeRange))
+            foreach (var pointRow in EnumerateBudgetedPointRows(tsdb, schema, series, fieldNames, where.TimeRange))
             {
                 SqlExecutor.ThrowIfCancellationRequested();
                 if (where.Residual is not null
@@ -439,23 +439,28 @@ internal static partial class SelectExecutor
         IReadOnlyList<Projection> projections, MeasurementSchema schema, WhereClause where,
         IReadOnlyList<BudgetedOrderProjection> orders)
     {
-        var fieldNames = projections.Where(static projection => projection.Kind == ProjectionKind.Field)
+        return projections.Where(static projection => projection.Kind == ProjectionKind.Field)
             .Select(static projection => projection.Column!.Name)
             .Concat(GetScalarFieldDependencies(projections, schema))
             .Concat(GetResidualFieldDependencies(where.Residual, schema))
             .Concat(orders.SelectMany(order => GetScalarFieldDependencies(order.Expression, schema)))
             .Distinct(StringComparer.Ordinal).ToList();
-        if (fieldNames.Count == 0)
-            fieldNames.Add(schema.FieldColumns.First().Name);
-        return fieldNames;
     }
 
     private static IEnumerable<BudgetedPointRow> EnumerateBudgetedPointRows(
-        Tsdb tsdb, SeriesEntry series, IReadOnlyList<string> fieldNames, TimeRange range)
+        Tsdb tsdb, MeasurementSchema schema, SeriesEntry series, IReadOnlyList<string> fieldNames, TimeRange range)
     {
+        var lookups = new Dictionary<string, Dictionary<long, FieldValue>>(StringComparer.Ordinal);
+        if (fieldNames.Count == 0)
+        {
+            // 仅需行存在性，不为稀疏宽表的每个字段创建值查找表。
+            foreach (long timestamp in EnumerateSeriesTimestamps(tsdb, schema, series, range))
+                yield return new BudgetedPointRow(timestamp, lookups);
+            yield break;
+        }
+
         var enumerators = new List<IEnumerator<DataPoint>>(fieldNames.Count);
         var queue = new PriorityQueue<int, (long Timestamp, int FieldIndex)>();
-        var lookups = new Dictionary<string, Dictionary<long, FieldValue>>(StringComparer.Ordinal);
         try
         {
             for (int i = 0; i < fieldNames.Count; i++)
@@ -1046,11 +1051,12 @@ internal static partial class SelectExecutor
             return false;
         }
 
+        var rawFields = GetRawFields(schema, projections);
         List<IReadOnlyList<object?>> BuildSeriesRows(SeriesEntry series)
         {
             var seriesRows = new List<IReadOnlyList<object?>>();
             foreach (var row in EnumerateSeriesRawRows(
-                tsdb, schema, projections, series, where.TimeRange, QueryDirection.Ascending))
+                tsdb, schema, projections, series, where.TimeRange, QueryDirection.Ascending, fieldNames: rawFields))
             {
                 SqlExecutor.ThrowIfCancellationRequested();
                 seriesRows.Add(row.Values);
@@ -1181,6 +1187,7 @@ internal static partial class SelectExecutor
         QueryEngine.MeasurementReadView? readView = null,
         IReadOnlyList<string>? fieldNames = null)
     {
+        fieldNames ??= GetRawFields(schema, projections);
         foreach (var series in matchedSeries)
         {
             SqlExecutor.ThrowIfCancellationRequested();
@@ -1279,7 +1286,9 @@ internal static partial class SelectExecutor
                 tsdb, series.Id, fieldName, range, direction, readView).GetEnumerator())
             .ToArray();
         var queue = new PriorityQueue<int, (long SortTimestamp, int FieldIndex)>();
-        var values = new Dictionary<string, FieldValue>(StringComparer.Ordinal);
+        var values = HasProjectionKind(projections, ProjectionKind.Field)
+            ? new Dictionary<string, FieldValue>(StringComparer.Ordinal)
+            : null;
 
         try
         {
@@ -1293,13 +1302,14 @@ internal static partial class SelectExecutor
             {
                 SqlExecutor.ThrowIfCancellationRequested();
                 long timestamp = enumerators[firstFieldIndex].Current.Timestamp;
-                values.Clear();
+                values?.Clear();
 
                 while (queue.TryPeek(out int fieldIndex, out _)
                     && enumerators[fieldIndex].Current.Timestamp == timestamp)
                 {
                     queue.Dequeue();
-                    values[fieldNames[fieldIndex]] = enumerators[fieldIndex].Current.Value;
+                    if (values is not null)
+                        values[fieldNames[fieldIndex]] = enumerators[fieldIndex].Current.Value;
                     if (enumerators[fieldIndex].MoveNext())
                     {
                         queue.Enqueue(
@@ -1320,7 +1330,7 @@ internal static partial class SelectExecutor
                         ProjectionKind.Time => timestamp,
                         ProjectionKind.Tag => series.Tags.TryGetValue(
                             projection.Column!.Name, out var tagValue) ? tagValue : null,
-                        ProjectionKind.Field => values.TryGetValue(
+                        ProjectionKind.Field => values!.TryGetValue(
                             projection.Column!.Name, out var value)
                                 ? UnboxFieldValue(projection.Column, value)
                                 : null,
@@ -1394,56 +1404,41 @@ internal static partial class SelectExecutor
         IReadOnlyList<IReadOnlyList<object?>> BuildSeriesRows(SeriesEntry series)
         {
             var seriesRows = new List<IReadOnlyList<object?>>();
-            // 每个 series 内：以所有目标 field 列时间戳的并集作为行集合（外连接）。
-            // 缺失字段输出 null。若没有 field 投影，则用 schema 第一个 field 的时间戳作为时间轴。
-            var fieldData = new Dictionary<string, IReadOnlyList<DataPoint>>(StringComparer.Ordinal);
+            var fieldLookups = new Dictionary<string, Dictionary<long, FieldValue>>(StringComparer.Ordinal);
+            IEnumerable<long> timestamps;
             if (fieldCols.Count == 0)
             {
-                var probeField = schema.FieldColumns.First().Name;
-                fieldData[probeField] = QueryPoints(tsdb, series.Id, probeField, where.TimeRange);
+                timestamps = EnumerateSeriesTimestamps(tsdb, schema, series, where.TimeRange);
             }
             else
             {
+                // 显式字段仍按目标字段的时间戳并集对齐，缺失字段输出 null。
+                var timestampSet = new SortedSet<long>();
                 foreach (var fname in fieldCols)
                 {
                     SqlExecutor.ThrowIfCancellationRequested();
                     geoFiltersByField.TryGetValue(fname, out var geoFilters);
-                    fieldData[fname] = QueryPoints(tsdb, series.Id, fname, where.TimeRange, geoFilters);
+                    var lookup = new Dictionary<long, FieldValue>();
+                    foreach (var point in QueryPointsStream(tsdb, series.Id, fname, where.TimeRange, geoFilters))
+                    {
+                        SqlExecutor.ThrowIfCancellationRequested();
+                        timestampSet.Add(point.Timestamp);
+                        lookup[point.Timestamp] = point.Value;
+                    }
+                    fieldLookups[fname] = lookup;
                 }
-            }
-
-            // 时间戳并集
-            var timestampSet = new SortedSet<long>();
-            foreach (var (_, list) in fieldData)
-                foreach (var dp in list)
-                {
-                    SqlExecutor.ThrowIfCancellationRequested();
-                    timestampSet.Add(dp.Timestamp);
-                }
-            if (timestampSet.Count == 0)
-                return seriesRows;
-
-            // 每个 field 的 ts→value 字典（按需）
-            var fieldLookups = new Dictionary<string, Dictionary<long, FieldValue>>(StringComparer.Ordinal);
-            foreach (var fname in fieldCols)
-            {
-                SqlExecutor.ThrowIfCancellationRequested();
-                var dict = new Dictionary<long, FieldValue>(fieldData[fname].Count);
-                foreach (var dp in fieldData[fname])
-                {
-                    SqlExecutor.ThrowIfCancellationRequested();
-                    dict[dp.Timestamp] = dp.Value;
-                }
-                fieldLookups[fname] = dict;
+                if (timestampSet.Count == 0)
+                    return seriesRows;
+                timestamps = timestampSet;
             }
 
             if (useStreamingWindowPath)
             {
-                AppendStreamingRawRows(seriesRows, projections, windowEvaluators, timestampSet, series, fieldLookups);
+                AppendStreamingRawRows(seriesRows, projections, windowEvaluators, timestamps, series, fieldLookups);
             }
             else
             {
-                AppendMaterializedRawRows(seriesRows, projections, windowEvaluators, timestampSet, series, fieldLookups, where.Residual);
+                AppendMaterializedRawRows(seriesRows, projections, windowEvaluators, timestamps, series, fieldLookups, where.Residual);
             }
 
             return seriesRows;
@@ -1589,7 +1584,7 @@ internal static partial class SelectExecutor
         List<IReadOnlyList<object?>> rows,
         IReadOnlyList<Projection> projections,
         IReadOnlyList<IWindowEvaluator?> windowEvaluators,
-        SortedSet<long> timestampSet,
+        IEnumerable<long> timestampSet,
         SeriesEntry series,
         Dictionary<string, Dictionary<long, FieldValue>> fieldLookups)
     {
@@ -1643,12 +1638,14 @@ internal static partial class SelectExecutor
         List<IReadOnlyList<object?>> rows,
         IReadOnlyList<Projection> projections,
         IReadOnlyList<IWindowEvaluator?> windowEvaluators,
-        SortedSet<long> timestampSet,
+        IEnumerable<long> timestampSet,
         SeriesEntry series,
         Dictionary<string, Dictionary<long, FieldValue>> fieldLookups,
         SqlExpression? residual)
     {
         var timestamps = timestampSet.ToArray();
+        if (timestamps.Length == 0)
+            return;
 
         // 为每个窗口投影预计算输出（与 timestamps 数组同长度，逐行对齐）。
         // 数值型 evaluator 优先走 double[] typed 输出，避免先构造 object?[] 造成每行装箱。
@@ -3415,6 +3412,12 @@ internal static partial class SelectExecutor
             }
         }
     }
+
+    /// <summary>无字段依赖的投影沿用 count(*) 的按序列时间轴，重复时刻只产出一次。</summary>
+    private static IEnumerable<long> EnumerateSeriesTimestamps(
+        Tsdb tsdb, MeasurementSchema schema, SeriesEntry series, TimeRange range)
+        => EnumerateDistinctTimestamps(schema.FieldColumns.Select(column =>
+            QueryPointsStream(tsdb, series.Id, column.Name, range)));
 
     /// <summary>
     /// 合并多路升序点流并只产出不同时间戳；工作集只与流数量有关。

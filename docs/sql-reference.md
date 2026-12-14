@@ -237,6 +237,7 @@ CREATE TABLE devices (
 规则：
 
 - 可声明 `PRIMARY KEY (...)` 或 `CONSTRAINT name PRIMARY KEY (...)`；主键列会强制为 `NOT NULL`。无主键关系表使用稳定内部行身份，允许重复行。
+- 例如主键为 `(tenant, device, attr)` 时，`WHERE tenant = 1 AND device = 'a' AND attr IN ('x', 'y')` 可选用 `primary_key_in`。前缀各列须能无损绑定为单个非空值。末列正向 `IN` 的非空键经过编码和去重后批量点查，额外过滤、排序和分页仍生效。前缀缺列或使用 `NOT IN` 时不采用这条点查路径。
 - 支持类型：`INT`、`FLOAT`、`DECIMAL(p,s)` / `NUMERIC(p,s)`、`BOOL`、`STRING`、`DATETIME`、`DATETIME2`、`DATETIMEOFFSET`、`TIME`、`DURATION`、`BLOB`、`JSON`。`DECIMAL`/`NUMERIC` 的 precision 范围为 `1..38`，scale 范围为 `0..precision`；裸类型的元数据默认 `(38,28)`，但不将这组默认数值当作写入约束，仍保留完整 CLR Decimal 值域及既有浮点转换兼容。显式 `(38,28)` 则执行声明的整数位数与小数位数限制。`DATETIME2` 按 UTC ticks 保存，`DATETIMEOFFSET` 按 UTC ticks 保存并以零偏移返回，`TIME` 以 `TimeOnly` ticks 保存，`DURATION` 以 `TimeSpan` ticks 保存；这些类型分别不携带本地时区、日期或日历单位。
 - `DATETIME` 可写 Unix 毫秒整数或 ISO-8601 字符串，查询时返回 UTC `DateTime`。
 - `BLOB` 可写 base64 字符串；ADO.NET 参数可直接传 `byte[]`。
@@ -1440,6 +1441,8 @@ SELECT 1 AS ok FROM cpu LIMIT 1
 当前行为：
 
 - `SELECT *` 会展开为 `time + 所有 tag 列 + 所有 field 列`。
+- 当查询只读取 `time`、TAG 或常量，且过滤、排序和表达式均不依赖 FIELD 时，时间轴与 `count(*)` 一致。每个 series 合并所有可见 FIELD 的时间戳，同一时刻只出一行。不同 series 在同一时刻各自出行。排序和分页作用于合并后的行。
+- 例如同一 series 在 100 毫秒仅写入 `usage`，在 200 毫秒仅写入 `temp`。`SELECT time FROM cpu` 会返回两个时刻，`SELECT time, usage FROM cpu` 仍只返回 100 毫秒。仅查时间时需读取各字段的时间轴，宽表查询建议限定时间范围和标签。
 - 支持字面量投影（如 `SELECT 1 ... LIMIT 1`），会按匹配到的时间轴返回常量列。
 - 当某个时间点缺少某个 field 时，结果列会返回 `NULL`。
 - 标量函数支持 `abs`、`round`、`sqrt`、`log`、`coalesce`、`concat`、`lower`、`upper`、`trim`、`ltrim`、`rtrim`、`length` / `char_length`、`substring` / `substr`、`position(search IN value)`、`replace`、`left`、`right`、`starts_with` / `ends_with` / `contains`、`regexp_like`、`date_diff` / `datediff`、`date_format` / `format_datetime` / `strftime` / `to_char`、`modbus_int32`、`modbus_uint32`、`modbus_float32` 及上述日期函数。
