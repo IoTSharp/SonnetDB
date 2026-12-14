@@ -98,10 +98,7 @@ public sealed partial class TableManager : IDisposable
 
         // 每个管理器只创建一个预算，避免各关系表独立限流后放大总读取并发。
         // 在任何恢复之前创建：主键迁移恢复可能需要打开共享 LSM 实例（K7）。
-        _diskReadBudget = new KvDiskReadBudget(
-            _kvOptions.MaxConcurrentStateReads,
-            _kvOptions.MaxQueuedStateReads,
-            TimeSpan.FromMilliseconds(_kvOptions.StateReadWaitTimeoutMilliseconds));
+        _diskReadBudget = new KvDiskReadBudget(_kvOptions);
         RecoverSchemaMigrationBeforeOpeningStores();
         _catalog = new TableCatalog();
         RecoverDdlTransactionBeforeOpeningCatalog();

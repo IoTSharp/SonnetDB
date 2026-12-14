@@ -92,6 +92,18 @@ public sealed record KvOptions
     /// <summary>物理 KV 读等待队列的最大长度，默认 64；达到上限立即返回有界过载错误。</summary>
     public int MaxQueuedStateReads { get; init; } = KvDiskReadBudget.DefaultMaxQueuedReads;
 
+    /// <summary>
+    /// 每个读预算内前台 SST 物理读取的在途字节总上限，含元数据和块尾。默认 0 关闭。
+    /// 单次读取超过上限时直接拒绝。缓存命中和维护读取不计入；不限制读取完成后的缓存或结果内存。
+    /// </summary>
+    public long MaxInFlightSstReadBytes { get; init; }
+
+    /// <summary>
+    /// 单次后台 compaction 的全部输出 SST 文件字节上限，默认 0 关闭。超过上限时放弃本次输出，
+    /// 待输入版本变化后再试。普通刷盘和手动全量合并不受此项限制。
+    /// </summary>
+    public long MaxBackgroundCompactionOutputBytes { get; init; }
+
     /// <summary>物理 KV 请求读等待许可的最长毫秒数，默认 5 秒；必须非负且有限。</summary>
     public int StateReadWaitTimeoutMilliseconds { get; init; } = KvDiskReadBudget.DefaultReadWaitTimeoutMilliseconds;
 

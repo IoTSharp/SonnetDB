@@ -39,6 +39,9 @@ public sealed record RetentionPolicy
     /// </summary>
     public long? TtlInTimestampUnits { get; init; }
 
+    // 预检、预览与实际执行统一以整数截取完整毫秒，防止较长的 TTL 因浮点舍入而进位。
+    internal long EffectiveTtl => TtlInTimestampUnits ?? Ttl.Ticks / TimeSpan.TicksPerMillisecond;
+
     /// <summary>默认配置实例（Retention 禁用）。</summary>
     public static RetentionPolicy Default { get; } = new();
 }

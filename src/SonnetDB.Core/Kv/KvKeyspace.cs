@@ -537,12 +537,7 @@ public sealed partial class KvKeyspace : IDisposable
         KvLsmKeyspaceBackend? lsm = null;
         try
         {
-            ownedDiskReadBudget = diskReadBudget is null
-                ? new KvDiskReadBudget(
-                    options.MaxConcurrentStateReads,
-                    options.MaxQueuedStateReads,
-                    TimeSpan.FromMilliseconds(options.StateReadWaitTimeoutMilliseconds))
-                : null;
+            ownedDiskReadBudget = diskReadBudget is null ? new KvDiskReadBudget(options) : null;
             if (useLsm)
             {
                 lsm = KvLsmKeyspaceBackend.Open(rootDirectory, options, diskReadBudget ?? ownedDiskReadBudget!);
@@ -619,12 +614,7 @@ public sealed partial class KvKeyspace : IDisposable
         KvDiskReadBudget? ownedDiskReadBudget = null;
         try
         {
-            ownedDiskReadBudget = diskReadBudget is null
-                ? new KvDiskReadBudget(
-                    options.MaxConcurrentStateReads,
-                    options.MaxQueuedStateReads,
-                    TimeSpan.FromMilliseconds(options.StateReadWaitTimeoutMilliseconds))
-                : null;
+            ownedDiskReadBudget = diskReadBudget is null ? new KvDiskReadBudget(options) : null;
             KvDiskReadBudget budget = diskReadBudget ?? ownedDiskReadBudget!;
             KvLsmKeyspaceBackend lsm = KvLsmKeyspaceBackend.OpenShared(store, storageId, options, budget);
             // 标记在绑定成功后写入：旧版本二进制看到 v3 generation 文件即拒绝打开该目录。

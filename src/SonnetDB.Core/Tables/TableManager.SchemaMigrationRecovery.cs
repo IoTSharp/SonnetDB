@@ -40,8 +40,7 @@ public sealed partial class TableManager
 
         var opened = new List<(TableSchemaMigrationUndo Undo, KvKeyspace Keyspace)>(record.Tables.Count);
         Exception? recoveryFailure = null;
-        using var recoveryBudget = new KvDiskReadBudget(_kvOptions.MaxConcurrentStateReads,
-            _kvOptions.MaxQueuedStateReads, TimeSpan.FromMilliseconds(_kvOptions.StateReadWaitTimeoutMilliseconds));
+        using var recoveryBudget = new KvDiskReadBudget(_kvOptions);
         try
         {
             // 全部 generation 先校验，任一错配都不得先修改已成功打开的表。

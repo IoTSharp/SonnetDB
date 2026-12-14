@@ -26,10 +26,7 @@ public sealed class KvKeyspaceManager : IDisposable
         ArgumentNullException.ThrowIfNull(rootDirectory);
         RootDirectory = rootDirectory;
         _options = options ?? KvOptions.Default;
-        _diskReadBudget = new KvDiskReadBudget(
-            _options.MaxConcurrentStateReads,
-            _options.MaxQueuedStateReads,
-            TimeSpan.FromMilliseconds(_options.StateReadWaitTimeoutMilliseconds));
+        _diskReadBudget = new KvDiskReadBudget(_options);
         Directory.CreateDirectory(KeyspacesDirectory);
     }
 

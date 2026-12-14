@@ -179,6 +179,12 @@ public sealed class KvStorageOptions
     /// </summary>
     public int MaxConcurrentStateReads { get; set; } = 8;
 
+    /// <summary>同一读取预算内前台 SST 物理读取的在途总字节上限，含块尾。默认 0 关闭。维护通道独立。</summary>
+    public long MaxInFlightSstReadBytes { get; set; }
+
+    /// <summary>一次后台 KV 合并允许写出的 SST 文件总字节数。默认 0 关闭。超限时放弃该批输出并保留原输入。</summary>
+    public long MaxBackgroundCompactionOutputBytes { get; set; }
+
     /// <summary>
     /// 同一数据库物理 KV 读等待队列最大长度，默认 64；超出后请求快速失败，避免无界堆积。
     /// </summary>

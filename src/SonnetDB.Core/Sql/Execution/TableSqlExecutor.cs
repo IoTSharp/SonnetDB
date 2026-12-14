@@ -1704,17 +1704,22 @@ internal static partial class TableSqlExecutor
         }
 
         // 用户函数可能回入 SQL；此路径在锁外求值，提交时依赖行状态校验。
-        return ContainsUserScalarFunction(tsdb.Functions, where)
-            ? ExecuteBoundDelete()
-            : tsdb.Tables.ExecuteLocked(ExecuteBoundDelete);
+        bool hasUserFunction = ContainsUserScalarFunction(tsdb.Functions, where);
+        bool exactKey = TryExtractPrimaryKeyValues(schema, where, allowExtraPredicates: false, out var keyValues);
+        TableStore.MutationRead? prepared = exactKey && !hasUserFunction
+            ? PrepareMutationRead(tsdb, schema, tsdb.Tables.Open(schema.ObjectName), keyValues, SqlTriggerEvent.Delete)
+            : null;
+        return hasUserFunction ? ExecuteBoundDelete() : tsdb.Tables.ExecuteLocked(ExecuteBoundDelete);
 
         RowsAffectedExecutionResult ExecuteBoundDelete()
         {
             var returningRows = new List<object?[]>();
-            var store = tsdb.Tables.Open(schema.ObjectName);
-            if (TryExtractPrimaryKeyValues(schema, where, allowExtraPredicates: false, out var keyValues))
+            var store = prepared?.Store ?? tsdb.Tables.Open(schema.ObjectName);
+            if (exactKey)
             {
-                var row = store.GetByPrimaryKey(keyValues);
+                var row = prepared is { } read
+                    ? ResolveMutationRead(tsdb, schema, read)
+                    : store.GetByPrimaryKey(keyValues);
                 if (row is null)
                     return CreateRowsAffectedResult(schema.Name, 0, "delete", returningColumns, returningRows);
                 SqlRowRetentionBudget.RetainForExecution(row.Values);
@@ -1806,11 +1811,36 @@ internal static partial class TableSqlExecutor
             return ExecuteBoundUpdate(tsdb, schema, store, assignments, where, returningColumns);
         }
 
+        // 仅提前读取持久表的完整主键等值候选。临时表、事务、联接、触发器和 UDF 沿用原路径。
+        TableStore.MutationRead? prepared = TryExtractPrimaryKeyValues(schema, where, allowExtraPredicates: false, out var keyValues)
+            ? PrepareMutationRead(tsdb, schema, store, keyValues, SqlTriggerEvent.Update)
+            : null;
+
         // 普通自动提交 UPDATE 共享按库等待限额。存储层确定行身份后再检查单行限额。
         var options = RoutineExecutionContext.Current?.Options ?? SqlExecutionOptions.Default;
         return tsdb.Tables.ExecuteLocked(() =>
-            ExecuteBoundUpdate(tsdb, schema, store, assignments, where, returningColumns),
+            ExecuteBoundUpdate(tsdb, schema, store, assignments, where, returningColumns, prepared),
             options.MaxWaitersPerRow, options.MaxUpdateLockWaitersPerDatabase);
+    }
+
+    private static TableStore.MutationRead? PrepareMutationRead(
+        Tsdb tsdb, TableSchema schema, TableStore store, IReadOnlyList<object?> keyValues, SqlTriggerEvent operation)
+    {
+        if (SqlTransactionContext.Current is not null || !ReferenceEquals(store.RowLocks, tsdb.Tables.RowLocks))
+            return null;
+        SqlExecutor.ThrowIfCancellationRequested();
+        return store.PrepareMutationRead(schema, keyValues, operation);
+    }
+
+    // 行锁等待后的重新执行也经过这一步，不能按同名新表或旧行值写入。
+    private static TableRow? ResolveMutationRead(Tsdb tsdb, TableSchema schema, TableStore.MutationRead read)
+    {
+        SqlExecutor.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(tsdb.Tables.TryGetOpened(schema.ObjectName), read.Store)
+            || !ReferenceEquals(tsdb.Tables.Catalog.TryGet(schema.ObjectName), schema)
+            || tsdb.Routines.FindTriggers(schema.Name, read.Operation).Count != 0)
+            throw TableStore.MutationTargetChanged(schema, read.Operation);
+        return read.Store.ResolveMutationRead(schema, read);
     }
 
     /// <summary>
@@ -1822,11 +1852,15 @@ internal static partial class TableSqlExecutor
         TableStore store,
         IReadOnlyList<BoundAssignment> assignments,
         SqlExpression where,
-        IReadOnlyList<TableColumn> returningColumns)
+        IReadOnlyList<TableColumn> returningColumns,
+        TableStore.MutationRead? prepared = null)
     {
         var mutations = new List<TableRowMutation>();
         var returningRows = new List<object?[]>();
-        var candidateRows = LoadMutationCandidateRows(store, schema, where, out bool predicateSatisfied);
+        bool predicateSatisfied = false;
+        IReadOnlyList<TableRow> candidateRows = prepared is { } read
+            ? ResolveMutationRead(tsdb, schema, read) is { } candidate ? [candidate] : []
+            : LoadMutationCandidateRows(store, schema, where, out predicateSatisfied);
         RecordMutationCandidateRows(store, schema, where, candidateRows.Count);
         foreach (var row in candidateRows)
         {

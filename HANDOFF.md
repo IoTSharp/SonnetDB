@@ -1,3 +1,16 @@
+## 2026-12-14（Asia/Shanghai）H03 主键删除、G3 后台合并与 G4 窗口预览
+
+- 接续 main@a727a118 的本地实现。普通完整主键 DELETE 与 UPDATE 共享管理锁外预读和锁内身份复核。后台单作业输出字节预算 MaxBackgroundCompactionOutputBytes 默认 0 关闭，超限清理输出且不发布，诊断接口新增拒绝计数。Tsdb.PreviewTimePartitions 按指定宽度查看已发布物理段和候选时间的窗口，不迁移或改变写入路由。
+- Release 定向回归 216/216、95/95、152/152 PASS。TRX 按 testId 去重 463，显示名 462，存在两个参数截断重名。Server 较早 131 项不另加。回执位于 artifacts/h03-next-01a272a2-a727/ 的 core-1、kv-1、server-2。Server 默认构建 AOT/Trim 分析器均启用，0 警告 0 错误。显式向全部依赖传递分析属性的构建有两个源生成器 NETSDK1210 警告，无 IL 警告。35 份本地变更 C# 文件定向格式检查 PASS，仍有工作区加载警告。未执行 NativeAOT 发布、全量 CI、性能或现场验证。
+- 本次未暂存、提交或推送，保留其他查询改动与两个子模块。Cordonix 已回收受管树，三组最终测试 PID 43472、19016、32220，默认构建 37056，格式 64800。临时脚本目录已核对并移至回收站，进程快照无匹配但有不可访问项。后续继续独立表发布协议、跨作业磁盘空间与积压治理、旧段迁移和迟到写入规则。额度过低可能导致 L0 积压及写入背压。
+
+## 2026-12-14（Asia/Shanghai）G2～G4 推送与 H03 首批实现
+
+- 上一轮 29 文件已按授权提交推送。main、origin/main 与 GitHub main 读回 a727a118a65cc88316b7653ac38acead65005b5d。提交前 solution restore、规定 format 与暂存 diff 检查 PASS，format 有工作区加载警告。共享查询改动按片段排除，保留两个子模块及 parity-results。GitHub Docs、Docker、Code Quality 成功。[CI](https://github.com/IoTSharp/SonnetDB/actions/runs/49226732072) 与 [CodeQL](https://github.com/IoTSharp/SonnetDB/actions/runs/49226732104) 因 Identity 10.0.15 的 NU1902/NU1903 失败。依赖维护单列。
+- 推送后开始下一阶段，以下代码在共享工作树，未暂存或推送。H03 完整主键自动提交 UPDATE 在管理锁外准备候选，锁内验证，序号变化重读，换代拒绝。G3 新增默认关闭的 MaxInFlightSstReadBytes，前台读槽与在途字节同时申请，维护通道独立。G4 新增 Tsdb.PreviewRetention，预检与实际清理使用相同整数换算。预览只覆盖已发布段。TableSqlExecutor.cs 的其他查询改动、稀疏投影和复合主键点查继续保留。
+- Release 定向回归 Core 冷读和时序 139/139、关系锁等 121/121、Server 93/93 PASS，三批按测试名去重共 353。关系首批 110/111，取消用例按现有 RoutineExecutionException 合同修正，核对错误码、内部异常与原始令牌。回执见 artifacts/h03-01a272a2-b8d10/ 的 core-1、locks-1、locks-2、server-1。26 个 C# 文件定向格式与 diff 检查 PASS，保留加载警告。独立验证、现场、性能资格与新阶段整套 CI 未执行。
+- 下一步扩大 H03 安全准备范围和独立表发布协调，推进后台合并空间预算，明确时序窗口、旧段和迟到数据归属。没有改变分区与持久化默认值，未部署或操作现场。Cordonix 已回收受管进程树，测试 PID 21732、64312、60828，格式 PID 52856。任务临时脚本与暂存补丁已核对哈希后移入回收站。进程快照没有匹配项，含不可访问条目。
+
 ## 2026-12-14（Asia/Shanghai）G2、G3、G4 代码续接
 
 - 共享 main@b8d10f7b。REST、Frame 查询/写入和两种过程统一先取得 SQL 许可，再取得连接会话。新增默认关闭的 SqlHttpAdmission.ReservedNonWaitingPermits，按库限制普通自动提交 UPDATE 同步等锁占用的许可。KV-LSM 读许可前移到块分配之前，维护扫描不填充或提升前台缓存。时序合并回收墓碑前检查活动/密封内存表和发布快照，遇到写入或锁竞争保留到下一轮。默认存储格式与精度未变。

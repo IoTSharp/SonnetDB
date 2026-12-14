@@ -43,7 +43,10 @@ internal static partial class SonnetDbEndpoints
                 diagnostics.FrozenOverlayEntries,
                 diagnostics.WalBytes,
                 diagnostics.MaxSnapshotOverlayEntries,
-                diagnostics.HotKeys.Select(static key => new KvHotKeyResponse(key.Key, key.Reads)).ToArray());
+                diagnostics.HotKeys.Select(static key => new KvHotKeyResponse(key.Key, key.Reads)).ToArray())
+            {
+                BackgroundCompactionOutputRejections = diagnostics.BackgroundCompactionOutputRejections,
+            };
             await Results.Json(response, ServerJsonContext.Default.KvDiagnosticsResponse).ExecuteAsync(ctx).ConfigureAwait(false);
         });
     }

@@ -16,12 +16,14 @@ public sealed partial class KvKeyspace
 
     internal int LoadTableRowCount()
     {
-        if (SharedStore is not { } store)
+        if (_lsm is null)
             return CountPrefix([(byte)'r']);
+        if (SharedStore is not { } store)
+            return LsmCountPrefix([(byte)'r'], recoveryRead: true);
         if (store.ReadRowCount(SharedStorageId) is int count)
             return count;
         // Only opening the table initializes metadata. Ordinary Count/reads never write.
-        count = CountPrefix([(byte)'r']);
+        count = LsmCountPrefix([(byte)'r'], recoveryRead: true);
         store.InitializeRowCount(SharedStorageId, count);
         return count;
     }
@@ -551,7 +553,7 @@ public sealed partial class KvKeyspace
             readPage(page);
     }
 
-    private int LsmCountPrefix(byte[] prefix)
+    private int LsmCountPrefix(byte[] prefix, bool recoveryRead = false)
     {
         ThrowIfDisposedForLsm();
         int count = 0;
@@ -562,7 +564,7 @@ public sealed partial class KvKeyspace
             if (expires == 0 || expires > nowTicks)
                 count++;
             return true;
-        });
+        }, recoveryRead);
         return count;
     }
 
@@ -736,7 +738,10 @@ public sealed partial class KvKeyspace
                 frozen,
                 walBytes,
                 _options.MaxSnapshotOverlayEntries,
-                hotKeys);
+                hotKeys)
+            {
+                BackgroundCompactionOutputRejections = _lsm.Engine.BackgroundCompactionOutputRejections,
+            };
         }
     }
 

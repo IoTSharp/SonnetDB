@@ -559,6 +559,38 @@ public sealed class ServerOptionsTests
         Assert.Equal(50_000_000, ServerOptionsBinder.Bind(maximum).Kv.MaxSnapshotOverlayEntries);
     }
 
+    /// <summary>前台 SST 在途字节预算默认关闭，保留长整型精度，拒绝负数。</summary>
+    [Fact]
+    public void Bind_InFlightSstReadBytes_ValidatesBeforeOpeningDatabase()
+    {
+        const string key = "SonnetDBServer:Kv:MaxInFlightSstReadBytes";
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.Equal(0, ServerOptionsBinder.Bind(config).Kv.MaxInFlightSstReadBytes);
+        config[key] = "4294967296";
+        var bound = ServerOptionsBinder.Bind(config).Kv;
+        Assert.Equal(4_294_967_296L, SonnetDbServiceRegistration.CreateKvOptions(bound).MaxInFlightSstReadBytes);
+        config[key] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+    }
+
+    /// <summary>后台合并预算与前台冷读额度独立，使用长整型，拒绝负值。</summary>
+    [Fact]
+    public void Bind_BackgroundCompactionOutputBytes_ValidatesAndKeepsReadBudgetSeparate()
+    {
+        const string key = "SonnetDBServer:Kv:MaxBackgroundCompactionOutputBytes";
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.Equal(0, ServerOptionsBinder.Bind(config).Kv.MaxBackgroundCompactionOutputBytes);
+        config[key] = "1";
+        Assert.Equal(1, SonnetDbServiceRegistration.CreateKvOptions(ServerOptionsBinder.Bind(config).Kv).MaxBackgroundCompactionOutputBytes);
+        config[key] = "9223372036854775807";
+        config["SonnetDBServer:Kv:MaxInFlightSstReadBytes"] = "4194304";
+        var core = SonnetDbServiceRegistration.CreateKvOptions(ServerOptionsBinder.Bind(config).Kv);
+        Assert.Equal(long.MaxValue, core.MaxBackgroundCompactionOutputBytes);
+        Assert.Equal(4_194_304, core.MaxInFlightSstReadBytes);
+        config[key] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+    }
+
     /// <summary>验证配置注册保持 Core 的读写预算独立，避免新增配置只绑定而未生效。</summary>
     [Fact]
     public void ServiceRegistration_MapsIndependentKvBudgetsToCore()
@@ -569,6 +601,7 @@ public sealed class ServerOptionsTests
             MaxOverlayEntries = 50_000_000,
             MaxSnapshotOverlayEntries = 1_000_000,
             MaxConcurrentStateReads = 32,
+            MaxInFlightSstReadBytes = 64L * 1024 * 1024,
             MaxQueuedStateReads = 128,
             StateReadWaitTimeoutMilliseconds = 2000,
             IndexRebuildMaxWalBytes = 3_221_225_472,
@@ -579,6 +612,7 @@ public sealed class ServerOptionsTests
         Assert.Equal(server.MaxOverlayEntries, core.MaxOverlayEntries);
         Assert.Equal(server.MaxSnapshotOverlayEntries, core.MaxSnapshotOverlayEntries);
         Assert.Equal(server.MaxConcurrentStateReads, core.MaxConcurrentStateReads);
+        Assert.Equal(server.MaxInFlightSstReadBytes, core.MaxInFlightSstReadBytes);
         Assert.Equal(server.MaxQueuedStateReads, core.MaxQueuedStateReads);
         Assert.Equal(server.StateReadWaitTimeoutMilliseconds, core.StateReadWaitTimeoutMilliseconds);
         Assert.Equal(server.IndexRebuildMaxWalBytes, core.IndexRebuildMaxWalBytes);

@@ -40,6 +40,22 @@ REST SQL、Frame 查询与写入、REST 和 Frame 存储过程统一先取得 SQ
 
 `SonnetDBServer:SqlExecution:MaxWaitersPerRow` 默认 0 关闭，启用范围为 1～1024。普通自动提交单条 UPDATE 申请单个实际行锁受阻时按表身份和行键限制等待者，超限返回 `sql_lock_limit_exceeded`。显式事务、批量语句和多资源申请沿用原有规则。该限制在获得 SQL 许可之后生效，无法保证冷键始终有可用许可。
 
+## KV SST 冷读预算
+
+`SonnetDBServer:Kv:MaxInFlightSstReadBytes` 限制同一读取预算中所有前台 SST 物理读取同时占用的字节数。默认 0 关闭，负数拒绝启动。服务端环境变量为 `SONNETDB_SonnetDBServer__Kv__MaxInFlightSstReadBytes`。KV 管理器、关系表管理器和独立打开的键空间分别计费。
+
+启用后，每次物理读取在分配缓冲区之前同时申请读槽和字节额度。单次读取超过上限会立即抛出 `KvReadOverloadedException`。剩余额度暂时不足时按 FIFO 等待，仍受 `MaxQueuedStateReads` 和 `StateReadWaitTimeoutMilliseconds` 限制。大请求排在前面时，小请求也可能等待。核对上限时应覆盖最大数据块、元数据块及块尾，避免同一冷块反复被拒绝。
+
+额度随物理读取结束释放。已缓存的块、返回调用方的结果、后续解码、维护读取及其他内存分配不计入该值。共享库重开和行数重建使用独立维护通道。
+
+## KV 后台合并输出预算
+
+`SonnetDBServer:Kv:MaxBackgroundCompactionOutputBytes` 限制一次后台合并作业写出的所有 SST 的总字节数，环境变量为 `SONNETDB_SonnetDBServer__Kv__MaxBackgroundCompactionOutputBytes`。默认 0 关闭，负数拒绝启动。数据块、索引、过滤器、块尾和文件尾共享额度。该值不限制 WAL、普通刷盘、显式 `CompactAll`、整个目录或其他实例的空间。
+
+输出将超限时，后台停止本次作业，清理未发布输出，不更新 MANIFEST，原输入继续可读。同一版本不会重复写出已拒绝的作业。新刷盘产生版本或重新打开后可再尝试。真实写入和清理失败按引擎故障处理。
+
+通过 `POST /v1/db/{db}/kv/{keyspace}/diagnostics` 读取 `backgroundCompactionOutputRejections`，请求体可用 `{"topHotKeys":0}`。该值从本次打开开始计数，共享引擎按整个实例统计。持续拒绝可能导致 L0 文件积压和写入超时。应核对可用空间与单次合并规模，再调整配置。手动合并须另行评估所需空间。
+
 ## SQL 内部资源预算
 
 `SqlHttpAdmission` 控制进入数据库的 HTTP/Frame SQL 请求数；`SqlExecution` 控制每个数据库实例内部的阻塞算子内存和查询内部 worker。两者不是同一个并发旋钮，不能通过无限增加内部 worker 代替请求排队治理。

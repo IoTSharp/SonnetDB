@@ -14,6 +14,142 @@ public sealed class KvLsmCompactionTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch { }
     }
 
+    /// <summary>同一作业的第二个 SST 超额时清理全部未发布文件。同版本不重复写，输入改变后重新调度。</summary>
+    [Fact]
+    public void BackgroundOutputBudget_RejectsAcrossFiles_CleansAndRetriesOnNewVersion()
+    {
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        int renamed = 0;
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            MaxBackgroundCompactionOutputBytes = 6144,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2, TargetFileSizeBytes = 1024 },
+            SstWriterOptions = new KvSstWriterOptions
+            {
+                BlockSize = 1024,
+                SyncDirectory = false,
+                IoTestHook = (phase, _, _, _) =>
+                {
+                    if (phase == KvMigrationIoPhase.AfterReplace)
+                        Interlocked.Increment(ref renamed);
+                },
+            },
+        };
+        string large = new('x', 4096);
+        using (var engine = KvLsmEngine.Open(_root, options))
+        {
+            engine.Apply([Put("a", large)]);
+            engine.Flush();
+            engine.Apply([Put("b", large)]);
+            engine.Flush();
+            DrainScheduler(scheduler);
+            Assert.False(engine.IsFaulted);
+            Assert.Equal(1, engine.BackgroundCompactionOutputRejections);
+            Assert.Equal(3, Volatile.Read(ref renamed)); // 两次刷盘及本作业首个已改名的输出。
+            Assert.Equal(2, SstFiles().Length);
+            Assert.Empty(Directory.GetFiles(KvLsmPaths.SstDirectory(_root), "*.tmp"));
+            Assert.Equal(2, engine.GetStats().FileCountByLevel[0]);
+            Assert.Equal(0, engine.GetStats().CompletedCompactionOutputBytes);
+            Assert.Equal(large, Text(engine.Get("a"u8)!.Value));
+            Assert.Equal(large, Text(engine.Get("b"u8)!.Value));
+
+            engine.EnterMaintenancePause().Dispose(); // 显式重复调度同一版输入。
+            DrainScheduler(scheduler);
+            Assert.Equal(1, engine.BackgroundCompactionOutputRejections);
+            Assert.Equal(3, Volatile.Read(ref renamed));
+
+            using var snapshot = engine.AcquireSnapshot();
+            engine.Apply([Put("b", "small")]);
+            engine.Flush();
+            DrainScheduler(scheduler);
+            Assert.Equal(0, engine.GetStats().FileCountByLevel[0]);
+            Assert.InRange(engine.GetStats().CompletedCompactionOutputBytes, 4096L, options.MaxBackgroundCompactionOutputBytes);
+            Assert.Equal(large, Text(snapshot.Get("b"u8)!.Value));
+        }
+        using var reopened = KvLsmEngine.Open(_root, options);
+        Assert.Equal(0, reopened.BackgroundCompactionOutputRejections);
+        Assert.Equal(large, Text(reopened.Get("a"u8)!.Value));
+        Assert.Equal("small", Text(reopened.Get("b"u8)!.Value));
+    }
+
+    /// <summary>限制只作用于后台输出，已有 SST 仍可重开，手动全量合并可恢复推进。</summary>
+    [Fact]
+    public void BackgroundOutputBudget_ReopenAndManualCompactionRemainAvailable()
+    {
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            MaxBackgroundCompactionOutputBytes = 1,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() => (options with { MaxBackgroundCompactionOutputBytes = -1 }).Validate());
+        using (var engine = KvLsmEngine.Open(_root, options))
+        {
+            engine.Apply([Put("a", "v1")]);
+            engine.Flush();
+            engine.Apply([Put("a", "v2")]);
+            engine.Flush();
+            DrainScheduler(scheduler);
+            Assert.Equal(1, engine.BackgroundCompactionOutputRejections);
+            Assert.Equal(0, engine.GetStats().CompactionCount);
+        }
+        using var reopened = KvLsmEngine.Open(_root, options);
+        DrainScheduler(scheduler);
+        Assert.Equal(1, reopened.BackgroundCompactionOutputRejections);
+        Assert.Equal("v2", Text(reopened.Get("a"u8)!.Value));
+        reopened.CompactAll();
+        Assert.True(reopened.GetStats().CompletedCompactionOutputBytes > 1);
+        Assert.Equal("v2", Text(reopened.Get("a"u8)!.Value));
+    }
+
+    /// <summary>配置额度不能把真实写 I/O 故障误报为超限。</summary>
+    [Fact]
+    public void BackgroundOutputBudget_RealWriteFailureStillFaultsEngine()
+    {
+        // 先用高水位写出两个输入，重开后才触发合并，避免注入点与刷盘返回路径竞争。
+        using (var initial = KvLsmEngine.Open(_root, SmallOptions(background: false)))
+        {
+            initial.Apply([Put("a", "v1")]);
+            initial.Flush();
+            initial.Apply([Put("a", "v2")]);
+            initial.Flush();
+        }
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        var fault = new IOException("injected compaction failure");
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            MaxBackgroundCompactionOutputBytes = 1024 * 1024,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+            SstWriterOptions = new KvSstWriterOptions
+            {
+                IoTestHook = (phase, _, _, _) =>
+                {
+                    if (phase == KvMigrationIoPhase.BeforeWrite)
+                        throw fault;
+                },
+            },
+        };
+        using var engine = KvLsmEngine.Open(_root, options);
+        DrainScheduler(scheduler);
+        Assert.Same(fault, engine.Fault);
+        Assert.Equal(0, engine.BackgroundCompactionOutputRejections);
+        Assert.Throws<InvalidOperationException>(() => engine.Apply([Put("b", "bad")]));
+    }
+
+    private static void DrainScheduler(KvLsmBackgroundScheduler scheduler)
+    {
+        // 单工作线程的两条队列各追加一个屏障，确保已完成的刷盘排出的合并也已退出。
+        using var flushed = new ManualResetEventSlim();
+        scheduler.ScheduleFlush(flushed.Set);
+        Assert.True(flushed.Wait(TimeSpan.FromSeconds(5)));
+        using var compacted = new ManualResetEventSlim();
+        scheduler.ScheduleCompaction(compacted.Set);
+        Assert.True(compacted.Wait(TimeSpan.FromSeconds(5)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

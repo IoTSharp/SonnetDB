@@ -12,6 +12,20 @@ T1 的默认单 Point WAL 恢复已接入 Tsdb。各字段共享一条 WAL 记�
 
 全局 TTL 按完整毫秒换算，显式 `TtlInTimestampUnits` 优先。部分过期段逐块核对已有墓碑的起点。较晚的块已被删除时，更早的补录块仍会参与过期计算。每轮每个 series 和 field 至多新增一条截止线之前的墓碑。达到墓碑预算后，继续处理整段过期的段。截止线上的点保留。见 [RetentionPlanner](../../src/SonnetDB.Core/Engine/Retention/RetentionPlanner.cs) 和[重开回归](../../tests/SonnetDB.Core.Tests/Engine/Retention/RetentionIntegrationTests.cs)。
 
+### 只读预览保留计划
+
+嵌入式应用调用 `db.PreviewRetention()` 查看当前策略，也可传入候选 `RetentionPolicy` 和取消令牌，在后台清理关闭时评估候选。返回 `RetentionPlan`，列出本轮截止时间、拟整段回收的段及拟新增的墓碑。预览复用实际规划器与同一墓碑预算。禁用策略或没有已发布段时返回截止值 0 和空列表。
+
+预览按一次读快照计算，只覆盖已发布的段和已有墓碑，不主动刷盘。内存中与正在刷盘但未发布的数据不在范围内。预览不会保存策略或执行删除，实际运行时会按当时的时钟和数据重新计算。预检、预览与执行统一按整数换算 TTL。
+
+### 只读预览分区窗口
+
+嵌入式应用可用 `db.PreviewTimePartitions(windowWidth: 3_600_000, candidateTimestamp: 7_200_000)` 评估一小时的固定窗口。宽度为正，单位与库时间戳一致，当前为毫秒。窗口按 Unix 零点对齐并向下取整。此例中候选点属于编号 2 的闭区间 [7200000, 10799999]。边界截到 Int64 范围。负数候选只用于计算归属，`Point.Create` 的写入约束保持不变。
+
+每个已发布段只返回一条记录。非空段给出物理时间范围、首末窗口与 `SpansWindows`，不枚举空白区间。物理范围可能包含被墓碑遮蔽的数据，不含尚未发布的内存表。若提供候选时间且存在非空段，`CandidatePrecedesPublishedMax` 表示候选点是否严格早于全库已发布最大时间戳，其他情况为 null。
+
+默认上限 256 段，`maxSegments` 可设为 1～4096。超限时拒绝整个预览，支持取消并设五秒协作式时限。预览不会改变写入路由、物理段布局或保留规则。
+
 ## 待决事项
 
 | 决策 | 具体问题 | 影响与候选边界 |

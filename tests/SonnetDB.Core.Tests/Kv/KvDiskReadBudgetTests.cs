@@ -131,6 +131,116 @@ public sealed class KvDiskReadBudgetTests : IDisposable
             new KvOptions { MaxConcurrentStateReads = 1 });
     }
 
+    /// <summary>字节上限关闭时不收费，开启时拒绝非法上限或超大块，允许恰好达到上限。</summary>
+    [Fact]
+    public void SstReadBytes_BoundsAndMaintenanceIsolation()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KvDiskReadBudget(1, maxInFlightSstReadBytes: -1));
+        using var unlimited = new KvDiskReadBudget(KvOptions.Default);
+        using var uncharged = unlimited.Acquire(CancellationToken.None, sstReadBytes: int.MaxValue);
+        Assert.Equal(0, unlimited.InFlightSstReadBytes);
+        using var budget = new KvDiskReadBudget(3, maxQueuedReads: 0, maxInFlightSstReadBytes: 10);
+        Assert.Throws<ArgumentOutOfRangeException>(() => budget.Acquire(CancellationToken.None, sstReadBytes: -1));
+        Assert.Throws<KvReadOverloadedException>(() => budget.Acquire(CancellationToken.None, sstReadBytes: 11));
+        using var first = budget.Acquire(CancellationToken.None, sstReadBytes: 6);
+        using var second = budget.Acquire(CancellationToken.None, sstReadBytes: 4);
+        Assert.Throws<KvReadOverloadedException>(() => budget.Acquire(CancellationToken.None, sstReadBytes: 1));
+        Assert.Equal(2, budget.RejectedReads);
+        using var maintenance = budget.Acquire(CancellationToken.None, maintenanceRead: true, sstReadBytes: 11);
+        Assert.Equal(1, budget.MaintenanceActiveReads);
+        Assert.Equal(10, budget.InFlightSstReadBytes);
+        first.RecordRead(6);
+        first.Dispose();
+        first.Dispose();
+        Assert.Equal(4, budget.InFlightSstReadBytes);
+        second.Dispose();
+        Assert.Equal(0, budget.InFlightSstReadBytes);
+        Assert.Equal(6, budget.CompletedBytes);
+        Assert.Equal(0, budget.ActiveReads);
+    }
+
+    /// <summary>大块排队后小块不能插队，取消队首会立即通知新的可执行请求。</summary>
+    [Fact]
+    public async Task SstReadBytes_CancelHeadReleasesFifoAndPreservesActiveLease()
+    {
+        using var budget = new KvDiskReadBudget(3, maxQueuedReads: 2, maxInFlightSstReadBytes: 10);
+        using var held = budget.Acquire(CancellationToken.None, sstReadBytes: 7);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var head = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var first = Task.Run(() => budget.Acquire(head.Token, sstReadBytes: 8));
+        await WaitUntilAsync(() => budget.QueuedReads == 1, TimeSpan.FromSeconds(3));
+        var next = Task.Run(() => budget.Acquire(deadline.Token, sstReadBytes: 3));
+        await WaitUntilAsync(() => budget.QueuedReads == 2, TimeSpan.FromSeconds(3));
+        Assert.Equal(1, budget.ActiveReads);
+        Assert.Equal(7, budget.InFlightSstReadBytes);
+        Assert.Throws<KvReadOverloadedException>(() => budget.Acquire(CancellationToken.None, sstReadBytes: 1));
+        head.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(deadline.Token));
+        using var resumed = await next.WaitAsync(deadline.Token);
+        Assert.Equal(10, budget.InFlightSstReadBytes);
+        Assert.Equal(0, budget.QueuedReads);
+        Assert.Equal(1, budget.CanceledWaits);
+    }
+
+    /// <summary>等待超时不丢失额度，关闭后发送释放信号仍能让既有排队项成功。</summary>
+    [Fact]
+    public async Task SstReadBytes_TimeoutAndOwnerDisposeKeepAccountingBalanced()
+    {
+        using var immediate = new KvDiskReadBudget(2, 1, TimeSpan.Zero, maxInFlightSstReadBytes: 4);
+        using var occupied = immediate.Acquire(CancellationToken.None, sstReadBytes: 4);
+        Assert.Throws<KvReadOverloadedException>(() => immediate.Acquire(CancellationToken.None, sstReadBytes: 1));
+        Assert.Equal(1, immediate.TimedOutWaits);
+        Assert.Equal(0, immediate.QueuedReads);
+        Assert.Equal(4, immediate.InFlightSstReadBytes);
+        using var budget = new KvDiskReadBudget(2, maxInFlightSstReadBytes: 4);
+        using var first = budget.Acquire(CancellationToken.None, sstReadBytes: 4);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var waiting = Task.Run(() => budget.Acquire(deadline.Token, sstReadBytes: 3));
+        await WaitUntilAsync(() => budget.QueuedReads == 1, TimeSpan.FromSeconds(3));
+        budget.Dispose();
+        first.Dispose();
+        using var resumed = await waiting.WaitAsync(deadline.Token);
+        Assert.Equal(3, budget.InFlightSstReadBytes);
+        Assert.Throws<ObjectDisposedException>(() => budget.Acquire(CancellationToken.None, sstReadBytes: 1));
+        resumed.Dispose();
+        Assert.Equal(0, budget.InFlightSstReadBytes);
+    }
+
+    /// <summary>管理器与独立打开均在实际读块时强制上限，保留维护合并和解除限额后的数据读回。</summary>
+    [Fact]
+    public void SstReadBytes_OpenAndCompactRemainAvailableWhenLargeBlockIsRejected()
+    {
+        var options = KvOptions.Default with
+        {
+            StorageEngine = KvStorageEngine.Lsm,
+            MaxInFlightSstReadBytes = 1024,
+            ExpirerEnabled = false,
+            CleanupEnabled = false,
+        };
+        string path;
+        byte[] large = new byte[64 * 1024];
+        large[^1] = 42;
+        using (var manager = new KvKeyspaceManager(_root, options))
+        {
+            var kv = manager.Open("sample");
+            path = kv.RootDirectory;
+            kv.Put("large", large);
+            kv.Put("small", [1]);
+            kv.Compact();
+            Assert.Throws<KvReadOverloadedException>(() => kv.Get("large"));
+            Assert.Equal(new byte[] { 1 }, kv.Get("small"));
+        }
+        using (var limited = KvKeyspace.Open("sample", path, options))
+        {
+            Assert.Throws<KvReadOverloadedException>(() => limited.Get("large"));
+            limited.Put("new", [2]);
+            limited.Compact();
+            Assert.Equal(new byte[] { 2 }, limited.Get("new"));
+        }
+        using var reopened = KvKeyspace.Open("sample", path, options with { MaxInFlightSstReadBytes = 0 });
+        Assert.Equal(large, reopened.Get("large"));
+    }
+
     /// <summary>验证满队列立即拒绝，并且不会破坏现有读取租约。</summary>
     [Fact]
     public async Task Acquire_WhenQueueFull_RejectsAndPreservesExistingWaiter()

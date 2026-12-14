@@ -13,6 +13,255 @@ public sealed class SqlRowLockConcurrencyTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sndb-lock-concurrency-" + Guid.NewGuid().ToString("N"));
 
+    /// <summary>完整主键的候选已经读出，准备暂停时其他表仍能在另一个线程上完成写入。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MutationRead_PreparesOutsideManagerAndAllowsUnrelatedWriter(bool delete)
+    {
+        using var db = Open();
+        Run(db, "CREATE TABLE counters(id INT,value INT,PRIMARY KEY(id))");
+        Run(db, "INSERT INTO counters(id,value) VALUES(1,10)");
+        var store = db.Tables.Open("jobs");
+        long lookups = store.PrimaryKeyLookupCount;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        store.MutationReadPreparedTestHook = () =>
+        {
+            prepared.TrySetResult();
+            resume.Wait(deadline.Token);
+        };
+        var write = Start(() => Run(db, delete
+            ? "DELETE FROM jobs WHERE id=1 RETURNING id,value"
+            : "UPDATE jobs SET value=value+1 WHERE id=1"));
+        try
+        {
+            await prepared.Task.WaitAsync(deadline.Token);
+            Assert.Equal(lookups + 1, store.PrimaryKeyLookupCount);
+            var separate = Start(() => Run(db, "UPDATE counters SET value=value+1 WHERE id=1"));
+            Assert.Equal(1, Assert.IsType<RowsAffectedExecutionResult>(await separate.WaitAsync(deadline.Token)).RowsAffected);
+            Assert.False(write.IsCompleted);
+        }
+        finally
+        {
+            store.MutationReadPreparedTestHook = null;
+            resume.Set();
+            await write.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        if (delete)
+        {
+            var result = Assert.IsType<DeleteExecutionResult>(await write);
+            Assert.Equal([new object?[] { 1L, 10L }], result.Returning!.Rows);
+            Assert.Empty(Assert.IsType<SelectExecutionResult>(Run(db, "SELECT id FROM jobs WHERE id=1")).Rows);
+        }
+        else
+        {
+            Assert.Equal(11L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+        }
+        Assert.Equal(11L, Value(db, "SELECT value FROM counters WHERE id=1"));
+    }
+
+    /// <summary>准备后的插入、删除重建和同键更新使旧候选失效，赋值应按最新行重新计算。</summary>
+    [Theory]
+    [InlineData("insert")]
+    [InlineData("replace")]
+    [InlineData("update")]
+    public void UpdateRead_RechecksMissingOrStaleCandidate(string change)
+    {
+        using var db = Open();
+        if (change == "insert")
+            Run(db, "DELETE FROM jobs WHERE id=1");
+        var store = db.Tables.Open("jobs");
+        bool prepared = false;
+        store.MutationReadPreparedTestHook = () =>
+        {
+            prepared = true;
+            store.MutationReadPreparedTestHook = null;
+            if (change == "replace")
+                Run(db, "DELETE FROM jobs WHERE id=1");
+            Run(db, change == "update"
+                ? "UPDATE jobs SET value=40 WHERE id=1"
+                : "INSERT INTO jobs(id,value) VALUES(1,40)");
+        };
+        var result = Assert.IsType<RowsAffectedExecutionResult>(Run(db, "UPDATE jobs SET value=value+2 WHERE id=1"));
+        Assert.True(prepared);
+        Assert.Equal(1, result.RowsAffected);
+        Assert.Equal(42L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+    }
+
+    /// <summary>准备期间重建同名表或 TRUNCATE，不允许把旧更新应用于新的表代际。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void MutationRead_NewGenerationRejectsStaleBinding(bool truncate, bool delete)
+    {
+        using var db = Open();
+        db.Tables.Open("jobs").MutationReadPreparedTestHook = () =>
+        {
+            if (truncate)
+                Run(db, "TRUNCATE TABLE jobs");
+            else
+            {
+                Run(db, "DROP TABLE jobs");
+                Run(db, "CREATE TABLE jobs(id INT,value INT,PRIMARY KEY(id))");
+            }
+            Run(db, "INSERT INTO jobs(id,value) VALUES(1,55)");
+        };
+        var error = Assert.Throws<TableConstraintException>(() => Run(db, delete
+            ? "DELETE FROM jobs WHERE id=1 RETURNING *"
+            : "UPDATE jobs SET value=value+1 WHERE id=1"));
+        Assert.Equal(TableConstraintException.ConcurrencyConflict, error.ErrorCode);
+        Assert.Equal(55L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+    }
+
+    /// <summary>准备完成后取消不得发布候选写入，后续可以重试。</summary>
+    [Theory]
+    [InlineData("UPDATE jobs SET value=11 WHERE id=1")]
+    [InlineData("DELETE FROM jobs WHERE id=1 RETURNING *")]
+    public void MutationRead_CancelBeforeRecheckLeavesRowUntouched(string sql)
+    {
+        using var db = Open();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var store = db.Tables.Open("jobs");
+        store.MutationReadPreparedTestHook = deadline.Cancel;
+        var options = new SqlExecutionOptions { CancellationToken = deadline.Token };
+        var error = Assert.Throws<RoutineExecutionException>(() =>
+            Run(db, sql, options: options));
+        Assert.Equal(RoutineErrorCodes.Cancelled, error.Code);
+        Assert.Equal(deadline.Token, Assert.IsType<OperationCanceledException>(error.InnerException).CancellationToken);
+        store.MutationReadPreparedTestHook = null;
+        Assert.Equal(10L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+        Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+        Run(db, "UPDATE jobs SET value=11 WHERE id=1");
+        Assert.Equal(11L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+    }
+
+    /// <summary>准备后新增触发器必须重新绑定，重试时触发器仅执行一次。</summary>
+    [Fact]
+    public void UpdateRead_TriggerChangeRequiresRebinding()
+    {
+        using var db = Open();
+        Run(db, "CREATE TABLE audit_rows(id INT,value INT,PRIMARY KEY(id))");
+        var store = db.Tables.Open("jobs");
+        store.MutationReadPreparedTestHook = () => Run(db, """
+            CREATE TRIGGER jobs_updated AFTER UPDATE ON jobs FOR EACH ROW
+            LANGUAGE SQL AS BEGIN
+                INSERT INTO audit_rows(id,value) VALUES(NEW.id,NEW.value);
+            END
+            """);
+        var error = Assert.Throws<TableConstraintException>(() => Run(db, "UPDATE jobs SET value=value+1 WHERE id=1"));
+        Assert.Equal(TableConstraintException.ConcurrencyConflict, error.ErrorCode);
+        Assert.Equal(10L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+        store.MutationReadPreparedTestHook = () => throw new InvalidOperationException("触发器路径不得预读。");
+        Run(db, "UPDATE jobs SET value=value+1 WHERE id=1");
+        Assert.Equal(11L, Value(db, "SELECT value FROM audit_rows WHERE id=1"));
+    }
+
+    /// <summary>删除时重新检查空行和已修改的候选，RETURNING 必须对应实际删除的行。</summary>
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("insert")]
+    [InlineData("update")]
+    [InlineData("delete")]
+    public void DeleteRead_ReturnsOnlyCurrentRows(string change)
+    {
+        using var db = Open();
+        if (change is "missing" or "insert")
+            Run(db, "DELETE FROM jobs WHERE id=1");
+        var store = db.Tables.Open("jobs");
+        bool prepared = false;
+        store.MutationReadPreparedTestHook = () =>
+        {
+            prepared = true;
+            store.MutationReadPreparedTestHook = null;
+            if (change == "insert")
+                Run(db, "INSERT INTO jobs(id,value) VALUES(1,40)");
+            if (change == "update")
+                Run(db, "UPDATE jobs SET value=40 WHERE id=1");
+            if (change == "delete")
+                Run(db, "DELETE FROM jobs WHERE id=1");
+        };
+        var result = Assert.IsType<DeleteExecutionResult>(Run(db, "DELETE FROM jobs WHERE id=1 RETURNING id,value"));
+        Assert.True(prepared);
+        if (change is "missing" or "delete")
+        {
+            Assert.Equal(0, result.SeriesAffected);
+            Assert.Empty(result.Returning!.Rows);
+        }
+        else
+        {
+            Assert.Equal(1, result.SeriesAffected);
+            Assert.Equal([new object?[] { 1L, 40L }], result.Returning!.Rows);
+        }
+        Assert.Empty(Assert.IsType<SelectExecutionResult>(Run(db, "SELECT id FROM jobs WHERE id=1")).Rows);
+    }
+
+    /// <summary>持有者提交会使删除的预读失效，级联行不计入 RETURNING，行锁重试不能重复预读。</summary>
+    [Fact]
+    public async Task DeleteRead_LockRetryRechecksParentAndCascadesOnce()
+    {
+        using var db = Open();
+        Run(db, "CREATE TABLE children(id INT,parent_id INT,PRIMARY KEY(id),FOREIGN KEY(parent_id) REFERENCES jobs(id) ON DELETE CASCADE)");
+        Run(db, "INSERT INTO children(id,parent_id) VALUES(10,1),(20,2)");
+        var store = db.Tables.Open("jobs");
+        var holder = new SqlTransactionContext();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            Run(db, "SELECT id FROM jobs WHERE id=1 FOR UPDATE", holder);
+            int calls = 0;
+            store.MutationReadPreparedTestHook = () => Interlocked.Increment(ref calls);
+            var pending = Start(() => Run(db, "DELETE FROM jobs WHERE id=1 RETURNING id,value",
+                options: new SqlExecutionOptions { CancellationToken = deadline.Token }));
+            WaitQueued(db);
+            Run(db, "UPDATE jobs SET value=77 WHERE id=1", holder);
+            Run(db, "COMMIT", holder);
+            var result = Assert.IsType<DeleteExecutionResult>(await pending.WaitAsync(deadline.Token));
+            Assert.Equal(1, calls);
+            Assert.Equal(1, result.SeriesAffected);
+            Assert.Equal([new object?[] { 1L, 77L }], result.Returning!.Rows);
+            Assert.Equal(20L, Value(db, "SELECT id FROM children"));
+        }
+        finally
+        {
+            store.MutationReadPreparedTestHook = null;
+            Finish(holder);
+        }
+    }
+
+    /// <summary>DELETE 触发器定义改变后拒绝旧请求，显式事务及触发器入口沿用原语义。</summary>
+    [Fact]
+    public void DeleteRead_RejectsNewTriggerAndPreservesTransactionalRollback()
+    {
+        using var db = Open();
+        Run(db, "CREATE TABLE deleted_rows(id INT,value INT,PRIMARY KEY(id))");
+        var store = db.Tables.Open("jobs");
+        store.MutationReadPreparedTestHook = () => Run(db, """
+            CREATE TRIGGER jobs_deleted AFTER DELETE ON jobs FOR EACH ROW
+            LANGUAGE SQL AS BEGIN
+                INSERT INTO deleted_rows(id,value) VALUES(OLD.id,OLD.value);
+            END
+            """);
+        const string sql = "DELETE FROM jobs WHERE id=1 RETURNING id,value";
+        var error = Assert.Throws<TableConstraintException>(() => Run(db, sql));
+        Assert.Equal(TableConstraintException.ConcurrencyConflict, error.ErrorCode);
+        store.MutationReadPreparedTestHook = () => throw new InvalidOperationException("事务和触发器路径不得预读。");
+        var transaction = new SqlTransactionContext();
+        try
+        {
+            Run(db, sql, transaction);
+            Run(db, "ROLLBACK", transaction);
+        }
+        finally { Finish(transaction); }
+        Assert.Equal(10L, Value(db, "SELECT value FROM jobs WHERE id=1"));
+        Assert.Empty(Assert.IsType<SelectExecutionResult>(Run(db, "SELECT id FROM deleted_rows")).Rows);
+        Run(db, sql);
+        Assert.Equal(10L, Value(db, "SELECT value FROM deleted_rows WHERE id=1"));
+    }
+
     [Fact]
     public async Task Select_OrdinaryWait_ReleasesStoreMonitorAndReadsCommittedValue()
     {

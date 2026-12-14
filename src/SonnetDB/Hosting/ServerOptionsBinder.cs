@@ -194,6 +194,8 @@ internal static class ServerOptionsBinder
             1,
             50_000_000);
         options.Kv.MaxConcurrentStateReads = Math.Clamp(options.Kv.MaxConcurrentStateReads, 1, 256);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.Kv.MaxInFlightSstReadBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.Kv.MaxBackgroundCompactionOutputBytes);
         options.Kv.MaxQueuedStateReads = Math.Clamp(
             options.Kv.MaxQueuedStateReads,
             0,

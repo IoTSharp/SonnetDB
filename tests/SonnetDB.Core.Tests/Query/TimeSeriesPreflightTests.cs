@@ -166,6 +166,34 @@ public sealed class TimeSeriesPreflightTests : IDisposable
     }
 
     [Fact]
+    public void Preflight_LongTtlMatchesRetentionPreviewAndExecutionAtMillisecondBoundary()
+    {
+        const long nextMillisecond = 1_000_000_000_000L;
+        using var database = Tsdb.Open(Options with
+        {
+            Retention = new RetentionPolicy
+            {
+                Enabled = true,
+                Ttl = TimeSpan.FromTicks(nextMillisecond * TimeSpan.TicksPerMillisecond - 1),
+                NowFn = () => nextMillisecond + 9000L,
+                PollInterval = TimeSpan.FromHours(1),
+            },
+        });
+        ulong id = Write(database, 9000L, 1);
+        Write(database, 9001L, 2);
+        database.FlushNow();
+
+        var report = database.ForSeries(id, "value").Between(9000L, 9001L).Preflight();
+        var plan = database.PreviewRetention();
+        Assert.Equal(nextMillisecond - 1, report.RetentionTtl);
+        Assert.Equal(9001L, report.RetentionCutoff);
+        Assert.Equal(1, report.ExpiredPoints);
+        Assert.Equal(report.RetentionCutoff, plan.Cutoff);
+        Assert.Equal(plan.Cutoff, database.Retention!.RunOnce().Cutoff);
+        Assert.Equal(9001L, Assert.Single(database.ForSeries(id, "value").ReadPoints()).Timestamp);
+    }
+
+    [Fact]
     public void Preflight_DisabledRetention_DoesNotInvokeClockOrInventCutoff()
     {
         using var database = Tsdb.Open(Options with

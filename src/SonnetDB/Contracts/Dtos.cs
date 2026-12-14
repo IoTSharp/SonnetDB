@@ -337,7 +337,11 @@ public sealed record KvDiagnosticsResponse(
     int FrozenOverlayEntries,
     long WalBytes,
     int MaxSnapshotOverlayEntries,
-    IReadOnlyList<KvHotKeyResponse> HotKeys);
+    IReadOnlyList<KvHotKeyResponse> HotKeys)
+{
+    /// <summary>本次打开后因后台合并输出超限而放弃的作业数。共享 LSM 按整个实例统计。</summary>
+    public long BackgroundCompactionOutputRejections { get; init; }
+}
 
 /// <summary>KV 诊断请求。</summary>
 public sealed record KvDiagnosticsRequest(int? TopHotKeys = null);

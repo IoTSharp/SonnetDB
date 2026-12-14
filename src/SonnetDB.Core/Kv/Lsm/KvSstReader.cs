@@ -235,7 +235,8 @@ internal sealed class KvSstReader : IDisposable
         ReadOnlySpan<byte> userKey,
         long snapshotSequence,
         out KvSstEntry entry,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool maintenanceRead = false)
     {
         entry = default;
         cancellationToken.ThrowIfCancellationRequested();
@@ -247,7 +248,7 @@ internal sealed class KvSstReader : IDisposable
             return false;
         }
 
-        using KvSstIterator iterator = CreateIterator(cancellationToken);
+        using KvSstIterator iterator = CreateIterator(cancellationToken, maintenanceRead);
         iterator.Seek(KvInternalKey.EncodeSeekKey(userKey, snapshotSequence));
         if (!iterator.Valid || !KvInternalKey.UserKey(iterator.Key).SequenceEqual(userKey))
             return false;
@@ -440,7 +441,7 @@ internal sealed class KvSstReader : IDisposable
         bool maintenanceRead,
         CancellationToken cancellationToken)
     {
-        using KvDiskReadBudget.ReadLease? lease = readBudget?.Acquire(cancellationToken, maintenanceRead);
+        using KvDiskReadBudget.ReadLease? lease = readBudget?.Acquire(cancellationToken, maintenanceRead, length);
         // 大值可能独占一个块。排队、拒绝、超时的读取不能预先占有整块缓冲。
         cancellationToken.ThrowIfCancellationRequested();
         byte[] destination = new byte[length];

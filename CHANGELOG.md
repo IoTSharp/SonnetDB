@@ -7,6 +7,18 @@
 
 ## [Unreleased]
 
+### 主键删除预读、后台合并预算和时序窗口预览
+
+- 普通自动提交 DELETE 支持完整主键候选预读。锁内重新核对表身份、存储代次、行数据和触发器，RETURNING 返回实际删除的行。
+- 新增 `Kv.MaxBackgroundCompactionOutputBytes`，默认关闭。后台作业超额时保留输入，清除未发布输出。KV 诊断响应增加 `backgroundCompactionOutputRejections`。[配置与排查](docs/troubleshooting.md#kv-后台合并输出预算)
+- 新增 `Tsdb.PreviewTimePartitions()`，支持按显式固定窗口查看已发布段和候选补录点的时间归属。[窗口边界与限制](docs/design/time-series-write-partition-duplicates-decisions.md#只读预览分区窗口)
+
+### 主键更新预读、SST 冷读预算和保留计划预览
+
+- 普通自动提交 UPDATE 在完整主键等值定位时可先在管理锁外读取候选行，进入锁后复核目标和数据序号。数据已改变时重读，存储目标被替换时拒绝旧绑定。
+- 新增默认关闭的 `Kv.MaxInFlightSstReadBytes`。前台 SST 物理读取同时申请读槽和字节，维护读取独立。[配置说明](docs/troubleshooting.md#kv-sst-冷读预算)
+- 新增嵌入式 `Tsdb.PreviewRetention()` 预览已发布段的保留计划。时序预检、预览与实际清理统一使用整数 TTL 换算。
+
 ### SQL 会话与等锁控制、冷读和时序合并
 
 - REST、Frame 查询和写入、两种过程入口统一先获得 SQL 许可，再进入逻辑连接会话，避免跨入口相互等待。新增可选的 `SqlHttpAdmission.ReservedNonWaitingPermits`，按库限制普通自动提交 UPDATE 同步等锁的请求数，默认关闭。[配置和限制](docs/troubleshooting.md#sql-请求过载保护)

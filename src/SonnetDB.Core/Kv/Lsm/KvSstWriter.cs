@@ -33,6 +33,9 @@ internal sealed record KvSstWriterOptions
     /// <summary>迁移暂存 SST 专用的隔离 I/O 故障接点；普通 flush/compaction 不安装。</summary>
     internal KvMigrationIoTestHook? IoTestHook { get; init; }
 
+    /// <summary>同一次后台合并所有输出共享的写入额度。</summary>
+    internal KvCompactionOutputBudget? OutputBudget { get; init; }
+
     internal void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(BlockSize, 256);
@@ -293,11 +296,11 @@ internal sealed class KvSstWriter : IDisposable
         {
             File.Delete(_tempPath);
         }
-        catch (IOException)
+        catch (IOException) when (_options.OutputBudget?.Rejection is null)
         {
             // 临时文件由后续孤儿清理（K2 manifest）回收；此处不能掩盖调用方原始异常。
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException) when (_options.OutputBudget?.Rejection is null)
         {
         }
     }
@@ -394,6 +397,7 @@ internal sealed class KvSstWriter : IDisposable
 
     private void WriteBytes(ReadOnlySpan<byte> content)
     {
+        _options.OutputBudget?.Reserve(content.Length);
         _options.IoTestHook?.Invoke(KvMigrationIoPhase.BeforeWrite, _tempPath, _stream, content);
         _stream!.Write(content);
     }

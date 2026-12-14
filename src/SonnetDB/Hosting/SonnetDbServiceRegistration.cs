@@ -302,6 +302,8 @@ internal static class SonnetDbServiceRegistration
             MaxOverlayEntries = options.MaxOverlayEntries,
             MaxSnapshotOverlayEntries = options.MaxSnapshotOverlayEntries,
             MaxConcurrentStateReads = options.MaxConcurrentStateReads,
+            MaxInFlightSstReadBytes = options.MaxInFlightSstReadBytes,
+            MaxBackgroundCompactionOutputBytes = options.MaxBackgroundCompactionOutputBytes,
             MaxQueuedStateReads = options.MaxQueuedStateReads,
             StateReadWaitTimeoutMilliseconds = options.StateReadWaitTimeoutMilliseconds,
             IndexRebuildMaxWalBytes = options.IndexRebuildMaxWalBytes,

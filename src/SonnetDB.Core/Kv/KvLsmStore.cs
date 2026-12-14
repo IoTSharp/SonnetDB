@@ -197,7 +197,7 @@ internal sealed class KvLsmStore : IDisposable
     internal byte[]? ReadMaintenance(long storageId, string name)
     {
         _ = Get(storageId);
-        using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue);
+        using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue, recoveryRead: true);
         return snapshot.GetRaw(MaintenanceKey(storageId, name)) is { } value ? value.Value.ToArray() : null;
     }
 
@@ -326,7 +326,7 @@ internal sealed class KvLsmStore : IDisposable
     {
         var sequences = new Dictionary<long, long>();
         long nextId = 1;
-        using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue.ToUniversalTime());
+        using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue, recoveryRead: true);
         using KvSnapshotIterator iterator = snapshot.CreateIterator(MetaPrefix, KvLsmKeyspaceBackend.PrefixUpperBound(MetaPrefix));
         for (iterator.SeekToFirst(); iterator.Valid; iterator.MoveNext())
         {

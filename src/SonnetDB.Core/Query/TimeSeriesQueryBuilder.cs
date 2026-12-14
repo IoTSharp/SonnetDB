@@ -295,7 +295,7 @@ public sealed class TimeSeriesQueryBuilder
             report = report with { RetentionEnabled = _retention.Enabled };
             if (_retention.Enabled)
             {
-                long ttl = _retention.TtlInTimestampUnits ?? (long)_retention.Ttl.TotalMilliseconds;
+                long ttl = _retention.EffectiveTtl;
                 cancellationToken.ThrowIfCancellationRequested();
                 long now = _retention.NowFn();
                 cancellationToken.ThrowIfCancellationRequested();

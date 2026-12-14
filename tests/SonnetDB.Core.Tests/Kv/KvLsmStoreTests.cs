@@ -1,4 +1,5 @@
 using System.Text;
+using SonnetDB.Exceptions;
 using SonnetDB.Kv;
 using SonnetDB.Kv.Lsm;
 using Xunit;
@@ -18,6 +19,31 @@ public sealed class KvLsmStoreTests : IDisposable
     private string StoreRoot => Path.Combine(_root, "lsm");
 
     private string Sidecar(string name) => Path.Combine(_root, "tables", name);
+
+    /// <summary>极低的前台读取额度不能阻止共享目录和表行数重建，普通点查仍受限。</summary>
+    [Fact]
+    public void SstReadBytes_SharedReopenAndRowCountRecoveryUseMaintenanceChannel()
+    {
+        long id;
+        using (var budget = new KvDiskReadBudget(1))
+        using (var store = KvLsmStore.Open(StoreRoot, Options(), budget))
+        {
+            id = store.Create("rows");
+            using var table = KvKeyspace.OpenShared("rows", Sidecar("rows"), store, id, Options(), budget);
+            table.Put("row", [1]);
+            table.Compact();
+        }
+        var limited = Options() with { MaxInFlightSstReadBytes = 1 };
+        using var newBudget = new KvDiskReadBudget(limited);
+        using var reopened = KvLsmStore.Open(StoreRoot, limited, newBudget);
+        using var rows = KvKeyspace.OpenShared("rows", Sidecar("rows"), reopened, id, limited, newBudget);
+        Assert.Equal(1, rows.LoadTableRowCount());
+        Assert.Equal(1, reopened.ReadRowCount(id));
+        Assert.Equal(0, newBudget.RejectedReads);
+        Assert.Throws<KvReadOverloadedException>(() => rows.Get("row"));
+        Assert.Equal(0, newBudget.InFlightSstReadBytes);
+        Assert.Equal(0, newBudget.MaintenanceActiveReads);
+    }
 
     /// <summary>同名 key 在不同逻辑 keyspace 中互不可见；扫描、计数、快照与条件写都只作用于本前缀。</summary>
     [Fact]

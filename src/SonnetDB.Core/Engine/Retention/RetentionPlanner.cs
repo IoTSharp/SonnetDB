@@ -36,12 +36,24 @@ public static class RetentionPlanner
         if (!policy.Enabled || readers.Count == 0)
             return new RetentionPlan(0, [], []);
 
-        // 以整数截取完整毫秒，避免较长的 TTL 经浮点换算后进位。
-        long ttlUnits = policy.TtlInTimestampUnits ?? policy.Ttl.Ticks / TimeSpan.TicksPerMillisecond;
         long now = policy.NowFn();
+        return PlanSnapshot(readers, existingTombstones.SnapshotByKey(), policy, now, CancellationToken.None);
+    }
+
+    internal static RetentionPlan PlanSnapshot(
+        IReadOnlyList<SegmentReader> readers,
+        IReadOnlyDictionary<(ulong SeriesId, string FieldName), Tombstone[]> existingTombstones,
+        RetentionPolicy policy,
+        long now,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!policy.Enabled || readers.Count == 0)
+            return new RetentionPlan(0, [], []);
+
         // 过期计划在写入墓碑或删除段之前计算完成。算术溢出必须使本轮明确失败，
         // 不能把回绕后的截止线当成有效时间而误删数据。
-        long cutoff = checked(now - ttlUnits);
+        long cutoff = checked(now - policy.EffectiveTtl);
 
         var segmentsToDrop = new List<long>();
         // 每个键只扫描一次已有墓碑，缓存覆盖到 cutoff - 1 的最早起点。
@@ -50,6 +62,7 @@ public static class RetentionPlanner
 
         foreach (var reader in readers)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             // 整段全部过期 → 加入 drop 列表
             if (reader.MaxTimestamp < cutoff)
             {
@@ -65,6 +78,7 @@ public static class RetentionPlanner
             // 遍历该段所有 BlockDescriptor，为过期 block 注入墓碑
             foreach (var block in reader.Blocks)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (tombstonesToInject.Count >= policy.MaxTombstonesPerRound)
                     break;
 
@@ -77,12 +91,16 @@ public static class RetentionPlanner
                 if (!coveredFrom.TryGetValue(key, out long coverageStart))
                 {
                     coverageStart = cutoff;
-                    foreach (var tomb in existingTombstones.GetForSeriesField(block.SeriesId, block.FieldName))
+                    if (existingTombstones.TryGetValue(key, out var existing))
                     {
-                        if (tomb.ToTimestamp >= cutoff - 1)
-                            coverageStart = Math.Min(coverageStart, tomb.FromTimestamp);
-                        if (coverageStart == long.MinValue)
-                            break;
+                        foreach (var tomb in existing)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (tomb.ToTimestamp >= cutoff - 1)
+                                coverageStart = Math.Min(coverageStart, tomb.FromTimestamp);
+                            if (coverageStart == long.MinValue)
+                                break;
+                        }
                     }
                     coveredFrom.Add(key, coverageStart);
                 }
@@ -100,6 +118,7 @@ public static class RetentionPlanner
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return new RetentionPlan(cutoff, segmentsToDrop.AsReadOnly(), tombstonesToInject.AsReadOnly());
     }
 }

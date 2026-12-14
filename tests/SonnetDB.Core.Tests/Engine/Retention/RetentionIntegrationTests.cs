@@ -202,6 +202,95 @@ public sealed class RetentionIntegrationTests : IDisposable
         PollInterval = TimeSpan.FromHours(24),
     };
 
+    [Fact]
+    public void PreviewRetention_MatchesOneRoundAndLeavesSegmentsAndTombstonesUntouched()
+    {
+        int reads = 0;
+        using var db = Tsdb.Open(MakeOptions(FixedCutoff with
+        {
+            NowFn = () => { reads++; return 10000L; },
+            MaxTombstonesPerRound = 1,
+        }));
+        db.Write(MakePoint(8000L, 1.0));
+        db.Write(MakePoint(9000L, 2.0));
+        db.FlushNow();
+        db.Write(MakePoint(7500L, 3.0, "load"));
+        db.Write(MakePoint(9200L, 4.0, "load"));
+        db.FlushNow();
+        db.Write(MakePoint(5000L, 5.0));
+        db.FlushNow();
+
+        var retention = db.Retention!;
+        var segments = db.ListSegments().Select(s => s.Path).ToArray();
+        var checkpoint = db.CheckpointLsn;
+        var plan = db.PreviewRetention();
+
+        Assert.Equal(1, reads);
+        Assert.Equal(9000L, plan.Cutoff);
+        Assert.Single(plan.SegmentsToDrop);
+        var tomb = Assert.Single(plan.TombstonesToInject);
+        Assert.Equal("usage", tomb.FieldName);
+        Assert.Equal(8999L, tomb.ToTimestamp);
+        Assert.Empty(db.Tombstones.All);
+        Assert.Equal(segments, db.ListSegments().Select(s => s.Path));
+        Assert.Equal(checkpoint, db.CheckpointLsn);
+        Assert.Equal(0L, retention.InjectedTombstoneCount);
+        Assert.Equal(0L, retention.DroppedSegmentCount);
+        Assert.Equal(new long[] { 5000L, 8000L, 9000L }, QueryAll(db, tomb.SeriesId, "usage").Select(p => p.Timestamp));
+
+        var stats = retention.RunOnce();
+        Assert.Equal(2, reads);
+        Assert.Equal(plan.Cutoff, stats.Cutoff);
+        Assert.Equal(plan.SegmentsToDrop.Count, stats.DroppedSegments);
+        Assert.Equal(plan.TombstonesToInject.Count, stats.InjectedTombstones);
+        Assert.Equal(9000L, Assert.Single(QueryAll(db, tomb.SeriesId, "usage")).Timestamp);
+        var next = db.PreviewRetention();
+        Assert.Empty(next.SegmentsToDrop);
+        Assert.Equal("load", Assert.Single(next.TombstonesToInject).FieldName);
+    }
+
+    [Fact]
+    public void PreviewRetention_DisabledWorkerAllowsCandidateAndDoesNotFlushMemory()
+    {
+        var disabled = RetentionPolicy.Default with { NowFn = () => throw new InvalidOperationException() };
+        using var db = Tsdb.Open(MakeOptions(disabled));
+        var noClock = FixedCutoff with { NowFn = () => throw new InvalidOperationException() };
+        Assert.Empty(db.PreviewRetention(noClock).SegmentsToDrop);
+        db.Write(MakePoint(100L, 1.0));
+        Assert.Empty(db.PreviewRetention(noClock).SegmentsToDrop);
+        Assert.Equal(0, db.Segments.SegmentCount);
+        db.FlushNow();
+        db.Write(MakePoint(200L, 2.0));
+
+        Assert.Equal(0L, db.PreviewRetention().Cutoff);
+        var plan = db.PreviewRetention(FixedCutoff);
+        Assert.Single(plan.SegmentsToDrop);
+        Assert.Empty(plan.TombstonesToInject);
+        Assert.Equal(1L, db.MemTable.PointCount);
+        Assert.Equal(1, db.Segments.SegmentCount);
+        Assert.Null(db.Retention);
+        Assert.Empty(db.PreviewRetention().SegmentsToDrop);
+    }
+
+    [Fact]
+    public void PreviewRetention_CancellationInvalidClockOverflowAndCloseNeverExecutePlan()
+    {
+        using var db = Tsdb.Open(MakeOptions(RetentionPolicy.Default));
+        db.Write(MakePoint(100L, 1.0));
+        db.FlushNow();
+        using var canceled = new CancellationTokenSource();
+        var cancelOnce = FixedCutoff with { NowFn = () => { canceled.Cancel(); return 10000L; } };
+        Assert.ThrowsAny<OperationCanceledException>(() => db.PreviewRetention(cancelOnce, canceled.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() => db.PreviewRetention(cancellationToken: canceled.Token));
+        Assert.Throws<ArgumentNullException>(() => db.PreviewRetention(FixedCutoff with { NowFn = null! }));
+        Assert.Throws<OverflowException>(() => db.PreviewRetention(FixedCutoff with { NowFn = () => long.MinValue }));
+        Assert.Single(db.PreviewRetention(FixedCutoff).SegmentsToDrop);
+        Assert.Equal(1, db.Segments.SegmentCount);
+        Assert.Empty(db.Tombstones.All);
+        db.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => db.PreviewRetention());
+    }
+
     /// <summary>压缩遇到活动表或密封表中的过期补录点时保留墓碑，补录点被物理清除后允许回收。</summary>
     [Theory]
     [InlineData(false)]

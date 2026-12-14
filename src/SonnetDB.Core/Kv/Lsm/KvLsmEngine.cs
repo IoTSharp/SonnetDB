@@ -81,6 +81,9 @@ internal sealed record KvLsmEngineOptions
     /// <summary>后台调度时每轮最多执行的 compaction 作业数，之后重新排队，让其他引擎有机会执行。</summary>
     internal int MaxCompactionJobsPerTurn { get; init; } = 4;
 
+    /// <summary>单个后台作业的累计 SST 输出字节上限，0 表示关闭。</summary>
+    internal long MaxBackgroundCompactionOutputBytes { get; init; }
+
     /// <summary>仅后台 compaction 的暂停条件；flush 与显式 Compact 不受影响，L0 停写水位强制推进。</summary>
     internal Func<KvCleanupThrottleReason>? CompactionPauseReason { get; init; }
 
@@ -94,6 +97,7 @@ internal sealed record KvLsmEngineOptions
     {
         ArgumentNullException.ThrowIfNull(Compaction);
         Compaction.Validate();
+        ArgumentOutOfRangeException.ThrowIfNegative(MaxBackgroundCompactionOutputBytes);
         ArgumentOutOfRangeException.ThrowIfLessThan(Level0StopWritesTrigger, Compaction.Level0CompactionTrigger);
         ArgumentNullException.ThrowIfNull(UtcNowTicks);
         ArgumentOutOfRangeException.ThrowIfLessThan(WriteBufferBytes, 64 * 1024);
@@ -176,8 +180,11 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     private readonly Action _compactionJob;
     private readonly Timer? _compactionDelay;
     private long _compactionPauseCount;
+    private long _backgroundCompactionOutputRejections;
+    private WeakReference<KvVersion>? _deferredCompactionVersion;
 
     internal long CompactionPauseCount => Interlocked.Read(ref _compactionPauseCount);
+    internal long BackgroundCompactionOutputRejections => Interlocked.Read(ref _backgroundCompactionOutputRejections);
     private readonly object _backgroundSync = new();
     private int _backgroundJobs;
     private bool _shuttingDown;
@@ -368,7 +375,8 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                         catch (ObjectDisposedException) when (Volatile.Read(ref _disposed)) { }
                         return;
                     }
-                    more = CompactCore(_shutdown.Token, Math.Max(1, _options.MaxCompactionJobsPerTurn));
+                    more = CompactCore(_shutdown.Token, Math.Max(1, _options.MaxCompactionJobsPerTurn),
+                        _options.MaxBackgroundCompactionOutputBytes);
                 }
                 finally
                 {
@@ -398,7 +406,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
         KvVersion version = _versions.AcquireCurrent();
         try
         {
-            return version.Files(0).Count < _options.Level0StopWritesTrigger
+            return !IsCompactionDeferred(version) && version.Files(0).Count < _options.Level0StopWritesTrigger
                 && KvCompactionPicker.Pick(version, _options.Compaction, _compactPointers) is not null
                 && _options.CompactionPauseReason() != KvCleanupThrottleReason.None;
         }
@@ -953,7 +961,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     }
 
     /// <summary>取得当前一致快照；用完必须释放以便回收旧 SST。</summary>
-    internal KvLsmSnapshot AcquireSnapshot(DateTimeOffset? readTimestampUtc = null)
+    internal KvLsmSnapshot AcquireSnapshot(DateTimeOffset? readTimestampUtc = null, bool recoveryRead = false)
     {
         long readTicks = (readTimestampUtc ?? DateTimeOffset.UtcNow).UtcTicks;
         lock (_stateLock)
@@ -961,7 +969,9 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             ObjectDisposedException.ThrowIf(_disposed, this);
             long sequence = Volatile.Read(ref _lastSequence);
             ReadState state = _state;
-            return new KvLsmSnapshot(this, sequence, readTicks, state.Mutable, state.Immutables, state.Version.AddReference());
+            // 启用前台字节预算后，恢复目录和行数元数据走独立维护槽。未配置时保留原读取路径。
+            bool maintenanceRead = recoveryRead && _options.ReadBudget?.MaxInFlightSstReadBytes > 0;
+            return new KvLsmSnapshot(this, sequence, readTicks, state.Mutable, state.Immutables, state.Version.AddReference(), maintenanceRead);
         }
     }
 
@@ -1376,7 +1386,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     }
 
     /// <summary>调用方已持有 compaction 门；执行最多 <paramref name="maxJobs"/> 个作业，返回是否仍有待执行的作业。</summary>
-    private bool CompactCore(CancellationToken cancellationToken, int maxJobs)
+    private bool CompactCore(CancellationToken cancellationToken, int maxJobs, long maxOutputBytes = 0)
     {
         for (int executed = 0; ; executed++)
         {
@@ -1389,12 +1399,16 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             KvVersion version = _versions.AcquireCurrent();
             try
             {
+                // 排队中的重复调度不能重新写出同一版输入。新刷盘或重开会提供新版本。
+                if (maxOutputBytes > 0 && IsCompactionDeferred(version))
+                    return false;
                 KvCompactionJob? job = KvCompactionPicker.Pick(version, _options.Compaction, _compactPointers);
                 if (job is null)
                     return false;
                 if (executed >= maxJobs)
                     return true;
-                RunCompactionJob(job, version, cancellationToken);
+                if (!RunCompactionJob(job, version, cancellationToken, maxOutputBytes))
+                    return false;
             }
             finally
             {
@@ -1404,9 +1418,14 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
         }
     }
 
-    private void RunCompactionJob(KvCompactionJob job, KvVersion version, CancellationToken cancellationToken)
+    private bool IsCompactionDeferred(KvVersion version)
+        => _deferredCompactionVersion is { } deferred && deferred.TryGetTarget(out KvVersion? previous)
+            && ReferenceEquals(version, previous);
+
+    private bool RunCompactionJob(KvCompactionJob job, KvVersion version, CancellationToken cancellationToken, long maxOutputBytes = 0)
     {
         long completedOutputBytes;
+        var budget = maxOutputBytes > 0 && !job.IsTrivialMove ? new KvCompactionOutputBudget(maxOutputBytes) : null;
         try
         {
             // compaction 是后台维护：输入块读取走读取预算的维护通道，请求过载不会让 compaction 失败并使 keyspace 只读。
@@ -1416,7 +1435,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                 _versions,
                 file => GetReader(file.FileNumber, cancellationToken, maintenanceRead: true).CreateIterator(cancellationToken, maintenanceRead: true),
                 file => GetReader(file.FileNumber, cancellationToken, maintenanceRead: true).RangeTombstones,
-                _options.SstWriterOptions,
+                budget is null ? _options.SstWriterOptions : _options.SstWriterOptions with { OutputBudget = budget },
                 _options.Compaction,
                 _options.UtcNowTicks(),
                 cancellationToken);
@@ -1425,6 +1444,13 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             _versions.LogAndApply(edit);
             _options.TestHook?.Invoke(KvLsmEnginePhase.CompactionAfterManifestCommit);
             completedOutputBytes = job.IsTrivialMove ? 0 : edit.AddedFiles.Sum(static file => file.FileSize);
+        }
+        catch (Exception exception) when (ReferenceEquals(exception, budget?.Rejection))
+        {
+            // 未发布任何输出，输入版本仍可读写。既有 L0 水位及写入背压不因本次拒绝而放宽。
+            _deferredCompactionVersion = new WeakReference<KvVersion>(version);
+            Interlocked.Increment(ref _backgroundCompactionOutputRejections);
+            return false;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -1447,6 +1473,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             }
             Monitor.PulseAll(_writeLock);
         }
+        return true;
     }
 
     private static KvLsmFileMetadata WriteLevel0(KvVersionSet versions, KvMemTable table, KvLsmEngineOptions options)
@@ -1579,9 +1606,11 @@ internal sealed class KvLsmSnapshot : IDisposable
     private readonly KvMemTable _mutable;
     private readonly KvMemTable[] _immutables;
     private readonly KvVersion _version;
+    private readonly bool _maintenanceRead;
     private int _released;
 
-    internal KvLsmSnapshot(KvLsmEngine engine, long sequence, long readTimestampUtcTicks, KvMemTable mutable, KvMemTable[] immutables, KvVersion version)
+    internal KvLsmSnapshot(KvLsmEngine engine, long sequence, long readTimestampUtcTicks, KvMemTable mutable,
+        KvMemTable[] immutables, KvVersion version, bool maintenanceRead = false)
     {
         _engine = engine;
         Sequence = sequence;
@@ -1589,6 +1618,7 @@ internal sealed class KvLsmSnapshot : IDisposable
         _mutable = mutable;
         _immutables = immutables;
         _version = version;
+        _maintenanceRead = maintenanceRead;
     }
 
     /// <summary>可见的最大 sequence。</summary>
@@ -1627,9 +1657,9 @@ internal sealed class KvLsmSnapshot : IDisposable
         {
             if (!Covers(file, key))
                 continue;
-            KvSstReader reader = _engine.GetReader(file.FileNumber, cancellationToken);
+            KvSstReader reader = _engine.GetReader(file.FileNumber, cancellationToken, _maintenanceRead);
             covering = Math.Max(covering, KvRangeTombstone.MaxCovering(reader.RangeTombstones, key, Sequence));
-            if (reader.TryGet(key, Sequence, out entry, cancellationToken))
+            if (reader.TryGet(key, Sequence, out entry, cancellationToken, _maintenanceRead))
                 return Resolve(entry, covering);
         }
 
@@ -1649,9 +1679,9 @@ internal sealed class KvLsmSnapshot : IDisposable
             }
             if (low >= files.Count || !Covers(files[low], key))
                 continue;
-            KvSstReader reader = _engine.GetReader(files[low].FileNumber, cancellationToken);
+            KvSstReader reader = _engine.GetReader(files[low].FileNumber, cancellationToken, _maintenanceRead);
             covering = Math.Max(covering, KvRangeTombstone.MaxCovering(reader.RangeTombstones, key, Sequence));
-            if (reader.TryGet(key, Sequence, out entry, cancellationToken))
+            if (reader.TryGet(key, Sequence, out entry, cancellationToken, _maintenanceRead))
                 return Resolve(entry, covering);
         }
         return null;
@@ -1689,17 +1719,17 @@ internal sealed class KvLsmSnapshot : IDisposable
                 if (lowerBound is not null && KvInternalKey.UserKey(file.LargestKey).SequenceCompareTo(lowerBound) < 0
                     || upperBound is not null && KvInternalKey.UserKey(file.SmallestKey).SequenceCompareTo(upperBound) >= 0)
                     return false;
-                return storagePrefix is null || _engine.GetReader(file.FileNumber, cancellationToken).MayContainStoragePrefix(storagePrefix);
+                return storagePrefix is null || _engine.GetReader(file.FileNumber, cancellationToken, _maintenanceRead).MayContainStoragePrefix(storagePrefix);
             }
             var filesByLevel = new IReadOnlyList<KvLsmFileMetadata>[KvVersion.LevelCount];
             for (int level = 0; level < filesByLevel.Length; level++)
             {
                 filesByLevel[level] = pinned.Files(level).Where(Include).ToArray();
                 foreach (KvLsmFileMetadata file in filesByLevel[level])
-                    tombstones.AddRange(_engine.GetReader(file.FileNumber, cancellationToken).RangeTombstones);
+                    tombstones.AddRange(_engine.GetReader(file.FileNumber, cancellationToken, _maintenanceRead).RangeTombstones);
             }
             foreach (KvLsmFileMetadata file in filesByLevel[0])
-                children.Add(_engine.GetReader(file.FileNumber, cancellationToken).CreateIterator(cancellationToken));
+                children.Add(_engine.GetReader(file.FileNumber, cancellationToken, _maintenanceRead).CreateIterator(cancellationToken, _maintenanceRead));
             for (int level = 1; level < KvVersion.LevelCount; level++)
             {
                 IReadOnlyList<KvLsmFileMetadata> files = filesByLevel[level];
@@ -1707,7 +1737,7 @@ internal sealed class KvLsmSnapshot : IDisposable
                 {
                     children.Add(new KvLevelIterator(
                         files,
-                        file => _engine.GetReader(file.FileNumber, cancellationToken).CreateIterator(cancellationToken)));
+                        file => _engine.GetReader(file.FileNumber, cancellationToken, _maintenanceRead).CreateIterator(cancellationToken, _maintenanceRead)));
                 }
             }
         }

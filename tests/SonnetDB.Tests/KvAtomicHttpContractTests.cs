@@ -23,6 +23,24 @@ public sealed class KvAtomicHttpContractTests(KvAtomicHttpContractFixture fixtur
     private const string DatabaseName = KvAtomicHttpContractFixture.DatabaseName;
     private const string FrameContentType = "application/x-sonnetdb-frame";
 
+    /// <summary>诊断接口在未拒绝后台合并时也明确返回计数，并保留原有键统计。</summary>
+    [Fact]
+    public async Task Diagnostics_ReportsBackgroundCompactionOutputRejections()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = fixture.CreateClient();
+        string keyspace = NewKeyspace();
+        await SeedAsync(client, keyspace, deadline.Token);
+        using var body = JsonContent.Create(new KvDiagnosticsRequest(0), ServerJsonContext.Default.KvDiagnosticsRequest);
+        using var response = await client.PostAsync(Route(keyspace, "diagnostics"), body, deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var document = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token));
+        var root = document.RootElement;
+        Assert.Equal(0L, root.GetProperty("backgroundCompactionOutputRejections").GetInt64());
+        Assert.Equal(1, root.GetProperty("activeKeys").GetInt32());
+        Assert.Equal(0, root.GetProperty("hotKeys").GetArrayLength());
+    }
+
     /// <summary>无效参数稳定返回 bad_request，保留请求关联头且不写入或消耗版本。</summary>
     [Theory]
     [InlineData("set-conditional", "{")]

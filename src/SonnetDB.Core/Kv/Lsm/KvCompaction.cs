@@ -1,5 +1,24 @@
 namespace SonnetDB.Kv.Lsm;
 
+/// <summary>同一合并作业顺序写入全部 SST 文件，按每次实际要写的字节在写入前扣减。</summary>
+internal sealed class KvCompactionOutputBudget(long limitBytes)
+{
+    private long _remaining = limitBytes;
+
+    // 只识别本次作业明确产生的超限，保留其他写入、刷盘或清理异常原有的故障语义。
+    internal InvalidOperationException? Rejection { get; private set; }
+
+    internal void Reserve(int bytes)
+    {
+        if (bytes > _remaining)
+        {
+            Rejection = new InvalidOperationException("KV-LSM 后台合并输出超过单次作业的字节上限。");
+            throw Rejection;
+        }
+        _remaining -= bytes;
+    }
+}
+
 /// <summary>leveled compaction 选项。</summary>
 internal sealed record KvCompactionOptions
 {
@@ -277,11 +296,23 @@ internal static class KvCompactionExecutor
             }
             return edit;
         }
-        catch
+        catch (Exception exception)
         {
-            writer?.Dispose();
-            foreach (long number in outputs)
-                versions.ReleasePendingOutput(number);
+            try
+            {
+                writer?.Dispose();
+                // 尚未交给 MANIFEST。只删除本作业已完成的输出，保留输入文件和其它任务的临时文件。
+                if (ReferenceEquals(exception, writerOptions.OutputBudget?.Rejection))
+                {
+                    foreach (KvLsmFileMetadata file in edit.AddedFiles)
+                        File.Delete(KvLsmPaths.SstPath(versions.RootDirectory, file.FileNumber));
+                }
+            }
+            finally
+            {
+                foreach (long number in outputs)
+                    versions.ReleasePendingOutput(number);
+            }
             throw;
         }
     }

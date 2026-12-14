@@ -263,6 +263,39 @@ public sealed partial class Tsdb : IDisposable
     public RetentionWorker? Retention { get; private set; }
 
     /// <summary>
+    /// 只读预览按全局 TTL 执行一轮清理时拟移除的段和拟注入的墓碑。
+    /// 仅扫描快照中的已发布段元数据，结合已有墓碑去重。活动表和正在刷盘的密封表不参与规划。
+    /// 预览不会刷盘、写入墓碑或更改后台策略。实际执行时将按届时的时钟和数据重新规划。
+    /// </summary>
+    /// <param name="policy">可选的候选策略。省略时采用当前库的保留策略。候选策略可独立启用。</param>
+    /// <param name="cancellationToken">取消等待和扫描。取消后不返回部分计划。</param>
+    /// <returns>本轮只读计划。策略禁用或没有已发布段时返回截止时间为零的空计划。</returns>
+    /// <exception cref="ObjectDisposedException">数据库正在关闭或已经关闭。</exception>
+    /// <exception cref="OverflowException">截止时间超出时间戳范围。</exception>
+    /// <exception cref="OperationCanceledException">操作已取消。</exception>
+    /// <exception cref="TimeoutException">等待快照超过引擎读视图的时间上限。</exception>
+    public RetentionPlan PreviewRetention(RetentionPolicy? policy = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfWriteLifecycleClosing();
+        policy ??= _options.Retention;
+        if (!policy.Enabled || Segments.CurrentSnapshot.Readers.Count == 0)
+            return new RetentionPlan(0, [], []);
+
+        // 调用方提供的时钟不能在写锁或段租约内执行。写锁只覆盖获取同一时刻的段和墓碑快照。
+        ArgumentNullException.ThrowIfNull(policy.NowFn);
+        long now = policy.NowFn();
+        cancellationToken.ThrowIfCancellationRequested();
+        var view = CaptureMeasurementReadView(() =>
+        {
+            ThrowIfWriteLifecycleClosing();
+            return (Lease: Segments.AcquireSnapshot(cancellationToken: cancellationToken), Tombstones: Tombstones.SnapshotByKey());
+        }, cancellationToken);
+        using var lease = view.Lease;
+        return RetentionPlanner.PlanSnapshot(lease.Readers, view.Tombstones, policy, now, cancellationToken);
+    }
+
+    /// <summary>
     /// 最近一次被引擎内部捕获但未向调用方抛出的异常；当前主要用于 <see cref="Dispose"/> final flush 诊断。
     /// </summary>
     public Exception? LastError => Volatile.Read(ref _lastError);

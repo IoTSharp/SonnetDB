@@ -28,7 +28,11 @@ public sealed record KvDiagnostics(
     int FrozenOverlayEntries,
     long WalBytes,
     int MaxSnapshotOverlayEntries,
-    IReadOnlyList<KvHotKey> HotKeys);
+    IReadOnlyList<KvHotKey> HotKeys)
+{
+    /// <summary>本次打开后因后台合并输出超限而放弃的作业次数。共享 LSM 的计数属于整个实例。</summary>
+    public long BackgroundCompactionOutputRejections { get; init; }
+}
 
 public sealed partial class KvKeyspace
 {

@@ -13,7 +13,9 @@ internal sealed class KvDiskReadBudget : IDisposable
     internal const int DefaultMaintenanceReadWaitTimeoutMilliseconds = 120_000;
     private readonly SemaphoreSlim _permits;
     private readonly SemaphoreSlim _maintenancePermit = new(1, 1);
+    private readonly LinkedList<WaitingRead>? _weightedQueue;
     private readonly object _lifecycleSync = new();
+    private long _inFlightSstReadBytes;
     private int _activeReads;
     private int _queuedReads;
     private int _maintenanceActiveReads;
@@ -29,13 +31,22 @@ internal sealed class KvDiskReadBudget : IDisposable
     private long _rejectedReads;
     private long _timedOutWaits;
 
-    /// <summary>创建有界请求预算；维护槽不计入请求并发额度。</summary>
+    /// <summary>为每个管理器或独立打开的 keyspace 绑定同一组读取上限。</summary>
+    internal KvDiskReadBudget(KvOptions options)
+        : this(options.MaxConcurrentStateReads, options.MaxQueuedStateReads,
+            TimeSpan.FromMilliseconds(options.StateReadWaitTimeoutMilliseconds),
+            maxInFlightSstReadBytes: options.MaxInFlightSstReadBytes)
+    {
+    }
+
+    /// <summary>创建有界请求预算；维护槽不计入请求并发或字节额度。</summary>
     internal KvDiskReadBudget(int maxConcurrentReads,
         int maxQueuedReads = DefaultMaxQueuedReads, TimeSpan? readWaitTimeout = null,
-        TimeSpan? maintenanceReadWaitTimeout = null)
+        TimeSpan? maintenanceReadWaitTimeout = null, long maxInFlightSstReadBytes = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxConcurrentReads);
         ArgumentOutOfRangeException.ThrowIfNegative(maxQueuedReads);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxInFlightSstReadBytes);
         var timeout = readWaitTimeout ?? TimeSpan.FromMilliseconds(DefaultReadWaitTimeoutMilliseconds);
         if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(readWaitTimeout));
@@ -45,6 +56,9 @@ internal sealed class KvDiskReadBudget : IDisposable
             throw new ArgumentOutOfRangeException(nameof(maintenanceReadWaitTimeout));
         MaxConcurrentReads = maxConcurrentReads;
         MaxQueuedReads = maxQueuedReads;
+        MaxInFlightSstReadBytes = maxInFlightSstReadBytes;
+        if (maxInFlightSstReadBytes > 0)
+            _weightedQueue = new LinkedList<WaitingRead>();
         ReadWaitTimeout = timeout;
         MaintenanceReadWaitTimeout = maintenanceTimeout;
         _permits = new SemaphoreSlim(maxConcurrentReads, maxConcurrentReads);
@@ -52,6 +66,8 @@ internal sealed class KvDiskReadBudget : IDisposable
 
     internal int MaxConcurrentReads { get; }
     internal int MaxQueuedReads { get; }
+    internal long MaxInFlightSstReadBytes { get; }
+    internal long InFlightSstReadBytes => Interlocked.Read(ref _inFlightSstReadBytes);
     internal TimeSpan ReadWaitTimeout { get; }
     internal TimeSpan MaintenanceReadWaitTimeout { get; }
     internal int ActiveReads => Volatile.Read(ref _activeReads);
@@ -115,17 +131,31 @@ internal sealed class KvDiskReadBudget : IDisposable
     }
 
     /// <summary>取得请求或维护许可；请求过载不会占用或拒绝维护槽。</summary>
-    internal ReadLease Acquire(CancellationToken cancellationToken, bool maintenanceRead = false)
+    internal ReadLease Acquire(CancellationToken cancellationToken, bool maintenanceRead = false, int sstReadBytes = 0)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        ArgumentOutOfRangeException.ThrowIfNegative(sstReadBytes);
         SemaphoreSlim permits = maintenanceRead ? _maintenancePermit : _permits;
+        var queue = maintenanceRead ? null : _weightedQueue;
+        LinkedListNode<WaitingRead>? waiter = null;
         lock (_lifecycleSync)
         {
             ThrowIfSemaphoreDisposedLocked();
             if (_ownerReleased && _stateReferences == 0 && _keyspaceReferences == 0)
                 throw new ObjectDisposedException(nameof(KvDiskReadBudget));
-            // 只有真正等待的请求才占有界队列名额。
-            if (permits.Wait(0))
+            // 启用字节预算时，在同一把锁下同时分配读槽和字节。等待字节时不占读槽。
+            if (queue is not null)
+            {
+                if (sstReadBytes > MaxInFlightSstReadBytes)
+                {
+                    Interlocked.Increment(ref _rejectedReads);
+                    SonnetDbMeter.KvStateReadRejected.Add(1, new KeyValuePair<string, object?>("reason", "sst_read_too_large"));
+                    throw new KvReadOverloadedException("SST 单次物理读取超过在途字节上限。");
+                }
+                if (queue.Count == 0 && CanStartReadLocked(sstReadBytes))
+                    return ActivateReadLocked(false, sstReadBytes);
+            }
+            else if (permits.Wait(0))
                 return ActivateReadLocked(maintenanceRead);
             if (!maintenanceRead && _queuedReads >= MaxQueuedReads)
             {
@@ -133,6 +163,8 @@ internal sealed class KvDiskReadBudget : IDisposable
                 SonnetDbMeter.KvStateReadRejected.Add(1, new KeyValuePair<string, object?>("reason", "queue_full"));
                 throw new KvReadOverloadedException("KV 物理读取等待队列已满。");
             }
+            if (queue is not null)
+                waiter = queue.AddLast(new WaitingRead(sstReadBytes));
             ChangeQueuedReadsLocked(maintenanceRead, 1);
         }
 
@@ -148,14 +180,20 @@ internal sealed class KvDiskReadBudget : IDisposable
                     throw new TimeoutException("KV checkpoint 维护读取等待超过独立时限。");
                 }
             }
-            else if (!permits.Wait(ReadWaitTimeout, cancellationToken))
+            else if (!(waiter?.Value.Ready.Wait(ReadWaitTimeout, cancellationToken)
+                ?? permits.Wait(ReadWaitTimeout, cancellationToken)))
             {
                 Interlocked.Increment(ref _timedOutWaits);
                 SonnetDbMeter.KvStateReadRejected.Add(1, new KeyValuePair<string, object?>("reason", "wait_timeout"));
                 throw new KvReadOverloadedException("KV 物理读取等待超过有界时限。");
             }
             lock (_lifecycleSync)
-                return ActivateReadLocked(maintenanceRead);
+            {
+                // 已获通知的队首仍留在队列中，新读者无法抢走额度。
+                if (waiter is not null)
+                    cancellationToken.ThrowIfCancellationRequested();
+                return ActivateReadLocked(maintenanceRead, waiter?.Value.Bytes ?? 0);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -167,6 +205,12 @@ internal sealed class KvDiskReadBudget : IDisposable
             lock (_lifecycleSync)
             {
                 // 转为活跃读后才移出队列，Dispose 无法提前关闭许可。
+                if (waiter is not null)
+                {
+                    queue!.Remove(waiter);
+                    waiter.Value.Ready.Dispose();
+                    NotifyHeadLocked();
+                }
                 ChangeQueuedReadsLocked(maintenanceRead, -1);
                 TryDisposeSemaphoreLocked();
             }
@@ -174,15 +218,34 @@ internal sealed class KvDiskReadBudget : IDisposable
         }
     }
 
+    private bool CanStartReadLocked(int bytes)
+        => _activeReads < MaxConcurrentReads && bytes <= MaxInFlightSstReadBytes - _inFlightSstReadBytes;
+
+    // 仅唤醒可取得两种额度的队首。它成功、取消或超时退出时继续唤醒下一位。
+    private void NotifyHeadLocked()
+    {
+        if (_weightedQueue?.First?.Value is { } head && CanStartReadLocked(head.Bytes))
+            head.Ready.Set();
+    }
+
+    private sealed class WaitingRead(int bytes)
+    {
+        internal int Bytes { get; } = bytes;
+        internal ManualResetEventSlim Ready { get; } = new(false);
+    }
+
     /// <summary>登记活跃读取，避免等待、释放和关闭之间的竞态。</summary>
-    private ReadLease ActivateReadLocked(bool maintenanceRead)
+    private ReadLease ActivateReadLocked(bool maintenanceRead, int reservedBytes = 0)
     {
         if (maintenanceRead)
             _maintenanceActiveReads++;
         else
+        {
             _peakConcurrentReads = Math.Max(_peakConcurrentReads, ++_activeReads);
+            _inFlightSstReadBytes += reservedBytes;
+        }
         SonnetDbMeter.KvStateReadActive.Add(1, ReadKindTag(maintenanceRead));
-        return new ReadLease(this, maintenanceRead);
+        return new ReadLease(this, maintenanceRead, reservedBytes);
     }
 
     /// <summary>更新排队数量及低基数指标。</summary>
@@ -200,7 +263,7 @@ internal sealed class KvDiskReadBudget : IDisposable
         => new("kind", maintenanceRead ? "maintenance" : "request");
 
     /// <summary>归还许可，并在同一临界区维护生命周期计数。</summary>
-    private void Release(int bytesRead, bool completed, bool maintenanceRead)
+    private void Release(int bytesRead, bool completed, bool maintenanceRead, int reservedBytes)
     {
         if (completed)
         {
@@ -212,9 +275,15 @@ internal sealed class KvDiskReadBudget : IDisposable
             if (maintenanceRead)
                 _maintenanceActiveReads--;
             else
+            {
                 _activeReads--;
+                _inFlightSstReadBytes -= reservedBytes;
+            }
             SonnetDbMeter.KvStateReadActive.Add(-1, ReadKindTag(maintenanceRead));
-            (maintenanceRead ? _maintenancePermit : _permits).Release();
+            if (maintenanceRead || _weightedQueue is null)
+                (maintenanceRead ? _maintenancePermit : _permits).Release();
+            else
+                NotifyHeadLocked();
             TryDisposeSemaphoreLocked();
         }
     }
@@ -263,14 +332,16 @@ internal sealed class KvDiskReadBudget : IDisposable
     {
         private KvDiskReadBudget? _owner;
         private readonly bool _maintenanceRead;
+        private readonly int _reservedBytes;
         private int _bytesRead;
         private bool _completed;
 
         /// <summary>记录预算及读取类型。</summary>
-        internal ReadLease(KvDiskReadBudget owner, bool maintenanceRead)
+        internal ReadLease(KvDiskReadBudget owner, bool maintenanceRead, int reservedBytes)
         {
             _owner = owner;
             _maintenanceRead = maintenanceRead;
+            _reservedBytes = reservedBytes;
         }
 
         /// <summary>记录一次实际读取的完成字节数。</summary>
@@ -289,7 +360,7 @@ internal sealed class KvDiskReadBudget : IDisposable
         public void Dispose()
         {
             KvDiskReadBudget? owner = Interlocked.Exchange(ref _owner, null);
-            owner?.Release(_bytesRead, _completed, _maintenanceRead);
+            owner?.Release(_bytesRead, _completed, _maintenanceRead, _reservedBytes);
         }
     }
 }

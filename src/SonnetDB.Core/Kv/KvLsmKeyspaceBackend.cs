@@ -124,6 +124,7 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
             WriteBufferManager = KvWriteBufferManager.Shared,
             Scheduler = KvLsmBackgroundScheduler.Shared,
             CompactionPauseReason = new KvLsmCompactionThrottle(options).GetReason,
+            MaxBackgroundCompactionOutputBytes = options.MaxBackgroundCompactionOutputBytes,
         };
 
     /// <summary>打开（或创建）独立 LSM 引擎，并确保目录带有独立布局标记（降级防线）。调用方已持有目录生命周期租约。</summary>
@@ -229,7 +230,8 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
     /// 回调期间 <see cref="KvLsmCursor.Key"/>/<see cref="KvLsmCursor.Value"/> 有效且未复制，
     /// 调用方可先按长度计费再复制。回调返回 false 时停止。
     /// </summary>
-    internal void ScanForward(byte[] prefix, byte[]? afterKey, CancellationToken cancellationToken, Func<KvLsmCursor, bool> visit)
+    internal void ScanForward(byte[] prefix, byte[]? afterKey, CancellationToken cancellationToken, Func<KvLsmCursor, bool> visit,
+        bool recoveryRead = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         byte[] physicalPrefix = Physical(prefix);
@@ -241,7 +243,7 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
         bool resumes = physicalAfter is not null && KvKeyComparer.Instance.Compare(physicalAfter, physicalPrefix) >= 0;
         // 用续扫键作为下界，避免每页重新打开已经越过的 SST。
         byte[]? lowerBound = resumes ? physicalAfter : physicalPrefix.Length == 0 ? null : physicalPrefix;
-        using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue.ToUniversalTime());
+        using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue, recoveryRead);
         using KvSnapshotIterator iterator = snapshot.CreateIterator(lowerBound, upperBound, cancellationToken);
         iterator.SeekToFirst();
         if (resumes && iterator.Valid && iterator.Key.SequenceEqual(physicalAfter))
