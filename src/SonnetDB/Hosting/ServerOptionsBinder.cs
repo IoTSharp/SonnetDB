@@ -134,6 +134,10 @@ internal static class ServerOptionsBinder
             0,
             4096);
         ArgumentOutOfRangeException.ThrowIfNegative(options.SqlHttpAdmission.QueueByteLimit);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.SqlHttpAdmission.GlobalQueueLimit);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.SqlHttpAdmission.GlobalQueueByteLimit);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.SqlHttpAdmission.DrainTimeoutMilliseconds);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.SqlHttpAdmission.DrainTimeoutMilliseconds, 300_000);
         options.SqlHttpAdmission.QueueTimeoutMilliseconds = Math.Clamp(
             options.SqlHttpAdmission.QueueTimeoutMilliseconds,
             1,
@@ -231,6 +235,8 @@ internal static class ServerOptionsBinder
     private static void ApplySqlExecutionBounds(SqlExecutionResourceOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxWaitersPerRow);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.MaxWaitersPerRow, 1_024);
         options.MaxRoutineStatements = Math.Clamp(options.MaxRoutineStatements, 1, 100_000);
         options.MaxRoutineDepth = Math.Clamp(options.MaxRoutineDepth, 1, 32);
         options.MaxRoutineResultRows = Math.Clamp(options.MaxRoutineResultRows, 1, 100_000);

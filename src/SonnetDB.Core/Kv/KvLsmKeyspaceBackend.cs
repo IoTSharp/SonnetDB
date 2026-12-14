@@ -41,7 +41,7 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
     private readonly long _storageId;
     private readonly byte[] _keyPrefix;
     private readonly byte[]? _keyPrefixUpper;
-    private byte[]? _expirationMaintenanceCursor;
+    private (long Generation, byte[]? Key) _expirationMaintenanceCursor;
     private int _indexRebuildScopeDepth;
 
     private KvLsmKeyspaceBackend(KvLsmEngine engine, KvOptions options, KvDiskReadBudget readBudget, KvLsmStore? store, long storageId)
@@ -182,6 +182,14 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
     {
         using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue.ToUniversalTime());
         return ToValueEntry(snapshot.GetRaw(_keyPrefix.Length == 0 ? key : Physical(key), cancellationToken));
+    }
+
+    /// <summary>只取当前 Put 的版本与过期时刻，保留已到期记录，不复制值正文。</summary>
+    internal (long Sequence, long ExpiresAtUtcTicks)? GetExpirationMetadata(ReadOnlySpan<byte> key, CancellationToken cancellationToken)
+    {
+        using KvLsmSnapshot snapshot = _engine.AcquireSnapshot(DateTimeOffset.MinValue);
+        KvSstEntry? raw = snapshot.GetRaw(_keyPrefix.Length == 0 ? key : Physical(key), cancellationToken);
+        return raw is { } entry ? (entry.Sequence, entry.ExpiresAtUtcTicks) : null;
     }
 
     internal T? ReadProjectedValue<T>(ReadOnlySpan<byte> key, KvValueProjection<T> project,
@@ -596,11 +604,11 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
     /// <summary>当前是否处于索引恢复预算 scope 内（决定单批次 WAL 上限使用哪个选项）。</summary>
     internal bool IndexRebuildScopeActive => Volatile.Read(ref _indexRebuildScopeDepth) > 0;
 
-    /// <summary>后台过期清理的续扫游标。</summary>
+    /// <summary>在写锁内读取和推进续扫游标。Clear 切换代际后，新一轮从当前键空间起点扫描。</summary>
     internal byte[]? ExpirationMaintenanceCursor
     {
-        get => _expirationMaintenanceCursor;
-        set => _expirationMaintenanceCursor = value;
+        get => _expirationMaintenanceCursor.Generation == Generation ? _expirationMaintenanceCursor.Key : null;
+        set => _expirationMaintenanceCursor = (Generation, value);
     }
 
     /// <summary>生成诊断信息中与存储相关的计数（共享模式下为整个共享实例）。</summary>

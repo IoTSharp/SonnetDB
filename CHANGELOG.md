@@ -7,12 +7,18 @@
 
 ## [Unreleased]
 
+### SQL 等待预算与 TTL 维护
+
+- REST 与 Frame SQL 共用可选的全局排队请求数和字节上限。停机可限时排空等待者和活动租约。普通自动提交 UPDATE 的单行锁冲突支持按行限制等待者，超限沿用 `sql_lock_limit_exceeded`。四项配置默认关闭。[配置与适用范围](docs/troubleshooting.md#sql-请求过载保护)
+- KV-LSM 过期统计与清理按元数据扫描。后台清理在写锁外读取快照，提交前复核代次、游标和并发写入的版本。清空后从新键空间的起点继续。
+- 修复时序全局 TTL 在局部删除后漏掉更早补录块的问题。墓碑预算耗尽后仍可回收完全过期的段。长 TTL 以整数换算完整毫秒。
+- [编码队列](ROADMAP.md#当前推进顺序)区分已完成范围与剩余实现。[独立验证里程碑](docs/roadmap-environment-validation.md#validation-backlog)登记后续恢复矩阵、正式门槛及线上和现场资格。
+
 ### 综合能力审计与文档
 
 - 新增 [2026-12 全仓能力、事实与路线综合审计](docs/audits/comprehensive-capability-audit-20261213.md)。审计以 `main@75d297297a375a32c04e74c72eba698e49734730` 为源码基线，区分九种原生模型与五项跨模型平台能力，并逐项记录源码、自动化、真实服务、公开发行物和环境证据边界。
 - 修订 ROADMAP 的当前核对锚点和跨里程碑顺序。新增 G0～G14 的事实索引、核心恢复、资源预算、模型性能、生态、UI、AI 和环境资格依赖，保留原有 M42～M51 编号及独立验收合同。
 - README、README.en、管理工具、数据模型、向量搜索和 Frame 协议文档补充 `partial`/`beta`、S3 风格子集、SonnetMQ 独立恢复域、Vector 质量门禁和管理台历史 fixture 边界。未把页面、类名或局部测试扩大为生产能力。
-- 当前审计没有提交、推送、部署、重启、生产配置变更、数据库迁移或对外发布。既有两个外部子模块指针修改保持不动。
 - 新增 G0 证据索引生成与校验入口 `eng/update-fourteen-capability-index.ps1`、`eng/validate-fourteen-capability-index.ps1`，增加 source commit、生成时间、code/automated/runtime/release/field 五层状态。新增 G1 [恢复证据账本](docs/design/recovery-evidence-ledger.md)、`eng/validate-recovery-evidence-ledger.ps1` 和对应合同测试。
 - 新增 [运行与现场证据对账](docs/audits/runtime-field-evidence-20261213.md)。IoTSharp Online 当前公网只读健康与 metrics 为 PASS 但对应历史候选，内网 194 当前可达性 UNKNOWN，延安路流水线和 Uixe 站点只对指定版本/窗口 PASS，非现场执法整体仍保留业务全覆盖缺口。
 - G2 H01 新增三轮基线波动复算和异常报告拒绝测试。复核历史 quick 和 local 共 624 条请求，正式性能门槛仍为 `NOT_READY`。

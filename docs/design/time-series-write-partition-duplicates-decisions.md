@@ -10,6 +10,8 @@ T1 的默认单 Point WAL 恢复已接入 Tsdb。各字段共享一条 WAL 记�
 
 现有全局 TTL 在生成过期计划时检查 `now - ttl` 的 `Int64` 边界。截止时间溢出会终止本轮计划，后台任务记录维护失败并继续后续轮询。墓碑和段删除只在计划生成成功后执行。 [规划器](../../src/SonnetDB.Core/Engine/Retention/RetentionPlanner.cs) · [边界回归](../../tests/SonnetDB.Core.Tests/Engine/Retention/RetentionPlannerTests.cs)
 
+全局 TTL 按完整毫秒换算，显式 `TtlInTimestampUnits` 优先。部分过期段逐块核对已有墓碑的起点。较晚的块已被删除时，更早的补录块仍会参与过期计算。每轮每个 series 和 field 至多新增一条截止线之前的墓碑。达到墓碑预算后，继续处理整段过期的段。截止线上的点保留。见 [RetentionPlanner](../../src/SonnetDB.Core/Engine/Retention/RetentionPlanner.cs) 和[重开回归](../../tests/SonnetDB.Core.Tests/Engine/Retention/RetentionIntegrationTests.cs)。
+
 ## 待决事项
 
 | 决策 | 具体问题 | 影响与候选边界 |

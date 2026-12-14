@@ -19,12 +19,21 @@ permalink: /troubleshooting/
 SONNETDB_SonnetDBServer__SqlHttpAdmission__PermitLimit=4
 SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueLimit=8
 SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueByteLimit=0
+SONNETDB_SonnetDBServer__SqlHttpAdmission__GlobalQueueLimit=0
+SONNETDB_SonnetDBServer__SqlHttpAdmission__GlobalQueueByteLimit=0
+SONNETDB_SonnetDBServer__SqlHttpAdmission__DrainTimeoutMilliseconds=0
 SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueTimeoutMilliseconds=30000
 ```
 
 每库许可数为 1～256，等待请求数为 0～4096，排队超时为 1～300000 毫秒。排队超时只覆盖准入等待。客户端收到明确的准入拒绝时应遵守适用的 `Retry-After` 并使用有界重试。写入结果未知时需先对账。
 
 `QueueByteLimit` 默认为 0，关闭独立字节限制。负值会导致启动校验失败。启用正值后，各数据库独立统计等待许可的编码字节。REST 单条和批量 SQL 读取正文前按 Content-Length 计算，REST 存储过程按实际读取的 JSON 长度计算，Frame SQL 和过程按帧载荷长度计算。长度未知或超出剩余预算时只能立即取得许可，否则沿用过载响应。请求出队、取消、超时或关闭均释放预留。正在执行的请求、解析后内存和其他数据库不计入本库排队字节。该值无法限制进程总内存。
+
+`GlobalQueueLimit` 限制同一 Server 的全部数据库等待请求总数，`GlobalQueueByteLimit` 限制对应正文总字节。两项均默认 0 关闭，负数拒绝启动。启用后同时满足按库和全局额度才能排队。空正文和未知长度均占一个等待名额。任一字节限制启用时，未知长度只能立即执行。全局队列已满时，仍允许直接取得其他库的空闲许可。
+
+`DrainTimeoutMilliseconds` 默认 0 关闭。设为 1～300000 时，宿主进入停止阶段后拒绝新准入，撤回等待项，等待活动 SQL 租约归还。期限届满或宿主取消时记录警告并继续关停。此期限只覆盖 SQL 准入和租约，连接会话、进程总退出时间与写入结果仍需分别确认。
+
+`SonnetDBServer:SqlExecution:MaxWaitersPerRow` 默认 0 关闭，启用范围为 1～1024。普通自动提交单条 UPDATE 申请单个实际行锁受阻时按表身份和行键限制等待者，超限返回 `sql_lock_limit_exceeded`。显式事务、批量语句和多资源申请沿用原有规则。该限制在获得 SQL 许可之后生效，无法保证冷键始终有可用许可。
 
 ## SQL 内部资源预算
 

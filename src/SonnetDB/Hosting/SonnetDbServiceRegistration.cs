@@ -54,6 +54,7 @@ internal static class SonnetDbServiceRegistration
         builder.Services.AddHostedService(static services => services.GetRequiredService<ModelProbeService>());
         builder.Services.AddSingleton<EventBroadcaster>();
         builder.Services.AddSingleton<SqlHttpRequestAdmission>();
+        builder.Services.AddHostedService<SqlHttpAdmissionShutdownHook>();
         builder.Services.AddSingleton<SqlConnectionSessions>();
         builder.Services.AddSingleton<SqlTransactionSessions>();
         builder.Services.AddSingleton(sp =>

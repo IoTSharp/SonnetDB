@@ -1,6 +1,6 @@
 # SonnetDB 路线与里程碑总索引
 
-2026-12-13（Asia/Shanghai）按 `main@75d297297a375a32c04e74c72eba698e49734730` 复核近期实现、发行物和验证边界。旧的 `main@e48f48d9` 记录保留为历史锚点。[根 ROADMAP](../ROADMAP.md#当前推进顺序) 维护全仓排序，本页维护里程碑归属与证据入口。九模型和五项跨模型能力的当前解释见[综合能力审计](audits/comprehensive-capability-audit-20261213.md)。历史核查见 [2026-11-11 路线审计](audits/roadmap-audit-20261111/README.md)。
+2026-12-14（Asia/Shanghai）按[九模型审计](audits/comprehensive-capability-audit-continuation-20261214.md)和后续实现更新。当前优先交付 P0-4、P0-6、P0-7 的代码。[根路线图](../ROADMAP.md#当前推进顺序) 维护全仓排序，[独立验证里程碑](roadmap-environment-validation.md#validation-backlog) 集中登记 P0-1、P0-2、P0-3 和 P0-5。历史核查见 [2026-11-11 路线审计](audits/roadmap-audit-20261111/README.md)。
 
 M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线。下表的“指定研发完成”只指原合同的代码和历史适用验证；本轮全量盘点不等于重跑所有历史测试或逐行证明每段源码。按域深查和只做历史/入口对账的范围在报告中分开记录。原始历史见[roadmap-history](roadmap-history.md)与[CHANGELOG归档](../CHANGELOG.md#roadmap-completed-archive-2026-09-21)。
 
@@ -50,7 +50,7 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | M39 | SQL触发器第二版 | 🟡 | 触发器v2及本地成本/恢复切片 | deferred/outbox混合DML长期尾延迟 |
 | M40 | 原生属性图 | 🟡 Beta | 原生图/SQL/PGQ/本地evaluator | 原规模/外部对拍/AOT/Couplet/168小时见[环境路线](roadmap-environment-validation.md) |
 | M41 | 查询规划器与成本 | 🟡 | 规划器、下推、TopN、外排、精确计数。#440 已交付直接 measurement 时间归并、直接关系表外排及适用入口的完整流式消费 | #440 以外查询形态的 pull、共享预算与同语料资源证据继续推进。[GH-Issue #440](https://github.com/IoTSharp/SonnetDB/issues/440) |
-| M42 | 九模型有界执行与性能 | 🟡 | 请求预算、按库 SQL 准入、Top-K、单份密封 MemTable、按桶合并 | 热点写 H01～H07A、端到端 pull、进程预算、冷读与前后台竞争。固定硬件和长稳归[验证里程碑](roadmap-environment-validation.md)。 |
+| M42 | 九模型有界执行与性能 | 🟡 | 按库 SQL 准入、跨库排队数量与字节、限时排空、自动提交 UPDATE 单行等待上限、Top-K、单份密封 MemTable、按桶合并 | 冷热请求执行份额、H03～H07A、端到端 pull、在途资源和冷读。性能门槛归[验证里程碑](roadmap-environment-validation.md#validation-backlog)。 |
 | M43 | 十四能力与生态总收口 | 🟡 | 本地CDC/窗口/订阅/DLQ/outbox/receipt | 远程/schema/冲突、组合恢复、完整旅程与发布证据 |
 | M44 | AI应用与可治理推理 | 🟡 / 🚧 | A01～A05底座/切片，A06/A07在验 | 真实应用质量/成本/治理；A08～A10条件/后续 |
 | M45 | 聚合与持续计算深化 | 🟡 | #437 关系统计聚合覆盖 C01/C06/C08 的部分合同，另有 TAG/time 分组及数值窗口 | 完整类型和成本矩阵、版本化 state、retract、增量物化与批流等价。 |
@@ -68,8 +68,8 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | 路线/ID | 当前判定 | 权威入口与残余 |
 | --- | --- | --- |
 | KV-LSM K1～K6、K8 | ✅ 源码已接线 | [设计](design/kv-lsm-storage-engine.md)；默认LSM/打开迁移已存在，旧阶段叙述不再代表当前实现。 |
-| KV-LSM K7与G1～G12 | 🟡 | 共享批次、计数、维护、回滚和 Version 备份已有。G3 的 schema 1.5 报告记录当前会话完成的 SST、WAL 记录和 MANIFEST/CURRENT 字节，并按填充、检查点、校验、读采样、快照和内存观察窗口提供差分账本。G10 已验证同布局两表一次 WAL 同步，G12 已复验旧 reader/writer 拒绝和持久化阶段恢复。完整写放大、原规模及随机强杀门禁继续推进，固定硬件、掉电、长稳归[验证里程碑](roadmap-environment-validation.md)。 |
-| 时序 P0-3～P0-5 / T1～T3 | T1 ✅，T2 📋，T3 🟡 | 默认整点恢复和可选 MemTable/WAL 重复点策略已有。分区/TTL、跨段和历史重复点合同仍待确定。见[时序设计](design/time-series-write-partition-duplicates-decisions.md)。 |
+| KV-LSM K7与G1～G12 | 🟡 | 共享批次、计数、TTL 元数据扫描、跨代游标保护、并发版本复核、回滚和 Version 备份已有。G3 的 schema 1.5 报告记录当前会话完成的 SST、WAL 记录和 MANIFEST/CURRENT 字节，并按填充、检查点、校验、读采样、快照和内存观察窗口提供差分账本。G10 已验证同布局两表一次 WAL 同步，G12 已复验旧 reader/writer 拒绝和持久化阶段恢复。完整写放大、原规模、随机强杀门禁、固定硬件、掉电与长稳归[验证里程碑](roadmap-environment-validation.md)。 |
+| 时序 T1～T3（原专题 P0-3～P0-5） | T1 ✅，T2 🟡，T3 🟡 | 默认整点恢复、全局 TTL 跨段补录与墓碑预算、可选 MemTable/WAL 重复点策略已有。分区和分级保留、跨段和历史重复点合同仍待确定。见[时序设计](design/time-series-write-partition-duplicates-decisions.md)。 |
 | V45-X01/X02 | 🟡 / 🚧 | M41/M42/M49的端到端读取、总预算、公平准入；已有opt-in/单请求限制不等于全进程硬上限。 |
 | V45-X03 | 📋 新远程增量 | 本地CDC/桥接已实现；远程/schema/冲突/离线合同待交付，不称HA。 |
 | V45-X04 | 🟡 | MQ实例快照/CLI已有；数据库、MQ、身份配置、外部对象/派生索引组合恢复待完成。 |

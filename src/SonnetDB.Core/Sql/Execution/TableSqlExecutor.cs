@@ -1806,8 +1806,10 @@ internal static partial class TableSqlExecutor
             return ExecuteBoundUpdate(tsdb, schema, store, assignments, where, returningColumns);
         }
 
+        // 只为普通自动提交 UPDATE 的实际单行锁冲突启用配额。具体行身份由存储层确定。
+        int maxWaitersPerRow = RoutineExecutionContext.Current?.Options.MaxWaitersPerRow ?? 0;
         return tsdb.Tables.ExecuteLocked(() =>
-            ExecuteBoundUpdate(tsdb, schema, store, assignments, where, returningColumns));
+            ExecuteBoundUpdate(tsdb, schema, store, assignments, where, returningColumns), maxWaitersPerRow);
     }
 
     /// <summary>

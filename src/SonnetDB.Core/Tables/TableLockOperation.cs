@@ -21,24 +21,24 @@ internal sealed class TableLockOperation : IDisposable
     private bool _succeeded;
     private bool _disposed;
 
-    private TableLockOperation(TableRowLockManager manager)
+    private TableLockOperation(TableRowLockManager manager, int maxWaitersPerRow)
     {
         _previous = CurrentScope.Value;
         _manager = manager;
         _transaction = SqlTransactionContext.Current;
-        _owner = _transaction?.GetRowLockOwner(manager) ?? manager.CreateOwner();
+        _owner = _transaction?.GetRowLockOwner(manager) ?? manager.CreateOwner(maxWaitersPerRow);
         var options = RoutineExecutionContext.Current?.Options ?? SqlExecutionOptions.Default;
         _timeout = TimeSpan.FromMilliseconds(options.TransactionCommitTimeoutMilliseconds);
         _cancellation = options.CancellationToken;
         CurrentScope.Value = this;
     }
 
-    internal static T Run<T>(TableRowLockManager manager, Func<T> action)
+    internal static T Run<T>(TableRowLockManager manager, Func<T> action, int maxWaitersPerRow = 0)
     {
         if (CurrentScope.Value is { } active && !active._disposed
             && active._threadId == Environment.CurrentManagedThreadId && ReferenceEquals(active._manager, manager))
             return action();
-        using var operation = new TableLockOperation(manager);
+        using var operation = new TableLockOperation(manager, maxWaitersPerRow);
         while (true)
         {
             try

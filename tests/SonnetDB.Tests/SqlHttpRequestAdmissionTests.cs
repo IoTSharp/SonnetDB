@@ -23,6 +23,106 @@ namespace SonnetDB.Tests;
 
 public sealed class SqlHttpRequestAdmissionTests
 {
+    /// <summary>全局队列配置默认关闭，计数和字节数独立绑定且拒绝负数。</summary>
+    [Fact]
+    public void GlobalQueue_BindsLimitsAndRejectsInvalidValues()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        const string prefix = "SonnetDBServer:SqlHttpAdmission:";
+        var defaults = ServerOptionsBinder.Bind(config).SqlHttpAdmission;
+        Assert.Equal(0, defaults.GlobalQueueLimit);
+        Assert.Equal(0, defaults.GlobalQueueByteLimit);
+        config[prefix + "GlobalQueueLimit"] = "1";
+        config[prefix + "GlobalQueueByteLimit"] = "4294967296";
+        var limits = ServerOptionsBinder.Bind(config).SqlHttpAdmission;
+        Assert.Equal(1, limits.GlobalQueueLimit);
+        Assert.Equal(4_294_967_296L, limits.GlobalQueueByteLimit);
+        config[prefix + "GlobalQueueLimit"] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[prefix + "GlobalQueueLimit"] = "0";
+        config[prefix + "GlobalQueueByteLimit"] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CreateAdmission(1, 1, globalQueueLimit: -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CreateAdmission(1, 1, globalQueueByteLimit: -1));
+    }
+
+    /// <summary>请求数预算包括零字节和未知长度，队列满时其他库仍可直接执行。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0L)]
+    public async Task GlobalQueue_CountsEveryWaiterAndReleasesOnCancellation(long? bytes)
+    {
+        using var admission = CreateAdmission(1, 2, globalQueueLimit: 1);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        using var first = await admission.AcquireAsync("orders", deadline.Token);
+        var pending = admission.AcquireAsync("ORDERS", cancel.Token, bytes).AsTask();
+        Assert.Equal(1, admission.GlobalQueuedCount);
+        using var second = await admission.AcquireAsync("sales", deadline.Token);
+        Assert.True(second.IsAcquired);
+        using var denied = await admission.AcquireAsync("sales", deadline.Token, 0);
+        Assert.False(denied.IsAcquired);
+        Assert.False(SqlHttpRequestAdmission.IsQueueTimeout(denied));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(0, admission.GlobalQueuedCount);
+        var next = admission.AcquireAsync("sales", deadline.Token, long.MaxValue).AsTask();
+        Assert.Equal(1, admission.GlobalQueuedCount);
+        second.Dispose();
+        using var acquired = await next.WaitAsync(deadline.Token);
+        Assert.True(acquired.IsAcquired);
+        Assert.Equal(0, admission.GlobalQueuedCount);
+    }
+
+    /// <summary>全局与按库字节预算取交集，额度只在实际排队期间占用。</summary>
+    [Fact]
+    public async Task GlobalQueue_CombinesByteLimitsAndDoesNotChargeRejectedRequests()
+    {
+        using var admission = CreateAdmission(1, 2, queueByteLimit: 7, globalQueueLimit: 3, globalQueueByteLimit: 10);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var first = await admission.AcquireAsync("a", deadline.Token, long.MaxValue);
+        using var second = await admission.AcquireAsync("b", deadline.Token);
+        var pendingA = admission.AcquireAsync("A", deadline.Token, 7).AsTask();
+        using var local = await admission.AcquireAsync("a", deadline.Token, 1);
+        Assert.False(local.IsAcquired);
+        var pendingB = admission.AcquireAsync("b", deadline.Token, 3).AsTask();
+        using var global = await admission.AcquireAsync("b", deadline.Token, 1);
+        Assert.False(global.IsAcquired);
+        Assert.Equal(10, admission.GlobalQueuedBytes);
+        Assert.Equal(2, admission.GlobalQueuedCount);
+        second.Dispose();
+        using var leaseB = await pendingB.WaitAsync(deadline.Token);
+        Assert.Equal(7, admission.GlobalQueuedBytes);
+        Assert.Equal(1, admission.GlobalQueuedCount);
+        Assert.Equal(7, admission.GetQueuedBytes("a"));
+        Assert.Equal(0, admission.GetQueuedBytes("b"));
+        first.Dispose();
+        using var leaseA = await pendingA.WaitAsync(deadline.Token);
+        Assert.True(leaseA.IsAcquired && leaseB.IsAcquired);
+        Assert.Equal(0, admission.GlobalQueuedBytes);
+        Assert.Equal(0, admission.GlobalQueuedCount);
+    }
+
+    /// <summary>只开全局字节限制时拒绝未知长度排队，避免相加溢出，超时归还额度。</summary>
+    [Fact]
+    public async Task GlobalQueue_ByteOnlyRejectsUnknownAndOverflowAndReleasesAfterTimeout()
+    {
+        using var admission = CreateAdmission(1, 3, queueTimeoutMilliseconds: 500, globalQueueByteLimit: long.MaxValue);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var active = await admission.AcquireAsync("a", deadline.Token);
+        var pending = admission.AcquireAsync("a", deadline.Token, long.MaxValue).AsTask();
+        Assert.Equal(long.MaxValue, admission.GlobalQueuedBytes);
+        using var unknown = await admission.AcquireAsync("a", deadline.Token);
+        using var overflow = await admission.AcquireAsync("a", deadline.Token, 1);
+        Assert.False(unknown.IsAcquired);
+        Assert.False(overflow.IsAcquired);
+        Assert.False(SqlHttpRequestAdmission.IsQueueTimeout(unknown));
+        Assert.False(SqlHttpRequestAdmission.IsQueueTimeout(overflow));
+        using var expired = await pending.WaitAsync(deadline.Token);
+        Assert.True(SqlHttpRequestAdmission.IsQueueTimeout(expired));
+        Assert.Equal(0, admission.GlobalQueuedBytes);
+    }
+
     /// <summary>校验默认关闭、长整型配置绑定和非法值启动失败。</summary>
     [Fact]
     public void QueueByteLimit_BindsLongValueAndRejectsNegativeConfiguration()
@@ -580,7 +680,9 @@ public sealed class SqlHttpRequestAdmissionTests
         int permitLimit,
         int queueLimit,
         int queueTimeoutMilliseconds = 30_000,
-        long queueByteLimit = 0)
+        long queueByteLimit = 0,
+        int globalQueueLimit = 0,
+        long globalQueueByteLimit = 0)
         => new(Options.Create(new ServerOptions
         {
             SqlHttpAdmission = new SqlHttpAdmissionOptions
@@ -589,6 +691,8 @@ public sealed class SqlHttpRequestAdmissionTests
                 QueueLimit = queueLimit,
                 QueueTimeoutMilliseconds = queueTimeoutMilliseconds,
                 QueueByteLimit = queueByteLimit,
+                GlobalQueueLimit = globalQueueLimit,
+                GlobalQueueByteLimit = globalQueueByteLimit,
             },
         }));
 

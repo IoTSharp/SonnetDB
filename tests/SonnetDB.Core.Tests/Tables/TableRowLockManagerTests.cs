@@ -9,6 +9,66 @@ public sealed class TableRowLockManagerTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(10);
 
+    /// <summary>同键排队有限额，其他行和其他表独立。取消后原键可再次排队。</summary>
+    [Fact]
+    public async Task MaxWaitersPerRow_OnlyCompetingSingleRowRequestsAreLimited()
+    {
+        using var manager = new TableRowLockManager();
+        using var holder = manager.CreateOwner();
+        using var waiting = manager.CreateOwner(1);
+        using var competing = manager.CreateOwner(1);
+        using var deadline = new CancellationTokenSource(Budget);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        object table = new();
+        var row = Key(table, 1);
+        using var held = manager.Acquire(holder, [row], true, Budget, deadline.Token);
+        var pending = manager.AcquireAsync(waiting, [row], false, Budget, stop.Token);
+        Assert.Equal(1, manager.Inspect().Waiting);
+        var error = await Assert.ThrowsAsync<SqlRowLockException>(() =>
+            manager.AcquireAsync(competing, [row], false, Budget, deadline.Token));
+        Assert.Equal(SqlRowLockException.LimitExceeded, error.Code);
+        Assert.Equal(1, manager.Inspect().Waiting);
+        using (manager.Acquire(competing, [Key(table, 2), Key(new object(), 1)], false, Budget, deadline.Token)) { }
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        var retry = manager.AcquireAsync(competing, [row], false, Budget, deadline.Token);
+        Assert.Equal(1, manager.Inspect().Waiting);
+        held.Dispose();
+        using var acquired = await retry.WaitAsync(deadline.Token);
+        Assert.Equal(0, manager.Inspect().Waiting);
+    }
+
+    /// <summary>默认关闭，同一行的多资源申请、自增标记和 DDL 等待不被按行限额拦截。</summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("identity")]
+    [InlineData("ddl")]
+    [InlineData("multiple")]
+    public async Task MaxWaitersPerRow_PreservesUnrelatedQueues(string kind)
+    {
+        using var manager = new TableRowLockManager();
+        using var holder = manager.CreateOwner();
+        using var first = manager.CreateOwner(1);
+        using var second = manager.CreateOwner(kind == "disabled" ? 0 : 1);
+        using var deadline = new CancellationTokenSource(Budget);
+        object table = new();
+        var resource = kind switch
+        {
+            "identity" => new TableRowLockManager.Resource(table, "identity"),
+            "ddl" => TableRowLockManager.Resource.TableExclusive(table),
+            _ => Key(table, 1)
+        };
+        using var held = manager.Acquire(holder, [resource], true, Budget, deadline.Token);
+        var earlier = manager.AcquireAsync(first, [resource], false, Budget, deadline.Token);
+        var later = manager.AcquireAsync(second, kind == "multiple" ? [resource, Key(table, 2)] : [resource],
+            false, Budget, deadline.Token);
+        Assert.Equal(2, manager.Inspect().Waiting);
+        held.Dispose();
+        using (await earlier.WaitAsync(deadline.Token)) { }
+        using var acquired = await later.WaitAsync(deadline.Token);
+        Assert.Equal(0, manager.Inspect().Waiting);
+    }
+
     [Fact]
     public void Acquire_NoWaitConflict_DoesNotAcquireEarlierResourcesOrReleaseExisting()
     {

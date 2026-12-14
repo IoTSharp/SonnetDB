@@ -481,6 +481,8 @@ internal static class SqlEndpointHandler
                                 MaxDeferredTriggerInvocations = routineOptions.MaxDeferredTriggerInvocations,
                                 MaxDeferredTriggerBytes = routineOptions.MaxDeferredTriggerBytes,
                                 TransactionCommitTimeoutMilliseconds = routineOptions.TransactionCommitTimeoutMilliseconds,
+                                MaxWaitersPerRow = statements.Count == 1 && transaction is null && executable is UpdateStatement
+                                    ? routineOptions.MaxWaitersPerRow : 0,
                                 PreviewMaxRows = previewMaxRows,
                                 PreviewMaxBytes = previewMaxRows is null ? null : workbenchPreview
                                     ? Math.Min(routineOptions.MaxPreviewBytes, WorkbenchPreviewSql.MaximumResultBytes) : routineOptions.MaxPreviewBytes,

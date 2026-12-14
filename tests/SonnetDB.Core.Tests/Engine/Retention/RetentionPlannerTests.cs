@@ -165,6 +165,61 @@ public sealed class RetentionPlannerTests : IDisposable
         Assert.Empty(plan.SegmentsToDrop);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Plan_PartialDeleteDoesNotHideOlderBlockInAnotherSegment(bool olderFirst)
+    {
+        using var covered = WriteSegment(1, [8000L, 9500L]);
+        using var older = WriteSegment(2, [7000L, 9000L]);
+        var existing = new TombstoneTable();
+        existing.Add(new Tombstone(1UL, "v", 8000L, 8999L, 1L));
+        SegmentReader[] readers = olderFirst ? [older, covered] : [covered, older];
+
+        Assert.Empty(RetentionPlanner.Plan([covered], existing, MakePolicy()).TombstonesToInject);
+        var plan = RetentionPlanner.Plan(readers, existing, MakePolicy());
+
+        Assert.Empty(plan.SegmentsToDrop);
+        Assert.Equal(new TombstoneToInject(1UL, "v", long.MinValue, 8999L), Assert.Single(plan.TombstonesToInject));
+        Assert.Single(existing.All);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Plan_TombstoneBudgetDoesNotLimitWholeSegmentDrops(int budget)
+    {
+        using var first = WriteSegment(1, [8000L, 9500L]);
+        using var second = WriteSegment(2, [8100L, 9600L], seriesId: 2UL);
+        using var expired = WriteSegment(3, [8500L, 8999L]);
+        using var fresh = WriteSegment(4, [9000L, 9800L]);
+
+        var plan = RetentionPlanner.Plan(
+            [first, second, expired, fresh], new TombstoneTable(), MakePolicy(maxTombstones: budget));
+
+        Assert.Equal(budget, plan.TombstonesToInject.Count);
+        Assert.Equal(3L, Assert.Single(plan.SegmentsToDrop));
+    }
+
+    [Fact]
+    public void Plan_LongTimeSpanTruncatesFractionalMillisecondsWithoutFloatingPointRounding()
+    {
+        const long nextMillisecond = 1_000_000_000_000L;
+        using var segment = WriteSegment(1, [9000L, 9001L]);
+        var policy = new RetentionPolicy
+        {
+            Enabled = true,
+            Ttl = TimeSpan.FromTicks(nextMillisecond * TimeSpan.TicksPerMillisecond - 1),
+            NowFn = () => nextMillisecond + 9000L,
+        };
+
+        var plan = RetentionPlanner.Plan([segment], new TombstoneTable(), policy);
+
+        Assert.Equal(9001L, plan.Cutoff);
+        Assert.Equal(9000L, Assert.Single(plan.TombstonesToInject).ToTimestamp);
+        Assert.Empty(plan.SegmentsToDrop);
+    }
+
     // ── MaxTombstonesPerRound=2 限流：本轮仅 2 条 ─────────────────────────────
 
     [Fact]

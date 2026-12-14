@@ -538,6 +538,15 @@ public sealed class SqlHttpAdmissionOptions
     /// </summary>
     public long QueueByteLimit { get; set; }
 
+    /// <summary>所有数据库等待 SQL 许可的请求总数上限。默认 <c>0</c> 关闭，按库队列上限仍然生效。</summary>
+    public int GlobalQueueLimit { get; set; }
+
+    /// <summary>所有数据库等待 SQL 许可的请求正文总字节上限。默认 <c>0</c> 关闭。计量方式与 <see cref="QueueByteLimit"/> 相同。</summary>
+    public long GlobalQueueByteLimit { get; set; }
+
+    /// <summary>宿主停机时等待 SQL 准入租约归还的期限（毫秒）。默认 <c>0</c> 关闭，启用范围为 1～300000。超时不撤销执行中的写入。</summary>
+    public int DrainTimeoutMilliseconds { get; set; }
+
     /// <summary>
     /// 数据库 SQL 准入最长等待时间（毫秒），默认 <c>30000</c>，有效范围为 1～300000。
     /// 超时沿用 REST 503 / frame-http2 <c>sql_overloaded</c>；不限制已取得许可的执行时间。
@@ -551,6 +560,9 @@ public sealed class SqlHttpAdmissionOptions
 /// </summary>
 public sealed class SqlExecutionResourceOptions
 {
+    /// <summary>单行锁冲突时每个行键允许排队的请求数。默认 <c>0</c> 关闭，启用范围为 1～1024，适用于已接入的非事务单行写入。</summary>
+    public int MaxWaitersPerRow { get; set; }
+
     /// <summary>单次过程与触发器调用链的 body 语句预算，默认 64；批量触发器须显式按容量验证配置。</summary>
     public int MaxRoutineStatements { get; set; } = 64;
 

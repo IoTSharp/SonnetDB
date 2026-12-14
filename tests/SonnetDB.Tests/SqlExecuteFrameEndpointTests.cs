@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -9,7 +10,12 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using SonnetDB.Client;
 using SonnetDB.Configuration;
+using SonnetDB.Contracts;
+using SonnetDB.Hosting;
+using SonnetDB.Json;
 using SonnetDB.Protocol;
+using SonnetDB.Sql;
+using SonnetDB.Sql.Execution;
 using Xunit;
 
 namespace SonnetDB.Tests;
@@ -39,6 +45,75 @@ public sealed class SqlExecuteFrameEndpointTests : IAsyncLifetime
     {
         await StopAsync();
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+
+    /// <summary>在真实 HTTP/2 入口同时竞争同一把行锁，只允许一个等待者，另一行可写。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MaxWaitersPerRow_RejectsExcessBeforeWriteAndPreservesColdRow(bool frame)
+    {
+        await StopAsync();
+        await StartAsync(maxWaitersPerRow: 1);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = CreateClient();
+        using var http = CreateHttpClient();
+        await client.ExecuteSqlAsync(Database, "CREATE TABLE HotRows (id INT, value INT, PRIMARY KEY(id))",
+            cancellationToken: deadline.Token);
+        await client.ExecuteSqlAsync(Database, "INSERT INTO HotRows (id,value) VALUES(1,10),(2,20)",
+            cancellationToken: deadline.Token);
+        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(Database, out var db));
+        var holder = new SqlTransactionContext();
+        SqlExecutor.ExecuteStatement(db, Database, SqlParser.Parse("SELECT id FROM HotRows WHERE id=1 FOR UPDATE"), null, holder);
+        Task<string?> first = UpdateHotRowAsync();
+        Task<string?> second = UpdateHotRowAsync();
+        Task<string?> waiting;
+        try
+        {
+            var rejected = await Task.WhenAny(first, second).WaitAsync(deadline.Token);
+            Assert.Equal("sql_lock_limit_exceeded", await rejected);
+            waiting = first == rejected ? second : first;
+            Assert.False(waiting.IsCompleted);
+            Assert.Equal(1, (await client.ExecuteSqlAsync(Database,
+                "UPDATE HotRows SET value=value+1 WHERE id=2", cancellationToken: deadline.Token)).RecordsAffected);
+        }
+        finally
+        {
+            SqlExecutor.ExecuteStatement(db, Database, SqlParser.Parse("ROLLBACK"), null, holder);
+            await Task.WhenAll(first, second).WaitAsync(deadline.Token);
+        }
+        Assert.Null(await waiting);
+        var rows = await QueryAsync("SELECT value FROM HotRows ORDER BY id");
+        Assert.Equal(11L, rows[0][0]);
+        Assert.Equal(21L, rows[1][0]);
+
+        async Task<string?> UpdateHotRowAsync()
+        {
+            const string sql = "UPDATE HotRows SET value=value+1 WHERE id=@id";
+            if (frame)
+            {
+                try
+                {
+                    await client.ExecuteSqlAsync(Database, sql, [SqlExecuteFrameCodec.FromClr("id", 1L)],
+                        cancellationToken: deadline.Token);
+                    return null;
+                }
+                catch (SndbFrameException error)
+                {
+                    return error.Code;
+                }
+            }
+            using var content = JsonContent.Create(new SqlRequest(sql, new Dictionary<string, JsonElementValue>
+            {
+                ["id"] = new(ScalarKind.Integer, IntegerValue: 1)
+            }), ServerJsonContext.Default.SqlRequest);
+            using var response = await http.PostAsync($"/v1/db/{Database}/sql", content, deadline.Token);
+            if (response.IsSuccessStatusCode)
+                return null;
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            using var body = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token));
+            return body.RootElement.GetProperty("error").GetString();
+        }
     }
 
     [Fact]
@@ -302,11 +377,12 @@ public sealed class SqlExecuteFrameEndpointTests : IAsyncLifetime
         return frames;
     }
 
-    private async Task StartAsync()
+    private async Task StartAsync(int maxWaitersPerRow = 0)
     {
         _app = TestServerHost.Build(new ServerOptions
         {
             DataRoot = _root,
+            SqlExecution = new SqlExecutionResourceOptions { MaxWaitersPerRow = maxWaitersPerRow },
             AutoLoadExistingDatabases = true,
             AllowAnonymousProbes = true,
             Tokens = new Dictionary<string, string> { [Token] = ServerRoles.Admin, ["readonly"] = ServerRoles.ReadOnly },

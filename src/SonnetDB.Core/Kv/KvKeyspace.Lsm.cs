@@ -205,13 +205,14 @@ public sealed partial class KvKeyspace
     private KvTtlResult LsmGetTimeToLive(byte[] key, DateTimeOffset now)
     {
         ThrowIfDisposedForLsm();
-        KvValueEntry? entry = _lsm!.GetRaw(key, CancellationToken.None);
-        if (entry is null || entry.IsExpired(now))
+        if (_lsm!.GetExpirationMetadata(key, CancellationToken.None) is not { } entry)
             return new KvTtlResult(KvTtlResult.Missing, null);
-        if (!entry.ExpiresAtUtc.HasValue)
+        if (entry.ExpiresAtUtcTicks == 0)
             return new KvTtlResult(KvTtlResult.NoExpiration, null);
-        long remaining = Math.Max(0, (long)Math.Ceiling((entry.ExpiresAtUtc.Value - now).TotalMilliseconds));
-        return new KvTtlResult(remaining, entry.ExpiresAtUtc);
+        if (entry.ExpiresAtUtcTicks <= now.UtcTicks)
+            return new KvTtlResult(KvTtlResult.Missing, null);
+        var expiresAt = new DateTimeOffset(entry.ExpiresAtUtcTicks, TimeSpan.Zero);
+        return new KvTtlResult((long)Math.Ceiling((expiresAt - now).TotalMilliseconds), expiresAt);
     }
 
     // ───────────────────────────── 批量写入 ─────────────────────────────
@@ -394,52 +395,85 @@ public sealed partial class KvKeyspace
         {
             _lsm.Engine.WaitForWriteBudgetUnderLock(CancellationToken.None);
             var deletes = new List<KvBatchMutation>();
-            foreach (KeyValuePair<byte[], KvValueEntry> pair in _lsm.EnumerateRaw([], null, null, null, CancellationToken.None))
+            _lsm.ScanForward([], null, CancellationToken.None, iterator =>
             {
-                if (!pair.Value.IsExpired(now))
-                    continue;
-                deletes.Add(KvBatchMutation.Delete(pair.Key));
-                if (deletes.Count >= take)
-                    break;
-            }
+                if (iterator.ExpiresAtUtcTicks != 0 && iterator.ExpiresAtUtcTicks <= now.UtcTicks)
+                    deletes.Add(KvBatchMutation.Delete(iterator.Key.ToArray()));
+                return deletes.Count < take;
+            });
             if (deletes.Count > 0)
                 _lsm.CommitLocked(deletes, [], null, CancellationToken.None);
             return deletes.Count;
         }, CancellationToken.None);
     }
 
+    /// <summary>仅供测试在后台过期扫描完成、重新取得写锁之前注入并发操作。</summary>
+    internal Action? LsmExpirationScannedTestHook { get; set; }
+
     private int LsmCleanExpiredMaintenance(DateTimeOffset utcNow, int maximumDeletes, CancellationToken cancellationToken)
     {
         ThrowIfDisposedForLsm();
-        return _lsm!.Execute(() =>
+        var start = _lsm!.Execute(() => (
+            Stalled: _lsm.Engine.IsWriteStalledUnderLock,
+            Cursor: _lsm.ExpirationMaintenanceCursor,
+            Generation: _lsm.Generation,
+            Sequence: _lsm.LastSequence), cancellationToken, bounded: true);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (start.Stalled)
+            return 0;
+
+        // 在快照上扫描，冷 SST 读不占用写锁。仅保留候选键、版本和本页续扫位置。
+        var candidates = new List<(byte[] Key, long Sequence)>(Math.Min(maximumDeletes, 1024));
+        byte[]? resume = null;
+        int visited = 0;
+        TimeSpan budget = TimeSpan.FromMilliseconds(50);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        _lsm.ScanForward([], start.Cursor, cancellationToken, iterator =>
+        {
+            if (iterator.ExpiresAtUtcTicks != 0 && iterator.ExpiresAtUtcTicks <= utcNow.UtcTicks)
+                candidates.Add((iterator.Key.ToArray(), iterator.Sequence));
+            if (++visited < 4096 && candidates.Count < maximumDeletes && elapsed.Elapsed < budget)
+                return true;
+            resume = iterator.Key.ToArray();
+            return false;
+        });
+        LsmExpirationScannedTestHook?.Invoke();
+        ThrowIfDisposedForLsm();
+
+        return _lsm.Execute(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // 后台维护不等待背压，下一轮继续。
-            if (_lsm.Engine.IsWriteStalledUnderLock)
+            // 清空、其他维护轮次已推进游标、或写入背压时放弃过时的页。
+            if (_lsm.Engine.IsWriteStalledUnderLock || _lsm.Generation != start.Generation
+                || !ReferenceEquals(_lsm.ExpirationMaintenanceCursor, start.Cursor))
                 return 0;
 
-            var deletes = new List<KvBatchMutation>(Math.Min(maximumDeletes, 1024));
-            byte[]? lastKey = null;
-            int visited = 0;
-            bool exhausted = true;
-            var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            foreach (KeyValuePair<byte[], KvValueEntry> pair in _lsm.EnumerateRaw([], null, null, _lsm.ExpirationMaintenanceCursor, cancellationToken))
+            bool changed = _lsm.LastSequence != start.Sequence;
+            var deletes = new List<KvBatchMutation>(candidates.Count);
+            for (int i = 0; i < candidates.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                lastKey = pair.Key;
-                visited++;
-                if (pair.Value.IsExpired(utcNow))
-                    deletes.Add(KvBatchMutation.Delete(pair.Key));
-                if (visited >= 4096 || deletes.Count >= maximumDeletes || elapsed.Elapsed >= TimeSpan.FromMilliseconds(50))
+                // 并发写入时只复核候选键。至少推进一个，未复核的留到下一页，避免跳过。
+                if (i > 0 && elapsed.Elapsed >= budget)
                 {
-                    exhausted = false;
+                    resume = candidates[i - 1].Key;
                     break;
                 }
+                var candidate = candidates[i];
+                if (changed)
+                {
+                    var current = _lsm.GetExpirationMetadata(candidate.Key, cancellationToken);
+                    if (current is not { } entry || entry.Sequence != candidate.Sequence
+                        || entry.ExpiresAtUtcTicks == 0 || entry.ExpiresAtUtcTicks > utcNow.UtcTicks)
+                        continue;
+                }
+                deletes.Add(KvBatchMutation.Delete(candidate.Key));
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (deletes.Count > 0)
-                _lsm.CommitLocked(deletes, [], null, CancellationToken.None);
-            _lsm.ExpirationMaintenanceCursor = exhausted ? null : lastKey;
+                _lsm.CommitLocked(deletes, [], null, cancellationToken);
+            _lsm.ExpirationMaintenanceCursor = resume;
             return deletes.Count;
         }, cancellationToken, bounded: true);
     }
@@ -538,22 +572,22 @@ public sealed partial class KvKeyspace
         int expired = 0;
         int expiring = 0;
         int total = 0;
-        DateTimeOffset? nearest = null;
-        foreach (KeyValuePair<byte[], KvValueEntry> pair in _lsm!.EnumerateRaw([], null, null, null, CancellationToken.None))
+        long nearestTicks = 0;
+        _lsm!.ScanForward([], null, CancellationToken.None, iterator =>
         {
-            KvValueEntry entry = pair.Value;
             total++;
-            if (!entry.ExpiresAtUtc.HasValue)
-                continue;
+            long expires = iterator.ExpiresAtUtcTicks;
+            if (expires == 0)
+                return true;
             expiring++;
-            if (entry.IsExpired(now))
-            {
+            if (expires <= now.UtcTicks)
                 expired++;
-                continue;
-            }
-            nearest = nearest is null || entry.ExpiresAtUtc.Value < nearest.Value ? entry.ExpiresAtUtc : nearest;
-        }
-        return new KvExpirationStats(total, total - expired, expired, expiring, nearest);
+            else if (nearestTicks == 0 || expires < nearestTicks)
+                nearestTicks = expires;
+            return true;
+        });
+        return new KvExpirationStats(total, total - expired, expired, expiring,
+            nearestTicks == 0 ? null : new DateTimeOffset(nearestTicks, TimeSpan.Zero));
     }
 
     private KvEntry? LsmGetEntryBounded(byte[] key, int maxValueBytes, CancellationToken cancellationToken)

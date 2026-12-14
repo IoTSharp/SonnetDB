@@ -64,6 +64,9 @@ public sealed record SqlExecutionOptions
     /// <summary>提交锁等待及延迟触发器执行的协作超时（毫秒）；持久化开始后不再中断。</summary>
     public int TransactionCommitTimeoutMilliseconds { get; init; } = 30_000;
 
+    /// <summary>普通自动提交 UPDATE 发生单行锁冲突时，同一行可排队的请求数。默认 0 关闭，启用范围为 1～1024。</summary>
+    public int MaxWaitersPerRow { get; init; }
+
     /// <summary>
     /// 可选的单查询阻塞算子内存上限（字节）；为空时使用数据库的
     /// <see cref="SonnetDB.Engine.SqlMemoryOptions.QueryLimitBytes"/>。
@@ -148,6 +151,8 @@ public sealed record SqlExecutionOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxDeferredTriggerBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(TransactionCommitTimeoutMilliseconds);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(TransactionCommitTimeoutMilliseconds, 120_000);
+        ArgumentOutOfRangeException.ThrowIfNegative(MaxWaitersPerRow);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxWaitersPerRow, 1_024);
         if (BlockingOperatorMemoryLimitBytes is { } memoryLimit)
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryLimit);
         if (SortSpillMaxBytes is { } spillLimit)

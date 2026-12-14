@@ -14,9 +14,9 @@ public static class RetentionPlanner
     /// <list type="bullet">
     ///   <item><description>整段 drop：reader.MaxTimestamp &lt; cutoff → 加入 SegmentsToDrop；</description></item>
     ///   <item><description>部分过期：MinTimestamp &lt; cutoff &lt;= MaxTimestamp → 对每个过期 Block 注入墓碑；</description></item>
-    ///   <item><description>已有等价墓碑的 (SeriesId, FieldName) 跳过；</description></item>
+    ///   <item><description>已有墓碑覆盖当前 Block 的过期范围时跳过该 Block，后续段仍按各自的时间范围判断；</description></item>
     ///   <item><description>同 (SeriesId, FieldName) 仅产生一条墓碑（去重）；</description></item>
-    ///   <item><description>总注入数超过 MaxTombstonesPerRound 时截断。</description></item>
+    ///   <item><description>注入数达到 MaxTombstonesPerRound 后仍回收整段过期的数据。</description></item>
     /// </list>
     /// </summary>
     /// <param name="readers">当前所有已打开的 <see cref="SegmentReader"/> 快照。</param>
@@ -36,15 +36,16 @@ public static class RetentionPlanner
         if (!policy.Enabled || readers.Count == 0)
             return new RetentionPlan(0, [], []);
 
-        long ttlUnits = policy.TtlInTimestampUnits ?? (long)policy.Ttl.TotalMilliseconds;
+        // 以整数截取完整毫秒，避免较长的 TTL 经浮点换算后进位。
+        long ttlUnits = policy.TtlInTimestampUnits ?? policy.Ttl.Ticks / TimeSpan.TicksPerMillisecond;
         long now = policy.NowFn();
         // 过期计划在写入墓碑或删除段之前计算完成。算术溢出必须使本轮明确失败，
         // 不能把回绕后的截止线当成有效时间而误删数据。
         long cutoff = checked(now - ttlUnits);
 
         var segmentsToDrop = new List<long>();
-        // 用 HashSet 对 (SeriesId, FieldName) 去重
-        var seen = new HashSet<(ulong SeriesId, string FieldName)>();
+        // 每个键只扫描一次已有墓碑，缓存覆盖到 cutoff - 1 的最早起点。
+        var coveredFrom = new Dictionary<(ulong SeriesId, string FieldName), long>();
         var tombstonesToInject = new List<TombstoneToInject>();
 
         foreach (var reader in readers)
@@ -56,8 +57,8 @@ public static class RetentionPlanner
                 continue;
             }
 
-            // 全段未过期 → 跳过
-            if (reader.MinTimestamp >= cutoff)
+            // 墓碑预算只限制部分过期段的处理，后面的整段 drop 不占此预算。
+            if (reader.MinTimestamp >= cutoff || tombstonesToInject.Count >= policy.MaxTombstonesPerRound)
                 continue;
 
             // 部分过期：MinTimestamp < cutoff <= MaxTimestamp
@@ -73,38 +74,30 @@ public static class RetentionPlanner
 
                 var key = (block.SeriesId, block.FieldName);
 
-                // 已在本轮去重过
-                if (seen.Contains(key))
-                    continue;
-
-                // 检查已有等价墓碑：From ≤ block.MinTimestamp && To ≥ cutoff - 1
-                bool alreadyCovered = false;
-                var existing = existingTombstones.GetForSeriesField(block.SeriesId, block.FieldName);
-                foreach (var tomb in existing)
+                if (!coveredFrom.TryGetValue(key, out long coverageStart))
                 {
-                    if (tomb.FromTimestamp <= block.MinTimestamp && tomb.ToTimestamp >= cutoff - 1)
+                    coverageStart = cutoff;
+                    foreach (var tomb in existingTombstones.GetForSeriesField(block.SeriesId, block.FieldName))
                     {
-                        alreadyCovered = true;
-                        break;
+                        if (tomb.ToTimestamp >= cutoff - 1)
+                            coverageStart = Math.Min(coverageStart, tomb.FromTimestamp);
+                        if (coverageStart == long.MinValue)
+                            break;
                     }
+                    coveredFrom.Add(key, coverageStart);
                 }
 
-                if (alreadyCovered)
-                {
-                    seen.Add(key); // 标记已处理，后续同 key block 也跳过
+                // 局部删除可能只覆盖先读到的段，补录段中同一键的时间戳可以更早。
+                if (block.MinTimestamp >= coverageStart)
                     continue;
-                }
 
-                seen.Add(key);
+                coveredFrom[key] = long.MinValue;
                 tombstonesToInject.Add(new TombstoneToInject(
                     block.SeriesId,
                     block.FieldName,
                     long.MinValue,
                     cutoff - 1));
             }
-
-            if (tombstonesToInject.Count >= policy.MaxTombstonesPerRound)
-                break;
         }
 
         return new RetentionPlan(cutoff, segmentsToDrop.AsReadOnly(), tombstonesToInject.AsReadOnly());

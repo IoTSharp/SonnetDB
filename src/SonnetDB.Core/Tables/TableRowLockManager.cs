@@ -65,12 +65,12 @@ internal sealed class TableRowLockManager : IDisposable
         internal static Resource DatabaseExclusive => new(DatabaseToken, null);
     }
 
-    internal Owner CreateOwner()
+    internal Owner CreateOwner(int maxWaitersPerRow = 0)
     {
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var owner = new Owner(this);
+            var owner = new Owner(this, maxWaitersPerRow);
             _owners.Add(owner);
             return owner;
         }
@@ -146,6 +146,14 @@ internal sealed class TableRowLockManager : IDisposable
                             throw Limit();
                         if (_waiters.Any(waiter => ReferenceEquals(waiter.Owner, owner)))
                             throw new InvalidOperationException("同一事务不能同时发起多个行锁等待。");
+                        // 只在真实行锁被持有时限制同一行的排队。库/表锁、自增标记及多资源申请沿用原有规则。
+                        // 复用已受总数及字节限制的队列，避免按主键长期保留计数。
+                        if (owner.MaxWaitersPerRow > 0 && _waiters.Count >= owner.MaxWaitersPerRow
+                            && requested is [{ Key: not null and not "identity" } row]
+                            && _held.ContainsKey(row)
+                            && _waiters.Count(waiter => waiter.Resources.Length == 1
+                                && waiter.Resources[0].Equals(row)) >= owner.MaxWaitersPerRow)
+                            throw Limit();
                         _waiters.Add(request);
                         _waitingBytes += request.BudgetBytes;
                         request.Budgeted = true;
@@ -352,9 +360,10 @@ internal sealed class TableRowLockManager : IDisposable
                     || _resources.Contains(Resource.DatabaseExclusive);
     }
 
-    internal sealed class Owner(TableRowLockManager manager) : IDisposable
+    internal sealed class Owner(TableRowLockManager manager, int maxWaitersPerRow = 0) : IDisposable
     {
         internal TableRowLockManager Manager { get; } = manager;
+        internal int MaxWaitersPerRow { get; } = maxWaitersPerRow;
         internal bool Completed { get; set; }
         public void Dispose() => Manager.Complete(this);
     }

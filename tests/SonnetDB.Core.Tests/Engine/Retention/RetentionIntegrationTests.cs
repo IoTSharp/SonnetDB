@@ -130,6 +130,47 @@ public sealed class RetentionIntegrationTests : IDisposable
         Assert.True(points.Count >= 2, "9000 和 9500 的点应保留");
     }
 
+    [Fact]
+    public void Integration_BackfillAfterPartialDelete_ExpiresOnceAndPreservesCutoffOnReopen()
+    {
+        var policy = new RetentionPolicy
+        {
+            Enabled = true,
+            TtlInTimestampUnits = 1000L,
+            NowFn = () => 10000L,
+            PollInterval = TimeSpan.FromHours(24),
+            MaxTombstonesPerRound = 1,
+        };
+
+        ulong seriesId;
+        using (var db = Tsdb.Open(MakeOptions(policy)))
+        {
+            db.Write(MakePoint(8000L, 1.0));
+            db.Write(MakePoint(9500L, 2.0));
+            db.FlushNow();
+            seriesId = Assert.Single(db.Catalog.Find("cpu", new Dictionary<string, string> { ["host"] = "srv1" })).Id;
+            db.Delete(seriesId, "usage", 8000L, 8999L);
+
+            // 后写入的段包含早于局部删除区间的补录点和恰好位于保留边界的点。
+            db.Write(MakePoint(7000L, 3.0));
+            db.Write(MakePoint(9000L, 4.0));
+            db.FlushNow();
+            Assert.Equal(2, db.Segments.SegmentCount);
+            Assert.Equal(new long[] { 7000L, 9000L, 9500L }, QueryAll(db, seriesId, "usage").Select(p => p.Timestamp));
+
+            var retention = db.Retention!;
+            Assert.Equal(1, retention.RunOnce().InjectedTombstones);
+            Assert.Equal(0, retention.RunOnce().InjectedTombstones);
+            Assert.Equal(new long[] { 9000L, 9500L }, QueryAll(db, seriesId, "usage").Select(p => p.Timestamp));
+        }
+
+        using var reopened = Tsdb.Open(MakeOptions(policy));
+        Assert.Equal(0, reopened.Retention!.RunOnce().InjectedTombstones);
+        var points = QueryAll(reopened, seriesId, "usage");
+        Assert.Equal(new long[] { 9000L, 9500L }, points.Select(p => p.Timestamp));
+        Assert.Equal(new double[] { 4d, 2d }, points.Select(p => p.Value.AsDouble()));
+    }
+
     // ── 端到端：新鲜数据不受影响 ─────────────────────────────────────────────
 
     [Fact]

@@ -741,6 +741,7 @@ internal static partial class FrameEndpointHandler
     {
         metrics.RecordSqlRequest();
         SqlExecuteFrameRequest request;
+        int maxWaitersPerRow = 0;
         try
         {
             if (ctx.Request.Protocol != "HTTP/2")
@@ -904,6 +905,7 @@ internal static partial class FrameEndpointHandler
             }
 
             var routineOptions = ctx.RequestServices.GetRequiredService<IOptions<ServerOptions>>().Value.SqlExecution;
+            maxWaitersPerRow = parsed is UpdateStatement ? routineOptions.MaxWaitersPerRow : 0;
             object? result = SqlExecutor.ExecuteStatement(
                 tsdb,
                 request.Db,
@@ -925,6 +927,7 @@ internal static partial class FrameEndpointHandler
                     MaxDeferredTriggerInvocations = routineOptions.MaxDeferredTriggerInvocations,
                     MaxDeferredTriggerBytes = routineOptions.MaxDeferredTriggerBytes,
                     TransactionCommitTimeoutMilliseconds = routineOptions.TransactionCommitTimeoutMilliseconds,
+                    MaxWaitersPerRow = maxWaitersPerRow,
                 });
 
             SqlExecuteFrameCodec.EncodeResponse(writer, header.StreamId,
@@ -933,6 +936,11 @@ internal static partial class FrameEndpointHandler
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
         {
             throw;
+        }
+        catch (SqlRowLockException ex) when (maxWaitersPerRow > 0 && ex.Code == SqlRowLockException.LimitExceeded)
+        {
+            metrics.RecordSqlError();
+            FrameCodec.WriteErrorFrame(writer, header.Service, header.Op, header.StreamId, ex.Code, ex.Message);
         }
         catch (ControlPlaneAccessDeniedException ex)
         {
