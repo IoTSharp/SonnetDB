@@ -18,13 +18,35 @@ public sealed class TsdbMeasurementReceiptTests : IDisposable
         ]}
         """u8.ToArray();
 
-    private Tsdb Open(bool sync = true) => Tsdb.Open(new TsdbOptions
+    private Tsdb Open(bool sync = true, MeasurementReceiptPolicy? receiptPolicy = null) => Tsdb.Open(new TsdbOptions
     {
         RootDirectory = _root,
         SyncWalOnEveryWrite = sync,
         BackgroundFlush = new BackgroundFlushOptions { Enabled = false },
         Compaction = new CompactionPolicy { Enabled = false },
+        ReceiptPolicy = receiptPolicy ?? MeasurementReceiptPolicy.Default,
     });
+
+    /// <summary>容量准入达到有界扫描上限时拒绝新 ID，确认并过期后保留不可重写身份。</summary>
+    [Fact]
+    public async Task ReceiptCapacity_RejectsNewBatchUntilAcknowledgedAndExpired()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var policy = new MeasurementReceiptPolicy { MaxLiveBatches = 1, MaxScanEntries = 32 };
+        using var db = Open(receiptPolicy: policy);
+        Guid first = Guid.NewGuid();
+        Guid second = Guid.NewGuid();
+        byte[] body = "{\"points\":[{\"t\":1,\"fields\":{\"v\":1}}]}"u8.ToArray();
+        Assert.Equal(1, (await db.WriteReceiptAsync(first, "cpu", body, deadline.Token)).Inserted);
+        await Assert.ThrowsAsync<ReceiptCapacityExceededException>(() => db.WriteReceiptAsync(second, "cpu", body, deadline.Token));
+        string digest = MeasurementReceipt.Hash(body);
+        Assert.Equal(ReceiptDecision.Acknowledged, db.AcknowledgeReceipt(first, "cpu", digest, deadline.Token));
+        db.ReceiptUtcNow = static () => DateTimeOffset.UtcNow.AddDays(2);
+        Assert.Equal(ReceiptDecision.Expired, db.ExpireReceipt(first, TimeSpan.FromDays(1), apply: true, deadline.Token));
+        Assert.True(db.FindReceipt(first, "cpu")?.Expired);
+        await Assert.ThrowsAsync<ReceiptExpiredException>(() => db.WriteReceiptAsync(first, "cpu", body, deadline.Token));
+        Assert.Equal(1, (await db.WriteReceiptAsync(second, "cpu", body, deadline.Token)).Inserted);
+    }
 
     /// <summary>第二个有效点写入前失败或取消，重开后即使已看见前缀也不能自动补写。</summary>
     [Theory]

@@ -10,6 +10,52 @@ namespace SonnetDB.Endpoints;
 
 internal static class MeasurementReceiptHandler
 {
+    internal static async Task HandleAcknowledgeAsync(HttpContext context, Tsdb db, string measurement, string batchId)
+    {
+        if (context.Request.Query.Count != 0 || !Guid.TryParseExact(batchId, "D", out Guid id) || id == Guid.Empty)
+        {
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "需要合法的批次 UUID 且不带查询参数。");
+            return;
+        }
+        string digest = context.Request.Headers["X-SonnetDB-Payload-SHA256"].ToString();
+        if (digest.Length != 64 || !digest.All(char.IsAsciiHexDigit))
+        {
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "X-SonnetDB-Payload-SHA256 必须是 64 位十六进制摘要。");
+            return;
+        }
+        try
+        {
+            var decision = db.AcknowledgeReceipt(id, measurement, digest, context.RequestAborted);
+            if (decision == ReceiptDecision.Missing)
+            {
+                await EndpointIngestUtils.WriteJsonErrorAsync(context, 404, "receipt_not_found", "没有匹配的活动回执。");
+                return;
+            }
+            context.Response.ContentType = "application/json; charset=utf-8";
+            await JsonSerializer.SerializeAsync(context.Response.Body,
+                new MeasurementReceiptAcknowledgeResponse(id, decision == ReceiptDecision.AlreadyAcknowledged ? "already_acknowledged" : "acknowledged"),
+                ServerJsonContext.Default.MeasurementReceiptAcknowledgeResponse, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
+        {
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 504, "receipt_timeout", "回执确认超时。");
+        }
+    }
+
+    internal static async Task HandleCapacityAsync(HttpContext context, Tsdb db)
+    {
+        if (context.Request.Query.Count != 0)
+        {
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "容量查询不接受查询参数。");
+            return;
+        }
+        var snapshot = db.GetReceiptCapacity();
+        context.Response.ContentType = "application/json; charset=utf-8";
+        await JsonSerializer.SerializeAsync(context.Response.Body,
+            new MeasurementReceiptCapacityResponse(snapshot.Bytes, snapshot.LiveBatches, snapshot.ExpiredBatches, snapshot.Complete),
+            ServerJsonContext.Default.MeasurementReceiptCapacityResponse, context.RequestAborted).ConfigureAwait(false);
+    }
+
     internal static async Task HandleAsync(HttpContext context, Tsdb db, string measurement, string batchId,
         ServerMetrics metrics, ReceiptAdmission admission)
     {
@@ -29,6 +75,11 @@ internal static class MeasurementReceiptHandler
         {
             if (HttpMethods.IsGet(request.Method))
             {
+                if (db.IsReceiptExpired(id, measurement))
+                {
+                    await Error(410, "receipt_expired", "该批次身份已过期，禁止静默重写。保留原批次仅供审计。");
+                    return;
+                }
                 receipt = db.FindReceipt(id, measurement);
                 if (receipt is null)
                 {
@@ -51,6 +102,8 @@ internal static class MeasurementReceiptHandler
                 }
                 using (lease)
                 {
+                    if (!db.ReceiptIdentityExists(id))
+                        db.EnsureReceiptAdmission();
                     byte[]? body = await ReadBodyAsync(request, deadline.Token).ConfigureAwait(false);
                     if (body is null)
                     {
@@ -70,6 +123,16 @@ internal static class MeasurementReceiptHandler
         catch (BulkIngestException ex)
         {
             await Error(400, "bulk_ingest_error", ex.Message);
+            return;
+        }
+        catch (ReceiptExpiredException)
+        {
+            await Error(410, "receipt_expired", "该批次身份已过期，禁止静默重写。保留原批次仅供审计。");
+            return;
+        }
+        catch (ReceiptCapacityExceededException ex)
+        {
+            await Error(507, "receipt_capacity_exceeded", ex.Message);
             return;
         }
         catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)

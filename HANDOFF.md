@@ -1,3 +1,15 @@
+## 2026-12-15（Asia/Shanghai）IoTSharp 回执容量、远程最新值与本地验证
+
+- 唯一开发仓为 `D:\source\SonnetDB`，本地 `main` 基于 `4fa955f2526fda3fcff31343cae8ea70ad9c5780`。保留 `extensions/MQTTnet.AspNetCore.Routing`、`extensions/sonnetdb-grafana` 两处既有子模块差异，未操作 IoTSharp、生产服务器、队列或其他 worktree。IoTSharp 应用侧已回传 `d73927136eec98ceb4f28b342b08a27f93415113`，本轮 SonnetDB 代码仍用 ProjectReference 联调，不发包，5.3.0 仍为候选。
+- SonnetDB 新增回执容量策略、管理员容量快照、摘要确认 `/ack`、确认后按保留期和批次数有界过期清理。过期身份以带校验和的 `.expired` 文件保留，旧 ID 不可静默重写。未知、冲突、损坏和未确认回执不清理。整库备份与恢复 staging 校验活动、过期和确认文件，按 measurement 选择的备份继续排除库级回执。新增远程多字段最新值 `POST /v1/db/{db}/measurements/{m}/latest`，共享读取权限、SQL 按库准入、64 KiB 请求、1 MiB 响应和 10 秒协作式超时。接口说明在 `docs/iotsharp-receipts-and-latest.md`。
+- 验证 PASS。Server Release 构建 0 警告/0 错误。Core 回执与备份定向 40/40，容量准入专项 7/7，Server 最新值/批写/准入 30/30，确认与容量 HTTP 契约 1/1。批写探针先以 `--rounds 1 --points 8 --parallel 2` 通过，再以 `--rounds 8 --points 512 --parallel 2` 通过，realtime/backfill 重叠 8/8，各 16 批、各 8192 物理点，专用临时目录 owner 校验和清理均 PASS。结果属于本机合成回环，未证明满盘、长稳、NativeAOT、现场、生产或公开包验收。
+- 本轮未部署、重启、迁移、推送前未操作业务数据。提交前需执行 `dotnet restore SonnetDB.slnx`、规定 `dotnet format ... --verify-no-changes`，核对仅暂存本轮 SonnetDB 文件并保留上述子模块差异，然后提交 Conventional Commit 并推送 `main`。长期进程由 Cordonix 在每次命令后回收，未留下本轮专属进程或临时文件。未决项包括正式包消费、真实 IoTSharp 发布链路和现场容量/长稳验收。
+
+## 2026-12-15（Asia/Shanghai）IoTSharp 应用组件联调回传
+
+- 已核对唯一开发仓 `D:\source\SonnetDB` 的本地 `main@4fa955f2526fda3fcff31343cae8ea70ad9c5780`。[IoTSharp 线程](codex://threads/01a272aa-24ae-7282-a907-7e1347f23ffa)回传，应用侧在原 5.2.0 依赖下完成有界规则并行、三个发布动作等待确认和独立回执适配，定向测试 PASS 172/172。另以 ProjectReference 引用上述 SonnetDB 源码，应用组件对真实 Kestrel 联调 PASS 1/1，覆盖混批 confirmed/failed/confirmed、同批重放、GET、404、409、realtime/backfill 和物理点数核对。两组结果来自应用侧，本轮未重跑。新 NuGet 消费验证与生产启用均为 NOT_RUN。
+- 保持[回执契约](docs/bulk-ingest.md#json-逐项回执与对账)。等待用户确认双方改造完成后再同步正式版本和包清单，5.3.0 仍为候选。本次只更新交接，未提交、推送、发包或部署，无新增长进程或临时文件。
+
 ## 2026-12-15（Asia/Shanghai）批写逐项回执、独立准入和存储续接
 
 - 唯一开发仓为 `D:\source\SonnetDB`，本地 main 基于 `b210fb203b1ff39a3a11dccf97df782eb44b9eaf`。确认 `b52293cc` 已经由 `2b2570fe` 合入。不使用 IoTSharp.Platform 旧副本，不改 IoTSharp 应用、gitlink 或其 5.2.0 依赖。保留 MQTTnet.AspNetCore.Routing、sonnetdb-grafana 两处既有子模块差异和 parity-results。授权限本仓开发、本地提交和跨线程回传，未推送、发包、部署或操作业务数据。拟议 5.3.0 待两侧完成后再定。

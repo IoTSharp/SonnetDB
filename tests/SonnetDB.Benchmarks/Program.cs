@@ -1,6 +1,12 @@
 ﻿using BenchmarkDotNet.Running;
 using SonnetDB.Benchmarks.Benchmarks;
 
+if (args is ["--receipt-load", ..])
+{
+    Environment.ExitCode = await ReceiptLoadProbe.RunAsync(args);
+    return;
+}
+
 if (args.Contains("--kv-lsm-capacity", StringComparer.Ordinal))
 {
     using var cancellation = new CancellationTokenSource();

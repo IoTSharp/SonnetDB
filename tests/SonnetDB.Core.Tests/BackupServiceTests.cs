@@ -64,6 +64,80 @@ public sealed class BackupServiceTests : IDisposable
         Assert.Single(restored.Query.Execute(new SonnetDB.Query.PointQuery(series.Id, "v", SonnetDB.Query.TimeRange.All)));
     }
 
+    /// <summary>即使调用方关闭恢复前总校验，staging 发布前也必须拒绝损坏的批写回执。</summary>
+    [Fact]
+    public async Task Restore_WithoutPreflightVerification_RejectsCorruptMeasurementReceiptInStaging()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        string source = Path.Combine(_rootDirectory, "receipt-source");
+        string backup = Path.Combine(_rootDirectory, "receipt-backup");
+        string restore = Path.Combine(_rootDirectory, "receipt-restore");
+        Guid id = Guid.NewGuid();
+        byte[] body = """{"points":[{"t":7,"fields":{"v":3}}]}"""u8.ToArray();
+
+        using (var db = Tsdb.Open(new TsdbOptions { RootDirectory = source }))
+        {
+            Assert.Equal(1, (await db.WriteReceiptAsync(id, "cpu", body, deadline.Token)).Inserted);
+            new BackupService().Create(db, new BackupCreateOptions { DestinationDirectory = backup });
+        }
+
+        string receiptPath = MeasurementReceipt.PathFor(backup, id);
+        byte[] damaged = File.ReadAllBytes(receiptPath);
+        damaged[^1] = damaged[^1] == (byte)'0' ? (byte)'1' : (byte)'0';
+        File.WriteAllBytes(receiptPath, damaged);
+
+        var exception = Assert.Throws<InvalidDataException>(() =>
+            new BackupService().Restore(new BackupRestoreOptions
+            {
+                BackupDirectory = backup,
+                TargetDirectory = restore,
+                VerifyBeforeRestore = false,
+            }));
+
+        Assert.Contains("恢复后的批写回执校验失败", exception.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(restore));
+    }
+
+    /// <summary>已对账并过期的批次以不可重写身份进入备份，恢复后仍拒绝同 ID 重写。</summary>
+    [Fact]
+    public async Task Restore_PreservesExpiredReceiptIdentityAndRejectsReplay()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        string source = Path.Combine(_rootDirectory, "expired-source");
+        string backup = Path.Combine(_rootDirectory, "expired-backup");
+        string restore = Path.Combine(_rootDirectory, "expired-restore");
+        Guid id = Guid.NewGuid();
+        byte[] body = """{"points":[{"t":8,"fields":{"v":4}}]}"""u8.ToArray();
+        string digest;
+
+        using (var db = Tsdb.Open(new TsdbOptions { RootDirectory = source }))
+        {
+            var written = await db.WriteReceiptAsync(id, "cpu", body, deadline.Token);
+            digest = Assert.IsType<MeasurementReceipt>(written.Receipt).PayloadSha256;
+            Assert.Equal(ReceiptDecision.Acknowledged, db.AcknowledgeReceipt(id, "cpu", digest, deadline.Token));
+            db.ReceiptUtcNow = static () => DateTimeOffset.UtcNow.AddDays(2);
+            Assert.Equal(
+                ReceiptDecision.Expired,
+                db.ExpireReceipt(id, TimeSpan.FromDays(1), apply: true, deadline.Token));
+            Assert.True(File.Exists(MeasurementReceipt.ExpiredPathFor(source, id)));
+            new BackupService().Create(db, new BackupCreateOptions { DestinationDirectory = backup });
+        }
+
+        Assert.Contains(
+            new BackupService().ReadManifest(backup).Files,
+            entry => entry.Path.EndsWith(".expired", StringComparison.Ordinal) && entry.Required);
+        new BackupService().Restore(new BackupRestoreOptions
+        {
+            BackupDirectory = backup,
+            TargetDirectory = restore,
+        });
+
+        using var restored = Tsdb.Open(new TsdbOptions { RootDirectory = restore });
+        await Assert.ThrowsAsync<ReceiptExpiredException>(() =>
+            restored.WriteReceiptAsync(id, "cpu", body, deadline.Token));
+        Assert.True(File.Exists(MeasurementReceipt.ExpiredPathFor(restore, id)));
+    }
+
     /// <summary>分别恢复单库正文与实例 MQ；原目录整体离线后仍能读取对象历史、消息头和消费者位置。</summary>
     [Fact]
     public async Task DatabaseAndInstanceSnapshots_OriginalDirectoryOffline_RestoreObjectBodiesAndMqOffsetsSeparately()

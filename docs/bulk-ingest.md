@@ -255,7 +255,7 @@ HTTP 200 响应包含 `batchId`、`payloadSha256` 和 `items`。摘要是原始�
 | 429 | 该类别的并发许可已用完，在读取请求体前拒绝。 |
 | 404 / 503 / 504 / 断链 | 未见该目标的回执或结果暂不可确认。用原 ID 核查，不能据此判定写入失败或换 ID 重发。 |
 
-首次写入先在数据库的 `measurement-receipts/` 目录保存带校验和的 SDBR1 意图，再逐点写入。相同 ID、目标和字节的后续 POST 只返回已有回执，即使仍有未知项也不补写。损坏的记录会拒绝使用。失败和取消不回滚已写的点。整库备份保留回执，排除时序模型或按名称选择 measurement 的备份不包含该库级身份目录。每批一个文件，目前无自动过期清理。恢复较旧的备份或迁移时须单独核对批次覆盖范围。
+首次写入先在数据库的 `measurement-receipts/` 目录保存带校验和的 SDBR1 意图，再逐点写入。相同 ID、目标和字节的后续 POST 只返回已有回执，即使仍有未知项也不补写。损坏的记录会拒绝使用。失败和取消不回滚已写的点。整库备份保留活动回执、过期身份和确认标记，排除时序模型或按名称选择 measurement 的备份不包含该库级身份目录。调用方可在独立核对后通过 `/ack` 路径写入确认标记，再由嵌入式 `Tsdb.PruneAcknowledgedReceipts` 按保留期和批次数有界清理。清理先发布不可重写的 `.expired` 身份，旧 ID 返回 410，未知、冲突和未确认批次不会删除。容量查询见 `GET /v1/db/{db}/json/receipts/capacity`，`complete=false` 时不得把结果当作完整容量结论。恢复较旧的备份或迁移时须单独核对批次覆盖范围。
 
 POST 可传 `X-SonnetDB-Workload: realtime`（默认）或 `X-SonnetDB-Workload: backfill`。在 `SonnetDBServer` 下分别配置 `MaxRealtimeReceiptRequestsPerDatabase` 和 `MaxBackfillReceiptRequestsPerDatabase`。每个数据库实例、每个类别独立计数，0 关闭，负值拒绝启动。满额直接拒绝，GET 不占用写许可。底层写锁、WAL、磁盘和后台维护仍然共享。应用负责可信分类和设备内排序。
 

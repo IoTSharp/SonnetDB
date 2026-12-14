@@ -85,6 +85,12 @@ internal static class SonnetDbServiceRegistration
             {
                 RuntimeMetrics = sp.GetRequiredService<ServerRuntimeMetrics>(),
                 SegmentOptions = new() { BlockWindowWidth = options.TimeSeriesBlockWindowWidth },
+                ReceiptPolicy = new MeasurementReceiptPolicy
+                {
+                    MaxBytes = options.MaxMeasurementReceiptBytes,
+                    MaxLiveBatches = options.MaxMeasurementReceiptBatches,
+                    MaxScanEntries = options.MeasurementReceiptMaxScanEntries,
+                },
             };
             if (!string.IsNullOrWhiteSpace(options.MountedDatabasePath))
                 registry.MountExisting(options.MountedDatabaseName ?? "embedded", options.MountedDatabasePath);

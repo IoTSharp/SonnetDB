@@ -610,6 +610,7 @@ public sealed partial class Tsdb : IDisposable
     public static Tsdb Open(TsdbOptions? options, CancellationToken cancellationToken)
     {
         options ??= TsdbOptions.Default;
+        options.ReceiptPolicy.Validate();
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(options.WalRecovery);
         options.WalRecovery.Validate();
@@ -1837,39 +1838,43 @@ public sealed partial class Tsdb : IDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(afterCheckpoint);
 
-        // schema 锁覆盖 checkpoint、逐文件复制和 manifest 构建，避免备份观察到跨 catalog 的半次 DDL。
-        lock (_schemaSync)
+        // 回执维护锁先于 schema/write 锁，固定与批次发布和清理相同的锁序。
+        lock (_receiptMaintenanceSync)
         {
-            lock (_writeSync)
+            // schema 锁覆盖 checkpoint、逐文件复制和 manifest 构建，避免备份观察到跨 catalog 的半次 DDL。
+            lock (_schemaSync)
             {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                ThrowIfWriteLifecycleClosing();
-
-                if (_pendingMeasurementDropName is not null)
-                    throw new InvalidOperationException(
-                        $"Measurement '{_pendingMeasurementDropName}' 的删除尚未完成；无法创建一致备份。");
-
-                SealAndWaitLocked();
-                _walSet?.Sync();
-                TombstoneManifestCodec.Save(TsdbPaths.TombstoneManifestPath(RootDirectory), Tombstones.All);
-                PersistMeasurementSchemasLocked();
-                CatalogFileCodec.Save(Catalog, TsdbPaths.CatalogPath(RootDirectory));
-                _catalogDirty = false;
-
-                return Tables.ExecuteConsistentBackup(() =>
+                lock (_writeSync)
                 {
-                    Tables.CheckpointAll();
-                    Documents.CompactAll();
-                    return Generations.ExecuteConsistentBackup(() =>
-                        Graphs.ExecuteConsistentBackup(() =>
-                        _sequences.ExecuteConsistentBackup(() => Keyspaces.ExecuteConsistentBackup(() =>
-                        {
-                            var checkpointedKeyspaces = Keyspaces.CheckpointOpened();
-                            // 短暂停维护以固定 Version 与 WAL 字节边界；复制期间维护可继续。
-                            using SonnetDB.Kv.Lsm.KvLsmBackupSet lsmBackup = SonnetDB.Kv.Lsm.KvLsmEngine.AcquireBackupsUnder(RootDirectory);
-                            return afterCheckpoint(this, options, checkpointedKeyspaces, lsmBackup);
-                        }))));
-                });
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    ThrowIfWriteLifecycleClosing();
+
+                    if (_pendingMeasurementDropName is not null)
+                        throw new InvalidOperationException(
+                            $"Measurement '{_pendingMeasurementDropName}' 的删除尚未完成；无法创建一致备份。");
+
+                    SealAndWaitLocked();
+                    _walSet?.Sync();
+                    TombstoneManifestCodec.Save(TsdbPaths.TombstoneManifestPath(RootDirectory), Tombstones.All);
+                    PersistMeasurementSchemasLocked();
+                    CatalogFileCodec.Save(Catalog, TsdbPaths.CatalogPath(RootDirectory));
+                    _catalogDirty = false;
+
+                    return Tables.ExecuteConsistentBackup(() =>
+                    {
+                        Tables.CheckpointAll();
+                        Documents.CompactAll();
+                        return Generations.ExecuteConsistentBackup(() =>
+                            Graphs.ExecuteConsistentBackup(() =>
+                            _sequences.ExecuteConsistentBackup(() => Keyspaces.ExecuteConsistentBackup(() =>
+                            {
+                                var checkpointedKeyspaces = Keyspaces.CheckpointOpened();
+                                // 短暂停维护以固定 Version 与 WAL 字节边界；复制期间维护可继续。
+                                using SonnetDB.Kv.Lsm.KvLsmBackupSet lsmBackup = SonnetDB.Kv.Lsm.KvLsmEngine.AcquireBackupsUnder(RootDirectory);
+                                return afterCheckpoint(this, options, checkpointedKeyspaces, lsmBackup);
+                            }))));
+                    });
+                }
             }
         }
     }

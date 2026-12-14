@@ -58,6 +58,11 @@ internal static class ServerOptionsBinder
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxMeasurementReceiptBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxMeasurementReceiptBatches);
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.MeasurementReceiptMaxScanEntries, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.MeasurementReceiptMaxScanEntries, 10_000_000);
+
         options.ObjectStorage ??= new ObjectStorageOptions();
         options.Backup ??= new BackupRuntimeOptions();
 

@@ -113,6 +113,9 @@ public sealed partial class TsdbRegistry : IDisposable
     /// <summary>新建、挂载及自动加载数据库共同使用的段写入配置。</summary>
     internal SegmentWriterOptions SegmentOptions { get; init; } = SegmentWriterOptions.Default;
 
+    /// <summary>新建及自动加载数据库共同使用的回执容量策略。</summary>
+    internal MeasurementReceiptPolicy ReceiptPolicy { get; init; } = MeasurementReceiptPolicy.Default;
+
     /// <summary>当前注册表使用的对象卷根目录；未配置时返回 null。</summary>
     public string? ObjectStorageRootDirectory => _objectStorageRootDirectory;
 
@@ -358,6 +361,7 @@ public sealed partial class TsdbRegistry : IDisposable
             SegmentWriterOptions = SegmentOptions,
             SqlMemory = _sqlMemoryOptions,
             MeasurementSchemaPolicy = _measurementSchemaPolicy,
+            ReceiptPolicy = ReceiptPolicy,
             ObjectStorageRootDirectory = ResolveObjectStorageRoot(databaseName),
         });
         RuntimeMetrics?.Observe(database);

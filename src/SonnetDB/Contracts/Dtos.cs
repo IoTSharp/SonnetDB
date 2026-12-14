@@ -179,6 +179,12 @@ public sealed record MeasurementReceiptItem(int Index, string Status, string? Er
 /// <summary>原始 JSON 请求的批次标识、请求体 SHA-256 和按原序号排列的回执。</summary>
 public sealed record MeasurementReceiptResponse(Guid BatchId, string PayloadSha256, MeasurementReceiptItem[] Items);
 
+/// <summary>回执摘要被调用方独立核对后的确认响应。</summary>
+public sealed record MeasurementReceiptAcknowledgeResponse(Guid BatchId, string Status);
+
+/// <summary>数据库级逐项回执存储容量快照。</summary>
+public sealed record MeasurementReceiptCapacityResponse(long Bytes, int LiveBatches, int ExpiredBatches, bool Complete);
+
 /// <summary>
 /// KV 单 key 读取请求。
 /// </summary>

@@ -25,6 +25,27 @@ internal static partial class SonnetDbEndpoints
         var metrics = app.Services.GetRequiredService<ServerMetrics>();
         var admission = new ReceiptAdmission(app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ServerOptions>>().Value);
 
+        app.MapGet("/v1/db/{db}/json/receipts/capacity", async (HttpContext ctx, string db) =>
+        {
+            if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
+                return;
+            var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
+            if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Admin).ConfigureAwait(false))
+                return;
+            await MeasurementReceiptHandler.HandleCapacityAsync(ctx, tsdb).ConfigureAwait(false);
+        });
+
+        app.MapPost("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}/ack", async
+            (HttpContext ctx, string db, string m, string batchId) =>
+        {
+            if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
+                return;
+            var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
+            if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Write).ConfigureAwait(false))
+                return;
+            await MeasurementReceiptHandler.HandleAcknowledgeAsync(ctx, tsdb, m, batchId).ConfigureAwait(false);
+        });
+
         app.MapMethods("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}", ["POST", "GET"],
             async (HttpContext ctx, string db, string m, string batchId) =>
             {

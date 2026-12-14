@@ -219,6 +219,28 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
         AssertReceiptValues(1.5);
     }
 
+    /// <summary>调用方核对摘要后可确认回执，管理员可读取有界容量快照。</summary>
+    [Fact]
+    public async Task JsonReceipts_AcknowledgeAndCapacityAreAuditable()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var writer = CreateClient(_readWriteToken);
+        using var admin = CreateClient(_adminToken);
+        string id = Guid.NewGuid().ToString("D");
+        string body = ReceiptBody;
+        await ReceiptRequestAsync(writer, ReceiptPath(id), body, HttpStatusCode.OK, deadline.Token);
+        string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
+        using var ack = new HttpRequestMessage(HttpMethod.Post, ReceiptPath(id) + "/ack");
+        ack.Headers.Add("X-SonnetDB-Payload-SHA256", digest);
+        using var ackResponse = await writer.SendAsync(ack, deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, ackResponse.StatusCode);
+        using var capacity = await admin.GetAsync($"/v1/db/{_dbName}/json/receipts/capacity", deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, capacity.StatusCode);
+        using var capacityJson = JsonDocument.Parse(await capacity.Content.ReadAsStringAsync(deadline.Token));
+        Assert.True(capacityJson.RootElement.GetProperty("liveBatches").GetInt32() >= 1);
+        Assert.True(capacityJson.RootElement.GetProperty("complete").GetBoolean());
+    }
+
     /// <summary>无令牌和只读令牌都不能写入或读取回执。</summary>
     [Theory]
     [InlineData(null, HttpStatusCode.Unauthorized)]

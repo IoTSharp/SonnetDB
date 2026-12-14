@@ -129,6 +129,8 @@ namespace SonnetDB.Json;
 [JsonSerializable(typeof(SetupInitializeResponse))]
 [JsonSerializable(typeof(BulkIngestResponse))]
 [JsonSerializable(typeof(MeasurementReceiptResponse))]
+[JsonSerializable(typeof(MeasurementReceiptAcknowledgeResponse))]
+[JsonSerializable(typeof(MeasurementReceiptCapacityResponse))]
 [JsonSerializable(typeof(KvGetRequest))]
 [JsonSerializable(typeof(KvSetRequest))]
 [JsonSerializable(typeof(KvConditionalSetRequest))]

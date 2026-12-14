@@ -80,6 +80,15 @@ public sealed class ServerOptions
     /// <summary>每库历史补算逐项回执写入的独立并发请求上限。0 表示不限，满额时直接拒绝。</summary>
     public int MaxBackfillReceiptRequestsPerDatabase { get; set; }
 
+    /// <summary>每库逐项回执存储字节上限，零表示不限制。</summary>
+    public long MaxMeasurementReceiptBytes { get; set; }
+
+    /// <summary>每库活动逐项回执批次数上限，零表示不限制。</summary>
+    public int MaxMeasurementReceiptBatches { get; set; }
+
+    /// <summary>回执容量检查和清理的单次扫描上限。</summary>
+    public int MeasurementReceiptMaxScanEntries { get; set; } = 100_000;
+
     /// <summary>
     /// REST 与 frame-http2 SQL 请求的数据库级并发准入配置。
     /// </summary>

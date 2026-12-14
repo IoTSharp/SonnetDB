@@ -15,6 +15,9 @@ public sealed record TsdbOptions
     /// <summary>数据库根目录路径（默认为当前工作目录 "."）。</summary>
     public string RootDirectory { get; init; } = ".";
 
+    /// <summary>逐项回执的容量准入和有界清理策略，默认关闭容量限制。</summary>
+    public MeasurementReceiptPolicy ReceiptPolicy { get; init; } = MeasurementReceiptPolicy.Default;
+
     /// <summary>
     /// 对象桶正文的物理存储根目录。为空时使用数据库根目录下的 <c>objects</c> 目录。
     /// 该目录只承载对象正文与 multipart 临时文件，桶元数据仍保存在数据库 KV 中。

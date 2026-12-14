@@ -127,15 +127,9 @@ public sealed class BackupService
             checkedFiles++;
             try
             {
-                var info = new FileInfo(path);
-                if (info.Length != entry.SizeBytes)
-                    errors.Add($"Size mismatch: {entry.Path} expected {entry.SizeBytes}, actual {info.Length}");
-
-                string actualHash = ComputeSha256(path);
-                if (!string.Equals(actualHash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
-                    errors.Add($"SHA-256 mismatch: {entry.Path}");
+                VerifyFileContent(path, entry, errors);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 errors.Add($"Failed to read backup file '{entry.Path}': {exception.Message}");
             }
@@ -145,6 +139,30 @@ public sealed class BackupService
             VerifyGraphState(backupDirectory, manifest, errors, isolateSource: true);
 
         return new BackupVerificationResult(errors.Count == 0, checkedFiles, errors.AsReadOnly());
+    }
+
+    private static void VerifyFileContent(string path, BackupFileEntry entry, List<string> errors)
+    {
+        var info = new FileInfo(path);
+        if (info.Length != entry.SizeBytes)
+            errors.Add($"Size mismatch: {entry.Path} expected {entry.SizeBytes}, actual {info.Length}");
+
+        string actualHash = ComputeSha256(path);
+        if (!string.Equals(actualHash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+            errors.Add($"SHA-256 mismatch: {entry.Path}");
+
+        // manifest 的 SHA 只能证明复制结果一致，源文件本身可能已损坏或放在错误的分桶。
+        if (IsUnderDirectory(entry.Path, MeasurementReceipt.DirectoryName))
+        {
+            try
+            {
+                MeasurementReceipt.ValidateBackupFile(path, entry.Path);
+            }
+            catch (InvalidDataException exception)
+            {
+                errors.Add($"Invalid measurement receipt '{entry.Path}': {exception.Message}");
+            }
+        }
     }
 
     /// <summary>
@@ -224,6 +242,7 @@ public sealed class BackupService
         string stagingDirectory = CreateRestoreStagingDirectory(targetDirectory);
         try
         {
+            var receiptErrors = new List<string>();
             foreach (BackupFileEntry entry in files)
             {
                 string source = ResolveManifestPath(options.BackupDirectory, entry.Path);
@@ -232,6 +251,13 @@ public sealed class BackupService
                 string target = ResolveManifestPath(stagingDirectory, entry.Path);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 CopyFile(source, target);
+                // 回执决定原批次能否再次写入。即使跳过源目录预检，也必须核验即将发布的副本。
+                if (IsUnderDirectory(entry.Path, MeasurementReceipt.DirectoryName))
+                {
+                    VerifyFileContent(target, entry, receiptErrors);
+                    if (receiptErrors.Count != 0)
+                        throw new InvalidDataException("恢复后的批写回执校验失败：" + string.Join("; ", receiptErrors));
+                }
             }
 
             var graphErrors = new List<string>();
@@ -1265,6 +1291,16 @@ public sealed class BackupService
                             {
                                 errors.Add(
                                     $"Backup manifest cannot contain lifecycle lock file '{entry.Path}'.");
+                            }
+                            if (IsUnderDirectory(normalizedPath, MeasurementReceipt.DirectoryName))
+                            {
+                                if (!entry.Required)
+                                    errors.Add($"Backup manifest must mark measurement receipt '{entry.Path}' as required.");
+                                if (manifest.Scope is null || !manifest.Scope.Includes(BackupModelScope.Measurements)
+                                    || manifest.Scope.Measurements is not { Count: 0 })
+                                {
+                                    errors.Add($"Backup manifest scope excludes database-wide measurement receipt '{entry.Path}'.");
+                                }
                             }
                             if (manifest.Scope is not null
                                 && !manifest.Scope.Includes(BackupModelScope.KeyValue)
