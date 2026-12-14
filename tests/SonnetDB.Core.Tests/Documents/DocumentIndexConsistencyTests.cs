@@ -15,8 +15,12 @@ public sealed class DocumentIndexConsistencyTests : IDisposable
 {
     private readonly string _root;
 
-    public DocumentIndexConsistencyTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    /// <summary>创建独占测试目录并接收本次运行的输出通道。</summary>
+    public DocumentIndexConsistencyTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _root = Path.Combine(Path.GetTempPath(), "sndb-doc-consistency-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
     }
@@ -181,6 +185,7 @@ public sealed class DocumentIndexConsistencyTests : IDisposable
         }
 
         // 重开集合触发 RebuildIndexesLocked，从主数据全量重建索引自愈。
+        var measurement = RecoveryMeasurement.Begin(_root);
         using (var reopened = Open())
         {
             var store = reopened.Documents.Open("docs");
@@ -188,6 +193,7 @@ public sealed class DocumentIndexConsistencyTests : IDisposable
             Assert.True(report.IsConsistent);
             Assert.Equal(2, report.DocumentCount);
             Assert.Equal(0, report.Indexes.Single().MissingEntries);
+            measurement?.Report(_output);
         }
     }
 

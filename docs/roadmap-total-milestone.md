@@ -1,6 +1,6 @@
 # SonnetDB 路线与里程碑总索引
 
-2026-12-09（Asia/Shanghai）按 main@e48f48d9 核对近期实现、发行物和验证边界。[根 ROADMAP](../ROADMAP.md#当前推进顺序) 维护全仓排序，本页维护里程碑归属与证据入口。历史核查见 [2026-11-11 路线审计](audits/roadmap-audit-20261111/README.md)。
+2026-12-13（Asia/Shanghai）按 `main@75d297297a375a32c04e74c72eba698e49734730` 复核近期实现、发行物和验证边界。旧的 `main@e48f48d9` 记录保留为历史锚点。[根 ROADMAP](../ROADMAP.md#当前推进顺序) 维护全仓排序，本页维护里程碑归属与证据入口。九模型和五项跨模型能力的当前解释见[综合能力审计](audits/comprehensive-capability-audit-20261213.md)。历史核查见 [2026-11-11 路线审计](audits/roadmap-audit-20261111/README.md)。
 
 M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线。下表的“指定研发完成”只指原合同的代码和历史适用验证；本轮全量盘点不等于重跑所有历史测试或逐行证明每段源码。按域深查和只做历史/入口对账的范围在报告中分开记录。原始历史见[roadmap-history](roadmap-history.md)与[CHANGELOG归档](../CHANGELOG.md#roadmap-completed-archive-2026-09-21)。
 
@@ -76,7 +76,7 @@ M0～M51共52个编号全部保留，另列KV-LSM、V45-X、MM9及子库路线�
 | V45-X05/X06 | 🟡 / 🚧 | 全文/向量/对象/各端真实正确性、质量、容量及原始证据；先修当前接口缺口。 |
 | V45-X07 | 📋 条件 | fencing/单写者/日志缺口/RPO/RTO先定义；不承诺复制/自动failover。 |
 | V45-X08 | 📋 | 设备/业务实体模板与已有关系/measurement合同复用，不增加原生模型。 |
-| V45-X09 / M42-H01～H07A | 🚧 | H01 已完成六类本机 REST 对照和单条 UPDATE 阶段观测的代码切片。继续做重复运行阈值校准，再做有界准入、锁控制与提交。H03～H07A 维持既定依赖。[热点写专题](design/m42-relational-hot-write-concurrency.md) |
+| V45-X09 / M42-H01～H07A | 🚧 | H01 已复算三轮六场景波动，性能阈值待冻结。H02 增加默认关闭的每库排队字节预算。后续验证同库冷热份额、普通流量回归和全进程资源，再按依赖推进 H03～H07A。[热点写专题](design/m42-relational-hot-write-concurrency.md) |
 | M42-H07A/H07B | H07A代码候选 / H07B环境资格 | [热点并发专题](design/m42-relational-hot-write-concurrency.md)；H07A保留代码/过载/崩溃合同，H07B固定硬件、Demo/现场和168小时转[环境路线](roadmap-environment-validation.md)。 |
 | MM9 | 历史已验证研发 | 治理/恢复底座归档；后续证据统一回M36/M42/M43，不新开同名功能。 |
 | SonnetMQ四阶段 | MVP已实现，其余部分 | [MQ路线](sonnetmq-roadmap.md)；默认OS flush、至少一次与实例范围公开，ring buffer等仅按实测收益选择。 |

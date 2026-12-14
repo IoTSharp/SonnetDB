@@ -4,7 +4,7 @@ using Xunit;
 
 namespace SonnetDB.Core.Tests.Mq;
 
-public sealed class SonnetMqStoreTests : IDisposable
+public sealed class SonnetMqStoreTests(Xunit.Abstractions.ITestOutputHelper output) : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sonnetmq-tests", Guid.NewGuid().ToString("N"));
 
@@ -89,9 +89,11 @@ public sealed class SonnetMqStoreTests : IDisposable
         using (var store = SonnetMqStore.Open(options))
             Assert.Equal(0, store.Publish("events", "first"u8, new SonnetMqPublishOptions(headers)));
 
+        var measurement = RecoveryMeasurement.Begin(_root);
         using var reopened = SonnetMqStore.Open(options);
         Assert.Equal(0, reopened.Publish("events", "duplicate"u8, new SonnetMqPublishOptions(headers)));
         Assert.Equal(1, reopened.GetStats("events").NextOffset);
+        measurement?.Report(output);
     }
 
     [Fact]

@@ -1,6 +1,6 @@
 # Capability Maturity
 
-Audit on 2026-11-11: roadmap coverage and source/contract review are recorded in the [audit report](audits/roadmap-audit-20261111/README.md). The current index retains 13 `partial` capabilities and Graph `beta`; these describe remaining aggregate scope, not missing implementations. Source completion, candidate evidence and production qualification are tracked separately. No product runtime tests were repeated by this documentation audit.
+The 2026-11-11 roadmap audit remains historical. The 2026-12-13 source baseline and cross-document review are recorded in the [comprehensive capability audit](audits/comprehensive-capability-audit-20261213.md). The machine index retains 13 `partial` capabilities and Graph `beta`; its generated M43 snapshot is historical and now carries a reviewed commit and regeneration follow-up. Source completion, candidate evidence and production qualification are tracked separately. No product runtime tests were repeated by this documentation audit.
 
 SonnetDB publicly describes fourteen capabilities: nine native data models and five cross-cutting platform capabilities. The machine-readable source of the current mapping is [`fourteen-capability-evidence-index.json`](audits/fourteen-capability-evidence-index.json).
 

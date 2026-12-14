@@ -23,7 +23,7 @@ internal static partial class FrameEndpointHandler
             if (payload.Length > SqlProcedureFrameCodec.MaxRequestBytes)
                 throw new FrameFormatException("过程请求超过字节预算。");
             var request = SqlProcedureFrameCodec.DecodeRequest(payload.ToArray());
-            byte[] completed = await ProcedureEndpointHandler.ExecuteAsync(context, request, registry, grants, metrics).ConfigureAwait(false);
+            byte[] completed = await ProcedureEndpointHandler.ExecuteAsync(context, request, registry, grants, metrics, payload.Length).ConfigureAwait(false);
             writer.Write(SqlProcedureFrameCodec.WrapFrame(completed, response: true, header.StreamId));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

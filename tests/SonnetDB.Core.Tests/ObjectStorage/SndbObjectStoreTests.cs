@@ -112,6 +112,7 @@ public sealed class SndbObjectStoreTests : IDisposable
         Assert.Empty(GetFilesIfDirectoryExists(defaultRoot));
         Assert.Single(GetFilesIfDirectoryExists(externalRoot));
 
+        var measurement = RecoveryMeasurement.Begin(_rootDirectory);
         using (var reopened = Tsdb.Open(new TsdbOptions
         {
             RootDirectory = _rootDirectory,
@@ -126,6 +127,7 @@ public sealed class SndbObjectStoreTests : IDisposable
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer);
             Assert.Equal(expected, buffer.ToArray());
+            measurement?.Report(_output);
         }
     }
 
@@ -185,12 +187,14 @@ public sealed class SndbObjectStoreTests : IDisposable
     private readonly string _rootDirectory = Path.Combine(
         Path.GetTempPath(),
         $"SonnetDB.ObjectStorage.Tests.{Guid.NewGuid():N}");
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
 
     /// <summary>
     /// 创建隔离的对象存储测试目录。
     /// </summary>
-    public SndbObjectStoreTests()
+    public SndbObjectStoreTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         Directory.CreateDirectory(_rootDirectory);
     }
 

@@ -183,6 +183,8 @@ ORDER BY score DESC;
 - Web Admin / Studio 的 Vector Playground 支持原始 `float[]`、文本 embedding、Top-K、受限 metadata filter、命中详情和索引参数查看。
 - Playground 的文本 embedding 复用 Copilot Provider，仅生成查询向量，不自动为已有业务数据建索引。
 
+入口证据需要分开阅读。Core 与 REST 的精确检索、参数绑定和有界 Top-K 有自动化证据。Frame 端到端、通用 filtered ANN、Recall@K、真实 embedding 质量、删除重建、固定硬件和容量门禁仍未闭合。页面存在或索引类型名称存在，不能替代这些证据。
+
 ## 当前限制与后续路线
 
 | 当前能力 | 当前边界 | 后续归口 |

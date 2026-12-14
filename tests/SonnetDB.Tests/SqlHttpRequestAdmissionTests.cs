@@ -5,10 +5,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using SonnetDB.Configuration;
@@ -21,6 +23,185 @@ namespace SonnetDB.Tests;
 
 public sealed class SqlHttpRequestAdmissionTests
 {
+    /// <summary>校验默认关闭、长整型配置绑定和非法值启动失败。</summary>
+    [Fact]
+    public void QueueByteLimit_BindsLongValueAndRejectsNegativeConfiguration()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        const string key = "SonnetDBServer:SqlHttpAdmission:QueueByteLimit";
+        Assert.Equal(0, ServerOptionsBinder.Bind(config).SqlHttpAdmission.QueueByteLimit);
+        config[key] = "4294967296";
+        Assert.Equal(4_294_967_296L, ServerOptionsBinder.Bind(config).SqlHttpAdmission.QueueByteLimit);
+        config[key] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+    }
+
+    /// <summary>过程请求在准入时已解码，REST 按整个 JSON、Frame 按载荷精确记账。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueueByteLimit_ProcedureReservesActualPayloadBeforeExecution(bool frame)
+    {
+        byte[] payload = SqlProcedureFrameCodec.EncodeRequestPayload("admission", "unreachable", "", []);
+        string json = "{\"version\":1,\"payload\":\"" + Convert.ToBase64String(payload) + "\"}";
+        int size = frame ? payload.Length : Encoding.UTF8.GetByteCount(json);
+        await using var server = await AdmissionTestServer.StartAsync(1, 2, queueByteLimit: size);
+        using var active = await server.Admission.AcquireAsync("admission", CancellationToken.None);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var request = frame
+            ? new HttpRequestMessage(HttpMethod.Post, "/v1/frame")
+            {
+                Content = new ByteArrayContent(SqlProcedureFrameCodec.WrapFrame(payload, response: false)),
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            }
+            : CreateRequest("/v1/db/admission/sql/procedure", new TrackingJsonContent(json));
+        if (frame)
+            request.Content!.Headers.ContentType = new MediaTypeHeaderValue(FrameEndpointHandler.ContentType);
+        var pending = (frame ? server.FrameClient : server.Client).SendAsync(request, deadline.Token);
+        try
+        {
+            await WaitForQueueCountAsync(server.Admission, "admission", 1);
+            Assert.Equal(size, server.Admission.GetQueuedBytes("admission"));
+            using var excess = await server.Admission.AcquireAsync("admission", deadline.Token, 1);
+            Assert.False(excess.IsAcquired);
+            active.Dispose();
+            using var response = await pending.WaitAsync(deadline.Token);
+            Assert.Equal(0, server.Admission.GetQueuedBytes("admission"));
+        }
+        finally
+        {
+            deadline.Cancel();
+            await ObserveCompletionAsync(pending);
+        }
+    }
+
+    [Fact]
+    public async Task QueueByteLimit_OnlyCountsWaiters_PreservesFifoAndIsolatesOtherDatabases()
+    {
+        using var admission = CreateAdmission(permitLimit: 1, queueLimit: 3, queueByteLimit: 10);
+        using var active = await admission.AcquireAsync("orders", CancellationToken.None, long.MaxValue);
+        Assert.True(active.IsAcquired);
+        Assert.Equal(0, admission.GetQueuedBytes("orders"));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var first = admission.AcquireAsync("ORDERS", deadline.Token, 7).AsTask();
+        var second = admission.AcquireAsync("orders", deadline.Token, 3).AsTask();
+        Assert.Equal(10, admission.GetQueuedBytes("orders"));
+        using var overflow = await admission.AcquireAsync("ORDERS", deadline.Token, long.MaxValue);
+        using var unknown = await admission.AcquireAsync("orders", deadline.Token, null);
+        Assert.False(overflow.IsAcquired);
+        Assert.False(unknown.IsAcquired);
+        Assert.Equal(2, admission.GetStatistics("orders")?.CurrentQueuedCount);
+
+        using var cold = await admission.AcquireAsync("inventory", deadline.Token, null);
+        Assert.True(cold.IsAcquired);
+        var coldWait = admission.AcquireAsync("inventory", deadline.Token, 10).AsTask();
+        Assert.Equal(10, admission.GetQueuedBytes("inventory"));
+        cold.Dispose();
+        using var coldNext = await coldWait.WaitAsync(deadline.Token);
+        Assert.True(coldNext.IsAcquired);
+        Assert.Equal(0, admission.GetQueuedBytes("inventory"));
+        Assert.False(first.IsCompleted);
+        active.Dispose();
+        using var firstLease = await first.WaitAsync(deadline.Token);
+        Assert.True(firstLease.IsAcquired);
+        Assert.False(second.IsCompleted);
+        Assert.Equal(3, admission.GetQueuedBytes("orders"));
+        firstLease.Dispose();
+        using var secondLease = await second.WaitAsync(deadline.Token);
+        Assert.True(secondLease.IsAcquired);
+        Assert.Equal(0, admission.GetQueuedBytes("orders"));
+    }
+
+    [Fact]
+    public async Task QueueByteLimit_ReleasesOnCancellationTimeoutQueueFullAndShutdown()
+    {
+        using var admission = CreateAdmission(permitLimit: 1, queueLimit: 1, queueTimeoutMilliseconds: 300, queueByteLimit: 10);
+        using var active = await admission.AcquireAsync("orders", CancellationToken.None);
+        using var cancellation = new CancellationTokenSource();
+        var canceled = admission.AcquireAsync("orders", cancellation.Token, 6).AsTask();
+        using var full = await admission.AcquireAsync("orders", CancellationToken.None, 4);
+        Assert.False(full.IsAcquired);
+        Assert.Equal(6, admission.GetQueuedBytes("orders"));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await canceled.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(0, admission.GetQueuedBytes("orders"));
+        await WaitForQueueCountAsync(admission, "orders", expectedCount: 0);
+
+        using var timeout = await admission.AcquireAsync("orders", CancellationToken.None, 10)
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(SqlHttpRequestAdmission.IsQueueTimeout(timeout));
+        Assert.Equal(0, admission.GetQueuedBytes("orders"));
+        await WaitForQueueCountAsync(admission, "orders", expectedCount: 0);
+        var shutdown = admission.AcquireAsync("orders", CancellationToken.None, 10).AsTask();
+        Assert.Equal(10, admission.GetQueuedBytes("orders"));
+        admission.Dispose();
+        using var dropped = await shutdown.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(dropped.IsAcquired);
+        Assert.Equal(0, admission.GetQueuedBytes("orders"));
+    }
+
+    [Fact]
+    public async Task QueueByteLimit_RejectsNegativeSizesAndHonorsPreCancellation()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => CreateAdmission(1, 1, queueByteLimit: -1));
+        using var admission = CreateAdmission(1, 1, queueByteLimit: 1);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await admission.AcquireAsync("orders", CancellationToken.None, -1));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await admission.AcquireAsync("orders", new CancellationToken(canceled: true), 2));
+        using var active = await admission.AcquireAsync("orders", CancellationToken.None, 0);
+        Assert.True(active.IsAcquired);
+        Assert.Equal(0, admission.GetQueuedBytes("orders"));
+    }
+
+    [Theory]
+    [InlineData("/v1/db/admission/sql")]
+    [InlineData("/v1/db/admission/sql/batch")]
+    public async Task QueueByteLimit_RejectsRestBeforeReadingOversizedOrChunkedBody(string path)
+    {
+        await using var server = await AdmissionTestServer.StartAsync(1, 2, queueByteLimit: 10);
+        using var active = await server.Admission.AcquireAsync("admission", CancellationToken.None);
+        string tooLarge = await SendHeadersWithoutBodyAsync(server.Client.BaseAddress!, path, 11);
+        string chunked = await SendHeadersWithoutBodyAsync(server.Client.BaseAddress!, path, null);
+        Assert.StartsWith("HTTP/1.1 503", tooLarge, StringComparison.Ordinal);
+        Assert.StartsWith("HTTP/1.1 503", chunked, StringComparison.Ordinal);
+        Assert.Equal(0, server.Admission.GetQueuedBytes("admission"));
+    }
+
+    [Fact]
+    public async Task QueueByteLimit_RestAndFrameShareTheSamePayloadBudget()
+    {
+        const string sql = "SHOW MEASUREMENTS";
+        const string body = "{\"sql\":\"SHOW MEASUREMENTS\"}";
+        int bodyBytes = Encoding.UTF8.GetByteCount(body);
+        await using var server = await AdmissionTestServer.StartAsync(1, 2, queueByteLimit: bodyBytes);
+        using var active = await server.Admission.AcquireAsync("admission", CancellationToken.None);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var request = CreateRequest("/v1/db/admission/sql", new TrackingJsonContent(body));
+        var pending = server.Client.SendAsync(request, deadline.Token);
+        try
+        {
+            await WaitForQueueCountAsync(server.Admission, "admission", expectedCount: 1);
+            Assert.Equal(bodyBytes, server.Admission.GetQueuedBytes("admission"));
+            using var frame = await PostSqlFrameAsync(server.FrameClient, 75, "admission", sql, deadline.Token);
+            var buffer = new ReadOnlySequence<byte>(await frame.Content.ReadAsByteArrayAsync(deadline.Token));
+            Assert.True(FrameCodec.TryReadFrame(ref buffer, out FrameHeader header, out ReadOnlySequence<byte> payload));
+            Assert.True(header.IsError);
+            Assert.Equal("sql_overloaded", FrameCodec.ReadErrorPayload(payload.ToArray()).Item1);
+            active.Dispose();
+            using var response = await pending.WaitAsync(deadline.Token);
+            Assert.NotEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal(0, server.Admission.GetQueuedBytes("admission"));
+        }
+        finally
+        {
+            deadline.Cancel();
+            await ObserveCompletionAsync(pending);
+        }
+    }
+
     [Fact]
     public async Task AcquireAsync_EnforcesHardPermitAndQueueLimitsPerDatabase()
     {
@@ -123,6 +304,31 @@ public sealed class SqlHttpRequestAdmissionTests
         using RateLimitLease active = await admission.AcquireAsync("orders", CancellationToken.None);
         var outcomes = new ConcurrentBag<string>();
         using var listener = new MeterListener();
+        ListenForAdmissionOutcomes(listener, outcomes);
+
+        using var cancellation = new CancellationTokenSource();
+        Task<RateLimitLease> waiting = admission.AcquireAsync("orders", cancellation.Token).AsTask();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await waiting.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(0, admission.GetStatistics("orders")?.CurrentQueuedCount);
+        Assert.Contains("canceled", outcomes);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_DisposedLimiter_PropagatesFaultAndRecordsFaultedOutcome()
+    {
+        var admission = CreateAdmission(permitLimit: 1, queueLimit: 1);
+        admission.Dispose();
+        var outcomes = new ConcurrentBag<string>();
+        using var listener = new MeterListener();
+        ListenForAdmissionOutcomes(listener, outcomes);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await admission.AcquireAsync("orders", CancellationToken.None));
+        Assert.Contains("faulted", outcomes);
+    }
+
+    private static void ListenForAdmissionOutcomes(MeterListener listener, ConcurrentBag<string> outcomes)
+    {
         listener.InstrumentPublished = (instrument, meterListener) =>
         {
             if (instrument.Name is "sonnetdb.sql.admission.outcomes")
@@ -135,13 +341,25 @@ public sealed class SqlHttpRequestAdmissionTests
                     outcomes.Add(tag.Value?.ToString() ?? string.Empty);
         });
         listener.Start();
+    }
 
-        using var cancellation = new CancellationTokenSource();
-        Task<RateLimitLease> waiting = admission.AcquireAsync("orders", cancellation.Token).AsTask();
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await waiting.WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.Equal(0, admission.GetStatistics("orders")?.CurrentQueuedCount);
-        Assert.Contains("canceled", outcomes);
+    [Theory]
+    [InlineData(0, "过程执行准入队列已满。")]
+    [InlineData(1, "等待过程执行准入超时。")]
+    public async Task ProcedureOverload_DistinguishesQueueFullFromTimeout(int queueLimit, string expectedMessage)
+    {
+        await using var server = await AdmissionTestServer.StartAsync(permitLimit: 1, queueLimit: queueLimit, queueTimeoutMilliseconds: 100);
+        using RateLimitLease active = await server.Admission.AcquireAsync("admission", CancellationToken.None);
+        Assert.True(active.IsAcquired);
+        byte[] payload = SqlProcedureFrameCodec.EncodeRequestPayload("admission", "unreachable", "", []);
+        using var request = CreateRequest("/v1/db/admission/sql/procedure",
+            new TrackingJsonContent("{\"version\":1,\"payload\":\"" + Convert.ToBase64String(payload) + "\"}"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var response = await server.Client.SendAsync(request, deadline.Token);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token));
+        Assert.Equal("sql_overloaded", json.RootElement.GetProperty("error").GetString());
+        Assert.Equal(expectedMessage, json.RootElement.GetProperty("message").GetString());
     }
 
     [Theory]
@@ -361,7 +579,8 @@ public sealed class SqlHttpRequestAdmissionTests
     private static SqlHttpRequestAdmission CreateAdmission(
         int permitLimit,
         int queueLimit,
-        int queueTimeoutMilliseconds = 30_000)
+        int queueTimeoutMilliseconds = 30_000,
+        long queueByteLimit = 0)
         => new(Options.Create(new ServerOptions
         {
             SqlHttpAdmission = new SqlHttpAdmissionOptions
@@ -369,6 +588,7 @@ public sealed class SqlHttpRequestAdmissionTests
                 PermitLimit = permitLimit,
                 QueueLimit = queueLimit,
                 QueueTimeoutMilliseconds = queueTimeoutMilliseconds,
+                QueueByteLimit = queueByteLimit,
             },
         }));
 
@@ -419,7 +639,7 @@ public sealed class SqlHttpRequestAdmissionTests
         throw new TimeoutException($"等待 SQL 准入队列长度 {expectedCount} 超时，实际 {actual?.ToString() ?? "<null>"}。");
     }
 
-    private static async Task<string> SendHeadersWithoutBodyAsync(Uri baseAddress, string path, int contentLength)
+    private static async Task<string> SendHeadersWithoutBodyAsync(Uri baseAddress, string path, int? contentLength)
     {
         using var client = new TcpClient();
         await client.ConnectAsync(baseAddress.Host, baseAddress.Port).WaitAsync(TimeSpan.FromSeconds(5));
@@ -429,7 +649,7 @@ public sealed class SqlHttpRequestAdmissionTests
             $"Host: {baseAddress.Host}:{baseAddress.Port}\r\n" +
             $"Authorization: Bearer {AdmissionTestServer.AdminToken}\r\n" +
             "Content-Type: application/json\r\n" +
-            $"Content-Length: {contentLength}\r\n" +
+            (contentLength.HasValue ? $"Content-Length: {contentLength}\r\n" : "Transfer-Encoding: chunked\r\n") +
             "Connection: close\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(requestHeaders));
         await stream.FlushAsync();
@@ -437,7 +657,7 @@ public sealed class SqlHttpRequestAdmissionTests
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var response = new StringBuilder();
         byte[] buffer = new byte[1024];
-        while (!response.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+        for (int attempt = 0; attempt < 64 && !response.ToString().Contains("\r\n\r\n", StringComparison.Ordinal); attempt++)
         {
             int read = await stream.ReadAsync(buffer, cancellation.Token);
             if (read == 0)
@@ -486,7 +706,8 @@ public sealed class SqlHttpRequestAdmissionTests
 
         public SqlHttpRequestAdmission Admission { get; }
 
-        public static async Task<AdmissionTestServer> StartAsync(int permitLimit, int queueLimit)
+        public static async Task<AdmissionTestServer> StartAsync(
+            int permitLimit, int queueLimit, int queueTimeoutMilliseconds = 30_000, long queueByteLimit = 0)
         {
             string dataRoot = Path.Combine(Path.GetTempPath(), "sonnetdb-sql-admission-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dataRoot);
@@ -502,6 +723,8 @@ public sealed class SqlHttpRequestAdmissionTests
                 {
                     PermitLimit = permitLimit,
                     QueueLimit = queueLimit,
+                    QueueTimeoutMilliseconds = queueTimeoutMilliseconds,
+                    QueueByteLimit = queueByteLimit,
                 },
             };
 

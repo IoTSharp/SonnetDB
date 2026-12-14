@@ -45,6 +45,9 @@ public sealed partial class CrashReliabilityTests : IDisposable
         Assert.True(db.Catalog.Count >= 1);
         Assert.True(db.MemTable.PointCount > 0);
         Assert.True(QueryPointCount(db, "fsync", "kill9") > 0);
+        var series = Assert.Single(db.Catalog.Find("fsync", new Dictionary<string, string> { ["host"] = "kill9" }));
+        var first = Assert.Single(db.Query.Execute(new PointQuery(series.Id, "v", new TimeRange(1_000, 1_000))));
+        Assert.Equal(1_000d, first.Value.AsDouble());
     }
 
     [Fact]
@@ -600,7 +603,10 @@ public sealed partial class CrashReliabilityTests : IDisposable
         try
         {
             WaitForReady(process, readyFile, TimeSpan.FromSeconds(10));
+            if (scenario == "crash_kill9_during_fsync")
+                Assert.Equal("first-sync-ack", File.ReadAllText(readyFile));
             Thread.Sleep(liveAfterReady);
+            Assert.False(process.HasExited);
         }
         finally
         {

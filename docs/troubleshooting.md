@@ -18,9 +18,13 @@ permalink: /troubleshooting/
 ```text
 SONNETDB_SonnetDBServer__SqlHttpAdmission__PermitLimit=4
 SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueLimit=8
+SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueByteLimit=0
+SONNETDB_SonnetDBServer__SqlHttpAdmission__QueueTimeoutMilliseconds=30000
 ```
 
-许可数最小为 1、最大为 256；队列最小为 0、最大为 4096。客户端收到 `sql_overloaded` 时应遵守 `Retry-After` 并使用有界重试，不应无间隔立即重放。
+每库许可数为 1～256，等待请求数为 0～4096，排队超时为 1～300000 毫秒。排队超时只覆盖准入等待。客户端收到明确的准入拒绝时应遵守适用的 `Retry-After` 并使用有界重试。写入结果未知时需先对账。
+
+`QueueByteLimit` 默认为 0，关闭独立字节限制。负值会导致启动校验失败。启用正值后，各数据库独立统计等待许可的编码字节。REST 单条和批量 SQL 读取正文前按 Content-Length 计算，REST 存储过程按实际读取的 JSON 长度计算，Frame SQL 和过程按帧载荷长度计算。长度未知或超出剩余预算时只能立即取得许可，否则沿用过载响应。请求出队、取消、超时或关闭均释放预留。正在执行的请求、解析后内存和其他数据库不计入本库排队字节。该值无法限制进程总内存。
 
 ## SQL 内部资源预算
 

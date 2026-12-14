@@ -32,7 +32,7 @@ internal static class ProcedureEndpointHandler
             var request = SqlProcedureFrameCodec.DecodeRequest(envelope.Payload);
             if (request.Db != databaseName)
                 throw new ProcedureRequestException(400, "database_mismatch", "路径和过程请求数据库不一致。");
-            byte[] json = await ExecuteAsync(context, request, registry, grants, metrics, rest: true).ConfigureAwait(false);
+            byte[] json = await ExecuteAsync(context, request, registry, grants, metrics, encoded.Length, rest: true).ConfigureAwait(false);
             context.Response.ContentType = "application/json";
             await context.Response.Body.WriteAsync(json, context.RequestAborted).ConfigureAwait(false);
         }
@@ -47,7 +47,7 @@ internal static class ProcedureEndpointHandler
     }
 
     internal static async Task<byte[]> ExecuteAsync(HttpContext context, SqlProcedureFrameRequest request,
-        TsdbRegistry registry, GrantsStore grants, ServerMetrics metrics, bool rest = false)
+        TsdbRegistry registry, GrantsStore grants, ServerMetrics metrics, long requestBytes, bool rest = false)
     {
         metrics.RecordSqlRequest();
         string version = context.Request.Headers[SqlFrameCodec.ResultVersionHeader].ToString();
@@ -86,9 +86,11 @@ internal static class ProcedureEndpointHandler
         }
         using var connectionSessionLease = connectionLease;
         using var admission = await context.RequestServices.GetRequiredService<SqlHttpRequestAdmission>()
-            .AcquireAsync(request.Db, context.RequestAborted).ConfigureAwait(false);
+            .AcquireAsync(request.Db, context.RequestAborted, requestBytes).ConfigureAwait(false);
         if (!admission.IsAcquired)
-            throw new ProcedureRequestException(503, "sql_overloaded", "过程执行准入队列已满。");
+            throw new ProcedureRequestException(503, "sql_overloaded", SqlHttpRequestAdmission.IsQueueTimeout(admission)
+                ? "等待过程执行准入超时。"
+                : "过程执行准入队列已满。");
         var resources = context.RequestServices.GetRequiredService<IOptions<ServerOptions>>().Value.SqlExecution;
         var options = new SqlExecutionOptions
         {

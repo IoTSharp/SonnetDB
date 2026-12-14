@@ -33,19 +33,19 @@ SonnetDB 是一款基于 C# 和 .NET 的单节点多模型数据引擎。它把�
 
 ## 九种数据模型
 
-| 模型 | 适合处理的内容 | 主要入口 |
-| --- | --- | --- |
-| 时序 | 设备指标、工业采集、时间窗口聚合、Retention | SQL、批量写入、Line Protocol、MQTT、SndbTimeSeriesClient |
-| 关系表 | 业务实体、主键、索引、JOIN、约束与同库事务 | SQL、ADO.NET、EF Core、Frame SQL |
-| KV / 缓存 | 状态、会话、配置、TTL、前缀读取与原子操作 | SndbKvClient、DistributedCache、EasyCaching |
-| JSON 文档 | 集合、JSON path、过滤、投影、排序、索引和聚合 | SndbDocumentClient、SQL、REST |
-| 全文检索 | BM25、中文和多语言分词、短语与模糊检索 | SndbFullTextClient、SQL |
-| 向量检索 | 精确检索、HNSW、混合检索和 VectorData 集成 | SonnetDBVectorStore、SQL、REST |
-| 对象存储 | Bucket、分片上传、Range 读取、版本和保留策略 | SndbObjectStorageClient、REST/Frame |
-| SonnetMQ | Topic、消费者组、Pull/Push、ACK、Replay、Retention 和 DLQ | SndbMqClient、Server |
-| 原生属性图（Graph Beta） | 顶点、边、标签、属性、受限路径和 SQL/PGQ | SndbGraphClient、SQL/PGQ、Graph API |
+| 模型 | 适合处理的内容 | 主要入口 | 当前成熟度与关键边界 |
+| --- | --- | --- | --- |
+| 时序 | 设备指标、工业采集、时间窗口聚合、Retention | SQL、批量写入、Line Protocol、MQTT、SndbTimeSeriesClient | `partial`。默认 ms、WriteMany 非整批原子，分区/跨段/物理掉电和长稳待验 |
+| 关系表 | 业务实体、主键、索引、JOIN、约束与同库事务 | SQL、ADO.NET、EF Core、Frame SQL | `partial`。SQL 为声明子集，原规模并发、混合布局和 EF 应用 AOT 待验 |
+| KV / 缓存 | 状态、会话、配置、TTL、前缀读取与原子操作 | SndbKvClient、DistributedCache、EasyCaching | `partial`。默认 LSM、自动迁移，容量、写放大、冷读和硬预算待验 |
+| JSON 文档 | 集合、JSON path、过滤、投影、排序、索引和聚合 | SndbDocumentClient、SQL、REST | `partial`。Mongo-like 子集，不承诺 MongoDB wire、完整 MQL/BSON 或分片 |
+| 全文检索 | BM25、中文和多语言分词、短语与模糊检索 | SndbFullTextClient、SQL | `partial`。本地语料和预算有证据，相关性质量、百万级容量和跨页快照待验 |
+| 向量检索 | Exact fallback、声明式 ANN 局部路径、混合检索和 VectorData 集成 | SonnetDBVectorStore、SQL、REST | `partial`。HNSW 等索引路径存在，filtered ANN、Frame、Recall@K、质量和固定硬件待验 |
+| 对象存储 | Bucket、分片上传、Range 读取、版本和保留策略 | SndbObjectStorageClient、REST/Frame | `partial`。S3 风格子集，不承诺完整 S3/SigV4，外置卷、大文件恢复和完整备份待验 |
+| SonnetMQ | Topic、消费者组、Pull/Push、ACK、Replay、Retention 和 DLQ | SndbMqClient、Server | `partial`。At-least-once，默认 OS flush，实例 MQ 不在单库备份中 |
+| 原生属性图（Graph Beta） | 顶点、边、标签、属性、受限路径和 SQL/PGQ | SndbGraphClient、SQL/PGQ、Graph API | `beta`。有界路径和局部入口可用，完整 GQL/Cypher、容量、长稳和生产门禁待验 |
 
-空间/轨迹、流处理/订阅、CDC/本地同步、AI/RAG、治理/恢复/观测是跨模型平台能力，不增加原生模型数量。每个能力的成熟度和证据见 [能力成熟度](docs/capability-maturity.md) 与 [十四项能力证据索引](docs/audits/fourteen-capability-evidence-index.json)。
+空间/轨迹、流处理/订阅、CDC/本地同步、AI/RAG、治理/恢复/观测是跨模型平台能力，不增加原生模型数量。每个能力的成熟度和证据见 [能力成熟度](docs/capability-maturity.md)、[十四项能力证据索引](docs/audits/fourteen-capability-evidence-index.json)、[2026-12 全仓综合审计](docs/audits/comprehensive-capability-audit-20261213.md) 和 [运行与现场证据对账](docs/audits/runtime-field-evidence-20261213.md)。表中的 `partial` 与 `beta` 表示有边界的源码和入口切片，不能理解为全部规模、全部协议或生产资格已经通过。
 
 ## 选择使用方式
 

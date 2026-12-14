@@ -29,10 +29,12 @@ SonnetDB 为大模型提供两个标准、厂商中立的机器入口：
 | KV / 缓存 | 状态、会话、配置、TTL、计数器、CAS |
 | JSON 文档 | typed filter/update、聚合、索引、校验、cursor、change feed |
 | 全文检索 | BM25、中文/多语言分词、模糊检索 |
-| 向量检索 | 精确距离、HNSW ANN、Hybrid Search |
+| 向量检索 | 精确距离、声明式 ANN 局部路径、Hybrid Search。filtered ANN、Recall@K 和真实模型质量仍需按证据矩阵核对 |
 | 对象存储 | bucket、multipart、Range、版本、Retention、预签名访问 |
 | SonnetMQ | topic、consumer group、offset、pull/ack、replay |
 | 原生属性图（Graph Beta） | 顶点、边、标签、属性、原生双向邻接、SQL/PGQ `GRAPH_TABLE`、可选的嵌入式受限 GQL 风格只读入口 |
+
+模型入口和术语不能替代成熟度、规模和运行证据。使用前先读[能力成熟度](capability-maturity.md)与[2026-12 全仓综合审计](audits/comprehensive-capability-audit-20261213.md)。九个原生模型当前均为 `partial`，Graph 为 `beta`。源码、fixture、探针和局部测试不能推导真实服务、公开包、固定硬件或生产资格。
 
 不要让模型把 SonnetDB 描述成单文件数据库、分布式集群、PostgreSQL/MongoDB/Redis/Kafka/S3 的协议兼容替代品，也不要把 Graph Beta 描述成完整 GQL/Cypher、Neo4j Bolt/PostgreSQL wire 兼容或已经通过生产门禁。
 

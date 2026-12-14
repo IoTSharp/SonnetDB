@@ -12,7 +12,14 @@ public sealed class KvAtomicBatchTests : IDisposable
         "sonnetdb-kv-atomic-batch-tests",
         Guid.NewGuid().ToString("N"));
 
-    public KvAtomicBatchTests() => Directory.CreateDirectory(_root);
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    /// <summary>创建独占测试目录并接收本次运行的输出通道。</summary>
+    public KvAtomicBatchTests(Xunit.Abstractions.ITestOutputHelper output)
+    {
+        _output = output;
+        Directory.CreateDirectory(_root);
+    }
 
     [Fact]
     [Trait("KvEngine", "LegacyOnly")]
@@ -483,9 +490,11 @@ public sealed class KvAtomicBatchTests : IDisposable
             keyspace.WalSyncTestHook = null;
         }
 
+        var measurement = RecoveryMeasurement.Begin(_root);
         using var recovered = KvKeyspace.Open("delete-sync-failure", _root, options);
         Assert.Null(recovered.Get("delete"));
         Assert.Null(recovered.Get("after-failure"));
+        measurement?.Report(_output);
     }
 
     [Fact]

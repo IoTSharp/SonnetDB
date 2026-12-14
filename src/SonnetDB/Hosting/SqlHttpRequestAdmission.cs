@@ -15,6 +15,8 @@ internal sealed class SqlHttpRequestAdmission : IDisposable
 
     private readonly PartitionedRateLimiter<string> _limiter;
     private readonly TimeSpan _queueTimeout;
+    private readonly long _queueByteLimit;
+    private readonly Dictionary<string, long> _queuedBytes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Meter AdmissionMeter = new("SonnetDB.Server", "1.0.0");
     private static readonly Counter<long> Outcomes = AdmissionMeter.CreateCounter<long>(
         "sonnetdb.sql.admission.outcomes", description: "SQL admission outcomes before execution.");
@@ -26,6 +28,8 @@ internal sealed class SqlHttpRequestAdmission : IDisposable
         var options = serverOptions.Value.SqlHttpAdmission;
         int permitLimit = options.PermitLimit;
         int queueLimit = options.QueueLimit;
+        _queueByteLimit = options.QueueByteLimit;
+        ArgumentOutOfRangeException.ThrowIfNegative(_queueByteLimit);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.QueueTimeoutMilliseconds, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.QueueTimeoutMilliseconds, 300_000);
         _queueTimeout = TimeSpan.FromMilliseconds(options.QueueTimeoutMilliseconds);
@@ -47,16 +51,25 @@ internal sealed class SqlHttpRequestAdmission : IDisposable
     /// <see cref="OperationCanceledException"/>，由限流器同时移除该等待项。排队超时返回未取得的 lease；
     /// 期限只覆盖准入等待，不中断已经取得许可的执行。调用方取消优先于排队超时。
     /// </summary>
-    public async ValueTask<RateLimitLease> AcquireAsync(string database, CancellationToken cancellationToken)
+    public async ValueTask<RateLimitLease> AcquireAsync(
+        string database,
+        CancellationToken cancellationToken,
+        long? requestBytes = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(database);
         long started = Stopwatch.GetTimestamp();
-        string outcome = "canceled";
+        string outcome = "faulted";
+        long reserved = 0;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_queueTimeout);
         try
         {
-            RateLimitLease lease = await _limiter.AcquireAsync(database, permitCount: 1, deadline.Token)
-                .ConfigureAwait(false);
+            ArgumentOutOfRangeException.ThrowIfNegative(requestBytes.GetValueOrDefault());
+            cancellationToken.ThrowIfCancellationRequested();
+            var pending = _queueByteLimit == 0 || requestBytes == 0
+                ? _limiter.AcquireAsync(database, permitCount: 1, deadline.Token)
+                : AcquireWithBudget(database, requestBytes, deadline.Token, out reserved);
+            RateLimitLease lease = await pending.ConfigureAwait(false);
             if (cancellationToken.IsCancellationRequested)
             {
                 lease.Dispose();
@@ -70,11 +83,60 @@ internal sealed class SqlHttpRequestAdmission : IDisposable
             outcome = "timeout";
             return TimedOutLease.Instance;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            outcome = "canceled";
+            throw;
+        }
         finally
         {
+            if (reserved > 0)
+                ReleaseQueueBytes(database, reserved);
             RecordOutcome(outcome, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
+
+    private ValueTask<RateLimitLease> AcquireWithBudget(
+        string database, long? requestBytes, CancellationToken cancellationToken, out long reserved)
+    {
+        reserved = 0;
+        // 长度未知的流式请求和超预算请求只允许立即取得许可，不能绕过 FIFO 进入队列。
+        // 在同一临界区内检查剩余额度、发起排队并记账，不持锁等待许可。
+        lock (_queuedBytes)
+        {
+            long current = _queuedBytes.GetValueOrDefault(database);
+            if (requestBytes is not long bytes || bytes > _queueByteLimit - current)
+                return ValueTask.FromResult(_limiter.AttemptAcquire(database, permitCount: 1));
+
+            var pending = _limiter.AcquireAsync(database, permitCount: 1, cancellationToken);
+            if (!pending.IsCompleted)
+            {
+                reserved = bytes;
+                _queuedBytes[database] = current + bytes;
+            }
+            return pending;
+        }
+    }
+
+    private void ReleaseQueueBytes(string database, long requestBytes)
+    {
+        lock (_queuedBytes)
+        {
+            long remaining = _queuedBytes[database] - requestBytes;
+            if (remaining == 0)
+                _queuedBytes.Remove(database);
+            else
+                _queuedBytes[database] = remaining;
+        }
+    }
+
+    internal long GetQueuedBytes(string database)
+    {
+        lock (_queuedBytes)
+            return _queuedBytes.GetValueOrDefault(database);
+    }
+
+    internal static bool IsQueueTimeout(RateLimitLease lease) => ReferenceEquals(lease, TimedOutLease.Instance);
 
     private static void RecordOutcome(string outcome, double elapsedMilliseconds)
     {

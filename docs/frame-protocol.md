@@ -518,8 +518,8 @@ value 长度先于分配按帧体剩余长度校验，尾部多余字节拒绝�
 ## object 帧体编码（service=6，#240）
 
 对象存储的 get / put。内容以**原始字节直传**（零 Base64）；get 需 `Read`、put 需 `Write`，
-与 REST S3 兼容端点同一引擎入口与错误码词汇。bucket 管理 / 版本列表 / multipart / 生命周期 / tagging
-不进帧（走 REST S3 兼容端点）。
+与 SonnetDB 对象 REST 端点使用同一引擎入口与错误码词汇。bucket 管理、版本列表、multipart、生命周期和 tagging
+不进帧（走对象 REST 端点的 S3 风格子集）。
 
 ### op=1 get
 
@@ -681,7 +681,7 @@ HTTP/1.1 请求回 400）。请求体是长生命周期的帧流，响应体是�
 内容字节、`versionId` / `etag` / `sha256`、`forbidden` / `bucket_not_found` 错误码在帧与 REST 两条路径一致。
 > 注：metadata / tags 值在帧路径以 UTF-8 varstring 直传（支持非 ASCII），REST 路径经 `x-amz-meta-*` HTTP 头
 > （仅 ASCII）——这是帧独有能力，非等价差异。get 帧路径的 `Metadata` / `Tags` 来自服务端 meta 帧，
-> REST get 不回传这两张字典（S3 兼容语义），此为已知差异。
+> REST get 不回传这两张字典（对象 REST 端点的已知差异），此为 SonnetDB 对象子集合同的一部分。
 
 当前服务端对可静态确定的关系 SELECT 列在 REST NDJSON 与协商 v2 的 Frame meta 中提供声明类型。ADO 两条路径均将关系 DATETIME、TIME、BLOB 分别还原为 `DateTime`、`TimeOnly`、`byte[]`，在首行读取前也能报告声明类型；INT 与 DECIMAL 保留整数和十进制精度。旧服务端响应缺少声明类型时，REST 仍按 JSON 行值推断，新版 ADO 的 SQL Frame 查询按上述版本规则回退或报错。动态投影和其他查询模型的类型信息仍可能为 `object`，不能据此推断所有 SQL 结果已跨协议一致。MQ / KV / 文档传输合同独立于此 SQL 元数据扩展。
 

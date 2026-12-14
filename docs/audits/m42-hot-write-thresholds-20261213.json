@@ -1,0 +1,33 @@
+{
+  "contractVersion": "m42-hot-write-thresholds-1",
+  "reportSchema": "m42-hot-write-h01-server-v2",
+  "sourceCommit": "75d297297a375a32c04e74c72eba698e49734730",
+  "status": "NOT_READY",
+  "boundary": "A template for local Kestrel REST measurements. The source commit identifies the reviewed probe. Report binaries retain their own identities. Baseline variation, target workload and resource limits still require calibration.",
+  "requiredLocalRuns": 3,
+  "queueLimit": 32,
+  "queueTimeoutMilliseconds": 10000,
+  "transport": "HTTP/1.1 REST, in-process production Kestrel request pipeline",
+  "durability": "LSM with SyncWalOnEveryWrite=true and AutoCheckpointEnabled=false",
+  "scenarios": [
+    { "id": "same-key-admission", "targets": ["m42_server/hot/0"] },
+    { "id": "same-key", "targets": ["m42_same_key/hot/0"] },
+    { "id": "same-table-different-key", "targets": ["m42_different_key/hot/0", "m42_different_key/hot/1"] },
+    { "id": "same-database-different-table", "targets": ["m42_different_table/hot/0", "m42_different_table/cold/0"] },
+    { "id": "different-database", "targets": ["m42_left/hot/0", "m42_right/hot/0"] },
+    { "id": "mixed-read-write", "targets": ["m42_mixed/hot/0"] }
+  ],
+  "perScenarioThresholdTemplate": {
+    "minimumThroughputImprovementPercent": null,
+    "maximumThroughputRegressionPercent": null,
+    "maximumP95Ms": null,
+    "maximumP99Ms": null,
+    "maximumOrdinaryTrafficP99RegressionPercent": null,
+    "maximumQueueDepth": null,
+    "maximumQueueBytes": null,
+    "maximumWorkingSetBytes": null,
+    "maximumCpuPercent": null,
+    "maximumRejectionRate": null,
+    "allowedCorrectnessMismatches": 0
+  }
+}

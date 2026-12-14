@@ -5,6 +5,10 @@ description: "了解 measurement、tag、field、time、series 与数据库层�
 permalink: /data-model/
 ---
 
+# 数据模型导航
+
+本页重点说明时序 measurement 的结构。九种原生模型的当前入口、成熟度、证据层级和限制请先查看[九模型综合能力审计](audits/comprehensive-capability-audit-20261213.md)与[能力成熟度](capability-maturity.md)。跨模型平台能力不增加原生模型数量，单页的时序示例也不能代表其他模型已经具备相同语义、性能或恢复边界。
+
 ## 核心概念
 
 SonnetDB 中的一条时序数据由四个部分组成：

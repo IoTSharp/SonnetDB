@@ -8,7 +8,7 @@ using Xunit;
 namespace SonnetDB.Core.Tests.Engine;
 
 /// <summary>验证新写入重复时间戳策略在 MemTable、Flush 与 WAL 重开边界内的行为。</summary>
-public sealed class DuplicateTimestampPolicyTests : IDisposable
+public sealed class DuplicateTimestampPolicyTests(Xunit.Abstractions.ITestOutputHelper output) : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sonnetdb-duplicate-policy-" + Guid.NewGuid().ToString("N"));
 
@@ -53,12 +53,14 @@ public sealed class DuplicateTimestampPolicyTests : IDisposable
             db.FlushNow();
         }
 
+        var measurement = RecoveryMeasurement.Begin(_root);
         using var reopened = Tsdb.Open(CreateOptions(DuplicateTimestampPolicy.KeepLast));
         var series = Assert.Single(reopened.Catalog.Find("cpu", new Dictionary<string, string> { ["host"] = "h1" }));
         var points = reopened.Query.Execute(new PointQuery(series.Id, "usage", TimeRange.All)).ToArray();
 
         var point = Assert.Single(points);
         Assert.Equal(2d, point.Value.AsDouble());
+        measurement?.Report(output);
     }
 
     private TsdbOptions CreateOptions(DuplicateTimestampPolicy policy)

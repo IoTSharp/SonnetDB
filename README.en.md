@@ -39,17 +39,17 @@ You can embed the engine or run it as a standalone server. The embedded Core sup
 
 ## 🗂️ Nine Data Models, One Engine, Native Semantics for Each
 
-| Data model | What one engine provides directly |
-| --- | --- |
-| **Time-series** | Device metrics, industrial telemetry, time-window aggregation, compression, retention |
-| **Relational tables** | Business tables, primary keys, indexes, joins, lightweight transactions across tables in one database, foreign keys, EF Core |
-| **KV / cache** | Device state, sessions, configuration, TTL, prefix scan, atomic operations |
-| **JSON documents** | Document collections, JSON path queries, document indexes, document vector index |
-| **Full-text search** | BM25 ranking, multi-language tokenization, fuzzy search |
-| **Vector search** | HNSW approximate index + exact fallback, Hybrid Search |
-| **Object storage** | S3-style buckets, multipart upload, range reads, presigned URLs; not full S3/SigV4 compatibility |
-| **Message queue** | SonnetMQ topics, consumer groups, push / ack, restart replay |
-| **Native property graph (Graph Beta)** | Vertices, edges, labels, properties, native bidirectional adjacency, SQL/PGQ `GRAPH_TABLE`, and an optional constrained read-only GQL-style embedded entry point |
+| Data model | What one engine provides directly | Maturity and boundary |
+| --- | --- | --- |
+| **Time-series** | Device metrics, industrial telemetry, time-window aggregation, compression, retention | `partial`. Default millisecond precision, batch atomicity, partitioning and physical durability gates remain open |
+| **Relational tables** | Business tables, primary keys, indexes, joins, lightweight transactions across tables in one database, foreign keys, EF Core | `partial`. Practical SQL subset, scale, mixed layouts and application NativeAOT remain separate gates |
+| **KV / cache** | Device state, sessions, configuration, TTL, prefix scan, atomic operations | `partial`. LSM is the default, capacity, write amplification, cold I/O and hard resource limits remain open |
+| **JSON documents** | Document collections, JSON path queries, document indexes, document vector index | `partial`. Mongo-like subset without MongoDB wire, full MQL/BSON, replication or sharding claims |
+| **Full-text search** | BM25 ranking, multi-language tokenization, fuzzy search | `partial`. Local parity and budgets exist, relevance quality and million-document gates remain open |
+| **Vector search** | Exact fallback, bounded ANN paths and Hybrid Search | `partial`. HNSW-style paths exist, filtered ANN, Frame E2E, Recall@K, quality and fixed hardware remain open |
+| **Object storage** | S3-style buckets, multipart upload, range reads, presigned URLs | `partial`. S3/SigV4 is not fully compatible, large-file recovery and complete backup remain open |
+| **Message queue** | SonnetMQ topics, consumer groups, push / ack, restart replay | `partial`. At-least-once with OS-flush defaults, instance MQ has a separate backup scope |
+| **Native property graph (Graph Beta)** | Vertices, edges, labels, properties, native bidirectional adjacency, SQL/PGQ `GRAPH_TABLE`, and an optional constrained read-only GQL-style embedded entry point | `beta`. Bounded contract only, production, capacity and full language compatibility gates remain open |
 
 The relational SQL surface is a practical subset covering common queries, aggregation, joins, transactions, and multi-model extensions; it is not a full SQL-standard implementation. Graph Beta describes the current native property graph feature scope, not a completed formal Beta semantic/capacity gate or full GQL, Cypher, or Neo4j compatibility. Fixed-hardware, external semantic-comparison, and long-running production gates remain incomplete. Treat the topic docs as the source of truth for each capability's maturity.
 

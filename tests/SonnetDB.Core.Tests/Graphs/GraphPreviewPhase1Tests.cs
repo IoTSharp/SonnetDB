@@ -14,8 +14,12 @@ public sealed class GraphPreviewPhase1Tests : IDisposable
         Guid.NewGuid().ToString("N"));
     private readonly GraphManager _manager;
 
-    public GraphPreviewPhase1Tests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    /// <summary>创建独占图管理器并接收本次运行的输出通道。</summary>
+    public GraphPreviewPhase1Tests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _manager = new GraphManager(
             _root,
             KvOptions.Default with
@@ -85,11 +89,13 @@ public sealed class GraphPreviewPhase1Tests : IDisposable
             Assert.Equal(new GraphElementId(1), indexed.Id);
         }
 
+        var measurement = RecoveryMeasurement.Begin(_root);
         store = _manager.Reopen("preview");
         using GraphReadSession reopened = store.BeginRead();
         Assert.NotNull(reopened.GetEdge(new GraphElementId(10)));
         Assert.Equal(GraphAccessPath.NativeAdjacency,
             reopened.ExplainExpand(new GraphElementId(1)).AccessPath);
+        measurement?.Report(_output);
     }
 
     [Fact]

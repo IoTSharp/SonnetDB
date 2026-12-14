@@ -8810,3 +8810,61 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - SqlSugar 分支 `codex/sqlsugar-1457` 提交 `281babb0369a400bfa332984e3e7b7bd5d1663c6` 已快进推送至 `IoTSharp/SqlSugar:master`。GitHub PR head 和远端分支均已读回该 SHA。共享 `FastestProvider.cs` 恢复为 PR 基线，移除对应异常恢复回归与完成声明。差异日志保留 PostgreSQL 原有身份列查找，SonnetDB 分支负责自身的主键类型适配。子查询 `Take(n)`、`DATETIME2` DbFirst、默认值插入及公开包 `5.2.0` 继续由 provider 覆盖。[PR 更新](https://github.com/DotNetNext/SqlSugar/pull/1457#issuecomment-7575175997)
 - 定向 restore、Release 构建和暂存差异检查 PASS。构建包含一条原有 `InitKeyType.SystemTable` 过时警告，零错误。最终工作树使用公开 SonnetDB 5.2.0 的嵌入式消费者检查为 25/25 PASS。REST、HTTP/2 Frame 及 SqlSugar 全解决方案构建和格式复核本轮为 NOT_RUN。
 - 批量操作异常后的事务及客户端设置属于 SqlSugar 共享流程，留给其维护者处理。PR 仍为 open。本轮 SonnetDB 只追加本地交接，保留原有子模块差异。Cordonix 已回收任务进程树，最终构建和探针 PID 分别为 53648 和 40620，任务临时目录已清理。
+
+## 2026-12-13（Asia/Shanghai）九模型全仓能力、事实与路线综合审计
+
+- 当前工作树为 `main@75d297297a375a32c04e74c72eba698e49734730`，本地 `main` 与 `origin/main` 一致。已有 `extensions/MQTTnet.AspNetCore.Routing` 和 `extensions/sonnetdb-grafana` 两个子模块指针修改属于共享工作，已保留，未暂存、提交、推送或回滚。
+- 新增 [综合能力审计](docs/audits/comprehensive-capability-audit-20261213.md)，核对九种原生模型、五项跨模型能力、Core 存储/WAL/SQL/预算/恢复、生态组件、竞品采纳边界和 M47 管理界面。结论是九模型均为 `partial`，Graph 为 `beta`。源码入口、原型、算法类名、探针或局部测试不能升级为生产就绪。
+- ROADMAP 已把核对锚点更新到当前 SHA，并新增 G0～G14 跨里程碑顺序。优先级为事实索引与证据新鲜度、核心恢复和预算、关系/KV/时序性能与语义、文档/全文/向量/对象/MQ/Graph、连接器和真实消费者、管理宿主与 AI，最后进行固定硬件、现场和长稳资格。
+- README、README.en、管理工具、数据模型、向量搜索和 Frame 协议文档已补充成熟度及边界。管理工具页保留 2026-09 历史矩阵标识，当前 M47 Preview 1 限定 R1 Web、Studio/VS Code/九模型专用旅程和真实 Server 证据仍分别验收。Vector filtered ANN/Recall@K、对象大文件恢复、实例 MQ 备份、Graph Beta 和 EF 应用 NativeAOT 的开放项均保留。
+- 本轮验证采用源码、现有自动化回执和文档交叉核对，没有重新运行全量测试、固定硬件、物理掉电、真实现场、干净安装、公开包或生产部署。状态分别保持 `PASS`、`NOT_RUN`、`UNKNOWN`，不能用本次文档审计替代环境资格。
+- 本轮未创建常驻进程、任务专用服务或需要清理的临时目录。未执行 commit、push、release、deploy、restart、生产配置变更或数据库迁移。下一次工作先重生成带 `sourceCommit`、`generatedAtUtc` 和五层证据字段的十四项能力索引，再按 ROADMAP G1 进入核心恢复账本。
+
+## 2026-12-13（Asia/Shanghai）G0/G1 证据工程与真实运行对账
+
+- 新增 G0 证据索引生成/校验入口 `eng/update-fourteen-capability-index.ps1`、`eng/validate-fourteen-capability-index.ps1` 及合同测试。当前索引已记录完整 source commit、生成时间和 code/automated/runtime/release/field 五层摘要。G1 新增 [恢复证据账本](docs/design/recovery-evidence-ledger.md)、`eng/validate-recovery-evidence-ledger.ps1` 及正例/反例合同测试，用于 WAL、commit-unknown、回放、强杀、重开和独立恢复域对账。
+- 新增 [运行与现场证据对账](docs/audits/runtime-field-evidence-20261213.md)。IoTSharp Online 2026-12-13 公网只读 health/ready/metrics 读取 PASS，但线上候选对应 2026-10 的 `67a5c8c8`，与当前 SonnetDB HEAD 未对齐。ready 整体为 Degraded，Copilot chat endpoint invalid，存储、关系预热、segment 和 WAL 检查通过。
+- 内网 194的历史现场回执覆盖写入门禁、时序封存压缩、队列冷读、服务健康和属性消费。遥测实时确认、积压和确认后业务字段仍 UNKNOWN。本轮对已知 HTTP 入口的有界 GET 超时，当前可达性保持 UNKNOWN。未执行 SSH、部署、重启或指纹更新。
+- 非现场执法相关的 toll-data-pipeline 延安路现场试跑和 Uixe 甘泉堡在线计费回执分别按指定镜像、时间窗和业务计数记录为限定 PASS。`verifiedSlices=[]`、`fullTakeoverProven=false`、RabbitBatch degraded、长期 X14 积压和真实执法全链路仍未闭合。RoadSight/VehRec 作为识别/训练辅助，不能自动作执法决定。
+- 本轮只读核对和本地脚本验证完成，未执行 commit、push、deploy、restart、数据库迁移或对外写入。下一顺序为运行 G0 校验，补齐 G1 账本正例/反例，再按同 SHA 对齐线上候选后执行适用模型矩阵。
+
+## 2026-12-14（Asia/Shanghai）G1/G2 实现与木垒当前状态复核
+
+- 当前继续在 `main@75d297297a375a32c04e74c72eba698e49734730` 共享工作树工作。原有两个外部子模块指针修改和本轮普通文件修改均保留，未提交、未推送。
+- G1 当前 HEAD 九模型限定重开回归为 **9/9 PASS**，TRX 位于 `artifacts/g1-20261213-75d29729/recovery.trx`，生成的结构化账本为 `artifacts/g1-20261213-75d29729/ledger.json`。覆盖时序、关系、KV、文档、全文、向量、对象、MQ 和 Graph 的具体持久化/重开用例。该账本证明自动化层的指定用例，不能证明现场、物理掉电或全模型完整恢复。
+- G1 工件 SHA-256：TRX `31B982D749CE11CAAE48A87526AED4911A2E7CC8C70AA73A41D847914B6C5DB4`，账本 `CDB47E0F940696C21D58AAD29694B7C14647122F6AE9DB4E839022B72A7D5CA3`。G2 准入 TRX SHA-256 为 `1F7D2CFDFFABEFB41EF2D8B695B987758D168DD9ED11DDC4928BAEA213E9A5E5`。H01 报告 SHA-256 依次为 quick `AA9518A5C545B778E1B03ABD1B3F67A3F991FF5B21186DDE50BC3A483E311E8B`、local-1 `0C403EDCBA7A4587CFD00904AE99D4EE12E83A5C86C5E2CF9B5557318A87C5CF`、local-2 `893BF99E32013801930B4332485A1FCF935EC480B9A603B57D468098C64DF5E9`、local-3 `C752FBF24D756FC03D79544419846511D0918B9B6017130C872E45900B948F2E`。
+- G1 CrashTests 项目在锁定依赖后构建 **0 警告、0 错误**。限定 `CrashReliabilityTests|KvLsmFollowupCrashTests` 批次达到 120 秒仍未产生 TRX，批次状态为 `UNKNOWN`，Cordonix 已回收 7 个子进程。随后拆跑 `crash_kill9_during_fsync_ReopenReplaysOnlyValidWalRecords`，**1/1 PASS**，TRX SHA-256 为 `FEB1F4209C33FB1F5D5723A8EA820C178B7BA519749AB9EAFE9A30F001BE95A3`。未把未完成批次写成 PASS。
+- G2 H01 当前 HEAD 已执行 quick 1 次和 local 3 次，六场景共 624 个请求。报告复算通过，程序集 revision 与当前 HEAD 对齐，`thresholdStatus=NOT_READY`。G2 H02 修正准入异常/取消分类和过程队列满/等待超时提示，Server 准入回归 **13/13 PASS**。队列字节预算、冷热公平和正式性能阈值仍未交付。
+- 新增 `eng/new-recovery-evidence-ledger.ps1`，能够从同一提交的完整 9 项成功 TRX、测试程序集和 Core 程序集中生成 G1 自动化账本。单项、失败或不完整 TRX 被拒绝。当前账本 `artifacts/g1-20261213-75d29729/ledger.json` 已由 `recovery.trx` 生成并通过结构、SHA-256 和层级状态校验。
+- IoTSharp Online 当前只读检查：公网根站、SonnetDB 页面、ready、healthz、metrics 均 HTTP 200。当前远端程序集 revision 为 `c42e7044b6661027a1570c91a23bc09ddf71344`，与当前 HEAD 未对齐。Ready 为 `Degraded`，Copilot chat endpoint invalid，关系预热、segment 和 WAL 检查通过。
+- 木垒 `mulei-direct-target` 只读 SSH 核对：ARM64 现场，主库、业务和图片检索容器 healthy，SonnetDB 镜像 digest 为 `sha256:d7c7c3f74e41fa670de7ec574595d9e3c574de77886a48d7ca6e7cc135906249`，主库 revision label 为 `be0d05cc27fa3ca8dbf8b800d63a276914baa946`，当前健康检查 Healthy。现场主库挂载 `/data` 与独立对象卷可读。当前容器没有 `/backups` 挂载，`/data/.system/backup-tasks.json` 不存在，备份环境变量显示 disabled，当前最近备份任务和恢复产物为 UNKNOWN。没有执行现场写入、重启、部署或主机指纹更新。
+- 线上、木垒和非现场执法证据仍按版本/窗口/范围分层。历史候选、局部现场回执和单次计数不能升级为当前 HEAD 的九模型生产资格。下一顺序是补强杀回归的有界分片，复核木垒管理 API 与备份目标，之后再决定是否开展同 SHA 线上候选对齐。
+
+## 2026-12-14（Asia/Shanghai）G1 强杀分片与木垒复核续接
+
+- 当前主工作树仍为 `main@75d297297a375a32c04e74c72eba698e49734730`。本轮保留既有普通文件修改以及 `extensions/MQTTnet.AspNetCore.Routing`、`extensions/sonnetdb-grafana` 两个子模块指针修改，没有提交、推送、发布或远端写入。
+- G1 CrashTests 使用 PowerShell 7.6.9、Release、`--no-restore`、`-m:1`、`-nodeReuse:false`、每批 120 秒外层边界和 `--blame-hang-timeout 30s` 拆分执行。CrashReliability 功能分组与 KV-LSM 后续方法分组共读回 **148 个 PASS**，各分片的 stdout、stderr、TRX、SHA-256 和 PID/启动时间/命令元数据保存在 `.publishing/tmp/g1-crash-split-20261214/`。
+- 分片明细为 `crash_kill9` 18/18、AtomicPoint 6/6、CrossProcess/CdcSpool 7/7、resource 4/4、CDC/AI/MQ 10/10、关系迁移 37/37、KV migration 13/13、CreateTableAs 7/7、DateTimeOffsetMigration 7/7、DurationMigration 7/7、EfMigration 10/10；KV-LSM 后续方法为 EmptyMigration 2/2、AtomicTransaction 4/4、Rollback 8/8，另行重跑 `standalone-rollback-planned` 8/8。
+- 原始合跑边界继续保留。`CrashReliabilityTests|KvLsmFollowup` 合跑在 120 秒内没有产出完整 TRX，状态为 `UNKNOWN`。KV-LSM 原合跑曾出现 13/14，`standalone-rollback-planned` 因 ready 文件锁失败，单独和按方法拆分后均通过。分片结果不能把原始合跑升级为整体 PASS。原始清单中的 `containsPassed` 因 TRX XML 命名空间匹配错误全部为 false，已另生成 `.publishing/tmp/g1-crash-split-20261214/manifest-corrected.json`，正式计数以修正版清单和各批 stdout 摘要为准。
+- G0/G1/G2 本地校验继续通过。能力索引验证器、G0 合同测试、G1 账本验证器及 45 项 G1 合同测试、M42 阈值模板合同测试均 PASS。当前九模型账本仍仅覆盖 9 个重开用例，自动化层 PASS，资源指标为空，其余运行/发行/现场层保持 NOT_RUN 或 UNKNOWN。能力索引只绑定 committed `sourceCommit`，当前 dirty working tree 的产品改动未被该索引精确指纹化，作为审计缺口保留。
+- 初始综合审计曾记录能力索引没有独立的 `evidenceFreshness` 字段。随后 G0 最小收口已加入 `evidenceFreshness` 和 dirty working tree 摘要，freshness 状态继续为 `UNKNOWN`，没有配置自动过期策略。
+- 木垒只读复核因固定 GateShell bastion 和本地 USM 代理均不可达而 `BLOCKED`。本轮没有执行 SSH、指纹更新、HTTP 管理 API 读取、部署、重启、配置写入、数据库迁移或现场操作。历史现场状态仍为 ARM64 容器健康、镜像 digest `sha256:d7c7c3f74e41fa670de7ec574595d9e3c574de77886a48d7ca6e7cc135906249`、revision label `be0d05cc27fa3ca8dbf8b800d63a276914baa946`，但 `/backups`、`backup-tasks.json`、备份任务、目标卷和恢复读回继续 `UNKNOWN`。
+- 下一顺序为在可用且已授权的 GateShell 路由下重新执行木垒管理 API/备份目标只读复核，然后补 G1 账本的取消、超时、未知、强杀和资源计量场景。G2 队列字节预算、冷热公平、H01 正式阈值以及同 SHA 线上候选对齐仍未完成。所有本轮任务进程均已退出，任务专属审计工件保留在上述目录。
+
+## 2026-12-14（Asia/Shanghai）VPN 恢复后的 G1 与线上只读续接
+
+- VPN 恢复后继续执行本地和公网只读任务。木垒现场明确属于独立 GateShell/现场路由，本轮没有把 VPN 恢复当作木垒可达性证据，也没有重试木垒管理 API、SSH 或备份目标读取。
+- G1 当前 HEAD `75d297297a375a32c04e74c72eba698e49734730` 新增有限批次通过。`CdcEventSpool` 完整测试类 **19/19**，`WalAtomicPoint` **4/4**，`CdcStreamingBridge` **3/3**，唯一覆盖合计 **26/26 PASS**。另有 1/1 和 4/4 两个预检批次，均为重复覆盖，不计入唯一结果。覆盖取消、取消恢复、metadata/frame recovery cancel、unknown、lease、reopen、未知追加、目标证明前后取消和操作超时。
+- G1 新批次资源指标保持 `NOT_RUN/UNKNOWN`。Cordonix 报告所有任务进程清理完成，但没有返回启动时间和父进程链，这两项保持 `UNKNOWN`。TRX、SHA-256、去重说明和报告保留在 `.publishing/tmp/g1-recovery-matrix-20261214/`。
+- IoTSharp Online 固定入口 `https://iotsharp.online` 的 5 次 GET 均使用 direct 路由、15 秒单请求超时并完整返回。`/`、`/sonnetdb/`、`/sonnetdb/healthz/ready`、`/sonnetdb/healthz`、`/sonnetdb/metrics` 均 HTTP 200。ready 为 `Degraded`，原因是 `chat.endpoint_invalid`。关系预热为 7 个数据库和 65 张表，Segment 与 WAL 可写检查为 Healthy。metrics 读回工作集 433106944 字节、SQL 请求 32847、SQL 错误 4。
+- 公开入口没有当前 source revision。历史部署 revision 为 `c42e7044b6661027a1570c91a23bc09ddf71344`，与当前 HEAD 不一致。线上状态分层为公网只读可达 `PASS`、ready `DEGRADED`、当前 HEAD 对齐 `NOT_RUN`、同 SHA 生产资格 `UNKNOWN`、写入和恢复 `NOT_RUN`。回执为 `.publishing/tmp/iotsharp-online-readback-20261214/readback.json`，SHA-256 为 `0A007A94B5846A3D3A7D1767B662C5759B1AE46B7B3E11E4A527C64974BD0652`。
+- G0 dirty-tree 指纹和 evidence freshness 合同已完成最小机器化收口。能力索引当前记录 `workingTree.state=dirty`、tracked changes 21、untracked changes 12，并保存排除索引自身后的摘要 SHA-256；`evidenceFreshness.status=UNKNOWN` 且明确没有自动过期策略。摘要值以当前索引为准。索引验证器、G0 合同测试和更新器合同测试均 PASS。该收口没有把 dirty tree 或新鲜度未知升级为证据通过。下一顺序是补资源指标和完整 G1 异常矩阵，继续 G2 队列字节预算、冷热公平和 H01 正式阈值。木垒仍需独立 GateShell 路由恢复后再复核。未提交、未推送、未发布、未部署、未重启或写入外部环境。
+
+## 2026-12-14（Asia/Shanghai）九模型计量、进程强杀与现场日备份复核
+
+- 工作树为共享 `main@75d297297a375a32c04e74c72eba698e49734730`，基线与本地 origin/main 一致。保留原有修改与两个子模块指针。未暂存、提交、推送、发布、部署、重启、迁移或变更现场配置。[最新审计](docs/audits/comprehensive-capability-audit-continuation-20261214.md)记录运行环境、批次、哈希和适用范围。
+- **更正木垒路由及状态。** 上文 GateShell 复核误用了内网 194 的路由。木垒项目指定 `mulei-direct-target`，专线严格核验主机密钥后读回主库健康。认证 GET 200，任务列表为 0。备份关闭，目标 /backups 未挂载，容器中没有该目录和任务文件。数据根与对象卷分别挂载，历史日备份目录未找到。木垒每日备份 FAIL，最新可恢复点 UNKNOWN，现场恢复 NOT_RUN。线上 Demo 实际运行目录 Server 和 Core 仍为 `c42e7044`，版本比对 FAIL，ready Degraded。详见[现场证据](docs/audits/runtime-field-evidence-20261213.md)。
+- G1 计量重开 9/9、Core 异常 19/19、最终强杀 9/9。强杀首轮 8/9 FAIL，时序用例原就绪标记早于首次写入，改为首次同步写确认后原子通知并增加读回断言，保留原失败。回归 9 个 Core 测试类 189/189、crash_kill9 分组 22/22，均有重叠。历史 15 个分片 148 条记录按测试名去重为 139 个。账本结构 50、真实 TRX 导入 32 项通过。资源只测 Reopen，未验全故障矩阵、介质和物理掉电。
+- H02 加入默认关闭的按库队列字节预算。准入 22/22、远程过程 40/40、备份调度/恢复/模型探针 19/19。H01 复算旧报告 624 条，17 个反例通过，正式阈值 NOT_READY。独立 .NET 11 托管 Server 的九模型 MCP 回执为 PASS，43 个工具、36 个步骤，未验 NativeAOT。solution restore、规定格式、git diff --check 及 G0 验证器和更新器合同 PASS。格式报告工作区加载警告。完整 solution test、线上同版、干净安装、固定硬件和长稳未执行。
+- 本机工件保留在 `artifacts/g1g2-20261214-01a2720b/`，旧基线统计在 `.publishing/tmp/m42-h01-calibration-20261214/`。Cordonix 任务树回收，独立 Server PID 53232 已退出并清理合成数据，任务专用临时脚本和日志目录已移除。中断前的首轮 8/9 原 TRX 已独立读回，该次外层命令终态未知。其后定向/整批强杀 PID 51400、53184，Server 回归 3000、53208，restore/format 12124、6980，扩展强杀 49228。进程查询无匹配但有不可访问条目。无共享进程清理。
+- 优先核对旧备份与独立目标盘，经授权恢复调度并做隔离恢复。继续按模型细化异常/超时和资源曲线，按目标工作负载冻结 H01，评估同库冷热公平与全局资源。线上更新需独立授权。G0 工作树摘要以最终重生成的索引为准，新鲜度策略仍未配置。

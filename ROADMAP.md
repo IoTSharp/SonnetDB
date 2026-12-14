@@ -1,6 +1,8 @@
 # ROADMAP — SonnetDB 产品路线图
 
-2026-12-09（Asia/Shanghai）核对 `main@e48f48d9`。5.2.0 为本页的 Server 公开版本基线，后续源码切片和独立发行物各按对应提交或版本记录。当前实施顺序见下表。[5.2.0 发行说明](docs/releases/5.2.0.md) · [Unreleased](CHANGELOG.md#unreleased)
+2026-12-14（Asia/Shanghai）综合核对 `main@75d297297a375a32c04e74c72eba698e49734730` 和本地未提交变更。5.2.0 仍是本页的 Server 公开版本基线，后续源码和独立发行物各按对应提交或版本记录。[5.2.0 发行说明](docs/releases/5.2.0.md) · [Unreleased](CHANGELOG.md#unreleased) · [全仓综合审计](docs/audits/comprehensive-capability-audit-20261213.md) · [最新九模型验证与风险](docs/audits/comprehensive-capability-audit-continuation-20261214.md)
+
+本轮综合审计确认九个原生模型均有真实源码入口和部分自动化证据，成熟度均为 `partial`，Graph 为 `beta`。源码入口、导航、原型、算法类名和探针通过都不等于生产可用。后续路线先收口事实索引、核心恢复、资源预算和每模型可用性，再推进性能、连接器、AI 和 UI。数据库目录、实例级 SonnetMQ、身份配置、外置对象卷和外部派生状态继续按独立恢复域验收。非现场执法、IoTSharp Online 和内网 194 的真机证据已整理到[运行与现场证据对账](docs/audits/runtime-field-evidence-20261213.md)。木垒当前挂载、备份任务和备份产物核对纳入 G1 P0 风险，直到同一运行版本的任务定义、目标卷、最近批次和恢复读回重新闭合。
 
 2026-11-13 阶段结项覆盖 T1 默认整点恢复、KV G12 故障与真实旧端拒绝、全文消费者及统一预算，原始验证和未执行事项见 [代码阶段审计](docs/audits/capability-code-stage-20261112.md)。2026-11-11 全量核查和 GitHub 当日快照见 [路线审计](docs/audits/roadmap-audit-20261111/README.md)。
 
@@ -20,15 +22,39 @@
 
 固定硬件、线上 Demo、现场生产、物理掉电、介质耐久和 168 小时/7 天长稳统一归入[环境与现场资格路线](docs/roadmap-environment-validation.md)。这些环境资格只阻断对应的 Demo/Preview/Beta/Production 或环境 issue，不阻断普通代码切片、协议合同、确定性进程强杀、损坏/满盘、旧格式拒绝和本地恢复回归。没有目标机、运行窗口或原始日志时保持 `NOT_RUN`/`UNKNOWN`；Demo 或生产日志只能证明其中实际记录的版本、时间窗、负载、故障和恢复结果。
 
+## 2026-12 综合审计后的跨里程碑顺序
+
+现有 M42～M51 编号和专题合同继续保留。以下 G0～G14 只表达依赖顺序，不把路线编号变成已创建 issue 或已交付功能。
+
+G0 之后的每个 P0/P1 交付必须同时保存 `contractVersion`、source commit、语料或数据集 SHA、硬件/OS/runtime、带超时命令、原始回执 SHA、资源指标和 `PASS/FAIL/UNKNOWN/NOT_RUN` 状态，并至少覆盖正常、空输入、非法输入、取消、超时、强杀和重开。源码、fixture 或局部自动化只能提升 source/automated 层，不能自动提升 runtime/release/field 层。
+
+| 阶段 | 优先级 | 工作包 | 退出条件 |
+| --- | --- | --- | --- |
+| G0 | P0 | 以 source commit、生成时间、证据新鲜度、dirty working tree 摘要和 code/automated/runtime/release/field 五层状态重生成十四项能力索引，统一 README、ROADMAP、CHANGELOG、HANDOFF 和入口文档 | 当前索引已记录 committed SHA、dirty/clean 状态摘要和 freshness 状态。未知仍保持 `UNKNOWN` 或 `NOT_RUN`，没有配置自动过期策略。`eng/validate-fourteen-capability-index.ps1`、更新器和合同测试均通过 |
+| G1 | P0 | 优先处置木垒日备份 FAIL。专线认证读回 0 个任务，目标未挂载。经授权恢复后，核对首批清单和校验值，在隔离副本分别恢复数据库、实例 MQ 和对象卷。同步推进[恢复账本](docs/design/recovery-evidence-ledger.md) | 本地计量重开 9/9、Core 异常 19/19、强杀重开 9/9。此前分片 148 条执行记录对应 139 个唯一用例。各模型的故障点、资源曲线、物理掉电和现场恢复逐项验收。独立本地托管 Server 的九模型 MCP 检查通过，线上 Demo 仍与当前版本不符 |
+| G2 | P0 | 推进 M42-H01～H07A。H01 复算三轮 local 波动，H02 已增加按库等待字节预算、FIFO 和跨库隔离回归 | 624 条旧请求复算通过，跨库 P99 相对极差 47.67%，正式阈值仍为 `NOT_READY`。本轮准入 22/22、远程过程 40/40。继续按业务目标独立复验普通流量、同库热键份额、全局资源、排空期限和过载恢复 |
+| G3 | P0 | 完成 KV-LSM 冷读、写放大、TTL、compaction、fsync、空间和原规模计量 | 不把 soft budget 写成硬进程内存或磁盘门禁 |
+| G4 | P0 | 完成时序分区、Retention、重复点、跨段、精度和恢复合同 | 默认 ms/KEEP_ALL 与新策略分别兼容和验收 |
+| G5 | P1 | 文档 cursor、索引一致性、全文质量评测和大文档预算 | 语料哈希、Recall/MRR/NDCG、分页一致性和取消可复现 |
+| G6 | P1 | 向量 filtered ANN、exact fallback、删除重建、Frame E2E 和 Recall@K | embedding profile、数据集、硬件、P95/P99 和质量阈值绑定 |
+| G7 | P1 | 对象 multipart 强杀、checksum、version GC、外置卷和备份对账 | 大文件、空间不足、断点、恢复和权限记录完整 |
+| G8 | P1 | MQ 实例快照、ACK/replay/DLQ、fsync 策略和跨模型 outbox/receipt | 明确 at-least-once，未知发布进入对账，不写 exactly-once |
+| G9 | P1 | Graph Beta 索引维护、分页、权限、容量和外部语义对拍 | 继续标记 Beta，拒绝完整 GQL/Cypher/Neo4j 承诺 |
+| G10 | P1 | CDC、流窗口、checkpoint、retract/upsert 和业务副作用边界 | 跨分区、远程、冲突和恢复状态分层记录 |
+| G11 | P2 | .NET/C/Go/Java/Python/Rust/ODBC/VB6/PureBasic/WorkBuddy 按模型和操作分批取证 | 公开包、匹配 Server、版本、协议、取消、未知和重开逐项记录 |
+| G12 | P2 | EF Core 最小真实 NativeAOT 应用及连接器 Frame/TLS/ALPN | 应用 AOT 与 Server AOT 分开，真实消费者和零警告分别验收 |
+| G13 | P2 | M47 Web Admin、Studio、VS Code 共享合同和九模型工作台 | 逐页状态、权限、预算、恢复、安装和宿主旅程通过 |
+| G14 | P2 | AI/RAG 三条业务旅程，质量、成本、删除、权限、恢复和人工写回 | 真实模型与真实数据通过，fixture 或 hash fallback 不计质量证据 |
+
 <a id="当前推进顺序"></a>
 
 ## 当前推进顺序
 
-根路线统一维护全仓的当前顺序，专题文档维护各项依赖和验收条件。
+根路线统一维护全仓的当前顺序。上方 G0～G14 是跨里程碑依赖顺序，本表保留 M42～M51 和专题包的细分队列。细分队列必须服从 G0 的事实基线、G1 的恢复账本和对应的资源预算门槛，不能单独解释成全仓优先级。
 
 | 顺序 | 路线归属 | 下一份可验收交付 | 退出条件与并行边界 |
 | --- | --- | --- | --- |
-| 1 | M42-H01、H02、V45-X09 | H01 已新增本机 Kestrel REST 的同键排队、同表异键、同库跨表、跨库和混合读写对照，并接入单条 REST UPDATE 的 parse、bind、execute、response 阶段观测。继续校准重复运行结果和性能阈值。H02 沿用按库 SQL 请求准入，补队列字节预算与冷热公平。 | H01 性能阈值为 NOT_READY。H03～H07A 依次验证锁、持久性、过载与恢复，H07B 独立登记。[热点写专题](docs/design/m42-relational-hot-write-concurrency.md) |
+| 1 | M42-H01、H02、V45-X09 | H01 按相同硬件、持久性与负载预设阈值，补独立候选对照。H02 保持排队字节预算默认关闭，补绑定后热点识别与冷热公平。 | H01 性能阈值为 NOT_READY。H03～H07A 依次验证锁、持久性、过载与恢复，H07B 独立登记。[热点写专题](docs/design/m42-relational-hot-write-concurrency.md) |
 | 2 | KV-LSM G3/G5/G10/G11、M41、M46-S01/S06/S09、V45-X06 | G3 的 schema 1.5 容量报告保留当前会话累计计量，并增加打开后按 fill、checkpoint、verify、读采样、快照和内存观察窗口记录 WAL、MANIFEST、CURRENT、SST flush 与 compaction 差分。继续补真实冷读、多表 fsync、TTL churn、TRUNCATE/DROP 及原规模工具。G10 已有单布局两表一次 WAL 同步与重开回归。 | 设备 I/O、完整写放大与原规模门禁待验。固定硬件资格归[验证里程碑](docs/roadmap-environment-validation.md)。 |
 | 3 | 时序 T2/T3、M50-T01～T03；分区、重复点和精度 | T1 默认单 Point 原子恢复已实现，T2 已拦截全局 TTL 截止时间溢出，T3 支持当前 MemTable 及其 WAL 回放的显式 KeepFirst/KeepLast。推进 T2 分区和保留范围、T3 跨段及历史重复点合同、M50 按库精度。 | 默认仍是 ms、KeepAll 和全局 TTL。跨段匹配、提交顺序及历史改写须先定义恢复与兼容行为。见[写入、分区和重复点](docs/design/time-series-write-partition-duplicates-decisions.md)。 |
 | 4 | V45-X01/X02、M49-R01/R02/R03、M49-C02/D01/F01/C03/R05、GH-Issue #397/#396/#425 | 基于 #440 接通新增查询形态的端到端 pull、背压与释放。随后完成 .NET/C 一个模型的原生 HTTP/2/TLS 批次、EF 最小真实 NativeAOT 应用，以及两个 IoTSharp 进程的租约竞争、回滚和提交对账。 | 保留普通 SQL 的完整结果与顺序。按协议核对类型、终态、取消、未知写入和重开。公开包、镜像、模型与语言按批次取证。CAP 同组多活动实例继续定义 lease/fencing/ACK。 |
@@ -57,7 +83,7 @@
 | M47 Preview 1 与 VS Code | candidate12 / 4.5.0-preview.1.12 的限定 Windows R1 Web 放行、发布与独立回读已归档。VS Code 0.4.2 已有独立版本，Webview 内嵌 Web Admin 并提供 Copilot 只读 SQL 工具。 | Studio 当前候选、VS Code 剩余宿主旅程、三面正式候选与九模型专用动作分别验收。 |
 | M44 / M45 / M46 | RAG/任务底座、TAG/time分组及后续HAVING、sketch守卫、Int64 RLE/raw与v7拒绝已有切片 | 真实AI质量、通用增量SQL/撤回、完整自适应编码与原规模成本仍未完成。 |
 | M48 / M50 | 规划、复用入口与验收合同存在 | 日志R1与时序每库ms/us/ns尚未交付；关系日期100ns不是时序ns。M48-L20B、M50-T30B的固定硬件/现场/168小时转入[环境路线](docs/roadmap-environment-validation.md)。 |
-| 九模型与五项平台能力 | 每域有真实实现与入口，详见[能力索引](docs/audits/fourteen-capability-evidence-index.json) | 整体仍 partial，Graph保持Beta；没有新增证据支持“全部生产就绪”或“默认物理掉电绝不丢数据”。 |
+| 九模型与五项平台能力 | 每域有源码入口和部分自动化证据，详见[能力索引](docs/audits/fourteen-capability-evidence-index.json) | 整体仍 `partial`，Graph 保持 `beta`。源码入口和局部测试不等于真实服务、公开包、固定硬件或生产就绪，没有新增证据支持“默认物理掉电绝不丢数据”。 |
 
 历史候选/执行队列已移到[整理前快照](docs/audits/roadmap-audit-20261111/previous-active-queues.md)。M0～M51、子路线及工作包完整覆盖见[里程碑总索引](docs/roadmap-total-milestone.md)和[机器清单](docs/audits/roadmap-audit-20261111/inventory.json)；历史失败、原始收据和已批准范围保留。
 

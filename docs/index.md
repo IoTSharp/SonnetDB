@@ -9,6 +9,8 @@ SonnetDB 是一款单节点多模型数据引擎：时序、关系表、KV、JSO
 
 SonnetDB 可以嵌入 .NET 进程，也可以作为独立 Server 运行。SQL、标准 API、HTTP REST/Frame、CLI、Web Admin、Studio、VS Code、MCP 和多语言连接器分别覆盖应用访问、管理和自动化场景。
 
+九种模型都有边界化实现，但当前成熟度并不相同。请先阅读[能力成熟度](capability-maturity.md)和[2026-12 全仓综合审计](audits/comprehensive-capability-audit-20261213.md)，再判断某个入口是否满足你的规模、恢复和生产要求。
+
 <div class="hero-link-row">
   <a class="hero-link hero-link-primary" href="{{ site.home_primary_url | default: '/admin/' }}">{{ site.home_primary_text | default: '打开管理界面' }}</a>
   <a class="hero-link hero-link-secondary" href="{{ site.docs_baseurl | default: '/help' }}/getting-started/">开始使用</a>

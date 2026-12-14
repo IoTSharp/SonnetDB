@@ -7,7 +7,7 @@ using FullTextQuery = SonnetDB.FullText.Query.Query;
 
 namespace SonnetDB.Core.Tests.FullText;
 
-public sealed class PersistentFullTextIndexTests : IDisposable
+public sealed class PersistentFullTextIndexTests(Xunit.Abstractions.ITestOutputHelper output) : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "sonnetdb-fulltext-tests", Guid.NewGuid().ToString("N"));
 
@@ -52,12 +52,14 @@ public sealed class PersistentFullTextIndexTests : IDisposable
 
         Assert.True(index.Delete(new DocumentId("1")));
 
+        var measurement = RecoveryMeasurement.Begin(_directory);
         PersistentFullTextIndex reopened = Open();
         IReadOnlyList<SearchHit> hits = reopened.Search(new TermQuery("body", "alpha"), topK: 10);
 
         Assert.Single(hits);
         Assert.Equal("2", hits[0].DocumentId.Value);
         Assert.Equal(1, reopened.DocumentCount);
+        measurement?.Report(output);
     }
 
     [Fact]

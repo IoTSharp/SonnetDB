@@ -9,7 +9,7 @@ using Xunit;
 namespace SonnetDB.Core.Tests.Tables;
 
 /// <summary>K7：共享表事务、维护状态与行数在 WAL 恢复中的一致性。</summary>
-public sealed class SharedLsmTableTransactionTests : IDisposable
+public sealed class SharedLsmTableTransactionTests(Xunit.Abstractions.ITestOutputHelper output) : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sndb-shared-txn-" + Guid.NewGuid().ToString("N"));
 
@@ -33,9 +33,11 @@ public sealed class SharedLsmTableTransactionTests : IDisposable
             }
             finally { store.Engine.WalSyncTestHook = null; }
         }
+        var measurement = RecoveryMeasurement.Begin(_root);
         using Tsdb reopened = Open();
         AssertState(reopened, 1);
         Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM a WHERE code='x'"));
+        measurement?.Report(output);
     }
 
     [Theory]

@@ -1,7 +1,101 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "indexId": "sonnetdb-fourteen-capabilities",
   "generatedFor": "M43 #383",
+  "reviewedAt": "2026-12-13T00:00:00+08:00",
+  "reviewedCommit": "75d297297a375a32c04e74c72eba698e49734730",
+  "reviewNote": "M43 boundaries retained, external observations are scoped separately. Review does not attest every model or layer.",
+  "generatedAtUtc": "2026-12-14T03:44:05Z",
+  "sourceCommit": "75d297297a375a32c04e74c72eba698e49734730",
+  "evidenceLayers": [
+    "code",
+    "automated",
+    "runtime",
+    "release",
+    "field"
+  ],
+  "evidenceStatusContract": {
+    "PASS": "The layer has current evidence for the named capability slice.",
+    "FAIL": "The layer was executed and the named capability slice did not satisfy its contract.",
+    "UNKNOWN": "The layer was attempted or referenced but its result cannot be established.",
+    "NOT_RUN": "The layer was not executed for the current source commit.",
+    "BLOCKED": "The layer cannot run until an explicit external prerequisite is available."
+  },
+  "externalRuntimeEvidence": [
+    {
+      "id": "mulei-tolnsd-20261008",
+      "source": "docs/audits/runtime-field-evidence-20261213.md",
+      "status": "PASS",
+      "sourceCommit": "6a8d82d28561ff9be369603e2405f780cd9b0585",
+      "currentSourceAligned": false,
+      "scope": [
+        "relational",
+        "object"
+      ],
+      "note": "Field SQL plan, preview and three object checksum readbacks only."
+    },
+    {
+      "id": "iotsharp-online-20261213",
+      "source": "docs/audits/runtime-field-evidence-20261213.md",
+      "status": "UNKNOWN",
+      "sourceCommit": "c42e7044b6661027a1570c91a23bc09ddf71344d",
+      "currentSourceAligned": false,
+      "scope": [
+        "governance",
+        "relational"
+      ],
+      "note": "Public read-only probes. Overall readiness Degraded, storage checks Healthy. October receipts documented separately."
+    },
+    {
+      "id": "iotsharp-194-20261125",
+      "source": "docs/audits/runtime-field-evidence-20261213.md",
+      "status": "UNKNOWN",
+      "sourceCommit": null,
+      "currentSourceAligned": false,
+      "scope": [
+        "timeseries",
+        "mq"
+      ],
+      "note": "Historical application handoff only. Backlog and telemetry acknowledgements not reconciled."
+    },
+    {
+      "id": "mulei-tolnsd-20261213",
+      "source": "docs/audits/runtime-field-evidence-20261213.md",
+      "status": "UNKNOWN",
+      "sourceCommit": null,
+      "imageRevision": "be0d05cc27fa3ca8dbf8b800d63a276914baa946",
+      "currentSourceAligned": false,
+      "scope": [
+        "relational",
+        "object",
+        "mq"
+      ],
+      "note": "Current ARM64 containers and field SQL/object samples are healthy. Current backup task, target volume and recovery readback are unknown."
+    },
+    {
+      "id": "mulei-daily-backup-20261214",
+      "source": "docs/audits/runtime-field-evidence-20261213.md",
+      "status": "FAIL",
+      "sourceCommit": null,
+      "imageRevision": "be0d05cc27fa3ca8dbf8b800d63a276914baa946",
+      "currentSourceAligned": false,
+      "scope": [
+        "governance"
+      ],
+      "note": "Authenticated list returned zero tasks. Backup disabled, target mount and expected batch directory absent. Recovery not run."
+    },
+    {
+      "id": "iotsharp-online-version-20261214",
+      "source": "docs/audits/runtime-field-evidence-20261213.md",
+      "status": "FAIL",
+      "sourceCommit": "c42e7044b6661027a1570c91a23bc09ddf71344d",
+      "currentSourceAligned": false,
+      "scope": [
+        "governance"
+      ],
+      "note": "Live service directory Server and Core revisions differ from 75d29729. Ready Degraded with chat.endpoint_invalid. Same-version qualification not run."
+    }
+  ],
   "journeyIndex": "docs/audits/fourteen-capability-journey-index.json",
   "statusContract": {
     "supported": "The named slice has an implementation, an external entry point, and matching automated evidence.",
@@ -16,13 +110,39 @@
       "name": "Time-series database",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M0-M13", "M19 #125", "M36 #314", "M36 #315", "M42"],
-      "entryPoints": ["src/SonnetDB.Core", "src/SonnetDB.Data/TimeSeries", "src/SonnetDB/Endpoints"],
+      "roadmap": [
+        "M0-M13",
+        "M19 #125",
+        "M36 #314",
+        "M36 #315",
+        "M42"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core",
+        "src/SonnetDB.Data/TimeSeries",
+        "src/SonnetDB/Endpoints"
+      ],
       "evidence": [
         "docs/audits/capability-code-stage-20261112.md",
         "docs/design/time-series-atomic-point-wal-v2.md",
         "docs/audits/roadmap-audit-20261111/core.md",
-        "docs/design/time-series-write-partition-duplicates-decisions.md","docs/audits/nine-model-capability-evidence-20260905.md", "docs/timeseries-write-admission.md", "docs/timeseries-query-preflight.md", "docs/benchmarks/m42-measurement-result-bounds.md", "docs/benchmarks/m42-table-function-result-bounds.md", "docs/audits/roadmap-parallel-next-20261003.md", "tests/SonnetDB.Core.Tests/Sql/KnnMaterializationBudgetTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlMeasurementMaterializationBudgetTests.cs"],
+        "docs/design/time-series-write-partition-duplicates-decisions.md",
+        "docs/audits/nine-model-capability-evidence-20260905.md",
+        "docs/timeseries-write-admission.md",
+        "docs/timeseries-query-preflight.md",
+        "docs/benchmarks/m42-measurement-result-bounds.md",
+        "docs/benchmarks/m42-table-function-result-bounds.md",
+        "docs/audits/roadmap-parallel-next-20261003.md",
+        "tests/SonnetDB.Core.Tests/Sql/KnnMaterializationBudgetTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlMeasurementMaterializationBudgetTests.cs"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "The default millisecond engine uses single-Point WAL v2 atomic recovery, catalog v2 downgrade barriers, bounded recovery, rotation/checkpoint/flush, cancellation and unknown-result reconciliation. Public API multi-field recovery and deterministic process-kill boundaries are verified locally; WriteMany is not a whole-batch atomic unit. Default operating-system flush/per-write-fsync settings, KEEP_ALL and global TTL are unchanged. T2/T3 partition/duplicate decisions and M50 per-database us/ns remain separate. Original-scale, physical power-loss, fixed-hardware and long-run gates remain open."
     },
     {
@@ -30,12 +150,66 @@
       "name": "Relational SQL",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M6", "M37-M39", "M41 #375", "M42", "M43 GH-Issue #171", "M43 GH-Issue #172", "M43 GH-Issue #173", "M43 GH-Issue #174", "M43 GH-Issue #175", "M43 GH-Issue #176", "M43 GH-Issue #177", "M43 GH-Issue #196", "M43 GH-Issue #178", "M43 GH-Issue #179", "M43 GH-Issue #181", "M43 GH-Issue #182", "M43 GH-Issue #183", "M36 #311", "M36 #313"],
-      "entryPoints": ["src/SonnetDB.Core/Sql", "src/SonnetDB.Data", "src/SonnetDB/Endpoints"],
+      "roadmap": [
+        "M6",
+        "M37-M39",
+        "M41 #375",
+        "M42",
+        "M43 GH-Issue #171",
+        "M43 GH-Issue #172",
+        "M43 GH-Issue #173",
+        "M43 GH-Issue #174",
+        "M43 GH-Issue #175",
+        "M43 GH-Issue #176",
+        "M43 GH-Issue #177",
+        "M43 GH-Issue #196",
+        "M43 GH-Issue #178",
+        "M43 GH-Issue #179",
+        "M43 GH-Issue #181",
+        "M43 GH-Issue #182",
+        "M43 GH-Issue #183",
+        "M36 #311",
+        "M36 #313"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Sql",
+        "src/SonnetDB.Data",
+        "src/SonnetDB/Endpoints"
+      ],
       "evidence": [
         "docs/audits/roadmap-audit-20261111/core.md",
         "docs/benchmarks/kv-lsm-followup-20261110.md",
-        "tests/SonnetDB.Core.Tests/Tables/SharedLsmTableTransactionTests.cs","docs/design/kv-lsm-storage-engine.md", "docs/operations/kv-lsm-migration.md", "tests/SonnetDB.CrashTests/KvLsmMigrationCrashTests.cs", "docs/sql-reference.md", "docs/standard-join-contract.md", "docs/audits/measurement-join-196-closure-20260923.md", "tests/SonnetDB.Tests/RemoteMeasurementJoinContractTests.cs", "docs/audits/sql-provider-closure-20260923.md", "tests/SonnetDB.Core.Tests/Sql/RelationalStandardJoinTests.cs", "tests/SonnetDB.Tests/RemoteStandardJoinTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlExpressionExecutionTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlCastTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlDecimalTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlTimeTests.cs", "tests/SonnetDB.Core.Tests/Ado/SndbAdoApiTests.cs", "tests/SonnetDB.Core.Tests/Query/Functions/FunctionRegistryTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlStringFunctionTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlDateFunctionTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlAggregateDistinctTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlBetweenIlikeTests.cs", "docs/audits/nine-model-gap-catalog-20260905.json", "docs/audits/nine-model-local-journey-evidence-20260920.md"],
+        "tests/SonnetDB.Core.Tests/Tables/SharedLsmTableTransactionTests.cs",
+        "docs/design/kv-lsm-storage-engine.md",
+        "docs/operations/kv-lsm-migration.md",
+        "tests/SonnetDB.CrashTests/KvLsmMigrationCrashTests.cs",
+        "docs/sql-reference.md",
+        "docs/standard-join-contract.md",
+        "docs/audits/measurement-join-196-closure-20260923.md",
+        "tests/SonnetDB.Tests/RemoteMeasurementJoinContractTests.cs",
+        "docs/audits/sql-provider-closure-20260923.md",
+        "tests/SonnetDB.Core.Tests/Sql/RelationalStandardJoinTests.cs",
+        "tests/SonnetDB.Tests/RemoteStandardJoinTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlExpressionExecutionTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlCastTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlDecimalTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlTimeTests.cs",
+        "tests/SonnetDB.Core.Tests/Ado/SndbAdoApiTests.cs",
+        "tests/SonnetDB.Core.Tests/Query/Functions/FunctionRegistryTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlStringFunctionTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlDateFunctionTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlAggregateDistinctTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlBetweenIlikeTests.cs",
+        "docs/audits/nine-model-gap-catalog-20260905.json",
+        "docs/audits/nine-model-local-journey-evidence-20260920.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Current shared-LSM tables implement one atomic WAL batch for rows, indexes, per-table sequences and persisted row counts, plus consolidated maintenance metadata. Only transactions within the same shared store use this path; mixed legacy/standalone/shared layouts retain the recovery journal. The practical SQL subset, migrations, JSON updates and OwnsMany have implemented slices with scoped historical consumer evidence. Consult the current SQL contract for exact syntax and type support rather than stale individual issue lists. Full query working-set bounds, mixed-layout fault coverage, original-scale concurrency/performance and field recovery remain separate gates; EF application NativeAOT is not established by Server AOT."
     },
     {
@@ -43,14 +217,39 @@
       "name": "Persistent key-value",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M28", "M36 #316", "M36 #317", "KV-LSM (K7 partial)"],
-      "entryPoints": ["src/SonnetDB.Core/Kv", "src/SonnetDB.Data/Kv", "src/SonnetDB/Endpoints"],
+      "roadmap": [
+        "M28",
+        "M36 #316",
+        "M36 #317",
+        "KV-LSM (K7 partial)"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Kv",
+        "src/SonnetDB.Data/Kv",
+        "src/SonnetDB/Endpoints"
+      ],
       "evidence": [
         "docs/audits/capability-code-stage-20261112.md",
         "tests/SonnetDB.Core.Tests/Kv/KvMigrationFaultTests.cs",
         "tests/SonnetDB.Core.Tests/Kv/Lsm/KvManifestCompatibilityTests.cs",
         "docs/audits/roadmap-audit-20261111/core.md",
-        "docs/benchmarks/kv-lsm-followup-20261110.md","docs/design/kv-lsm-storage-engine.md", "docs/operations/kv-lsm-migration.md", "docs/benchmarks/kv-lsm-capacity-20261110.md", "tests/SonnetDB.Core.Tests/Kv/KvLegacyMigrationTests.cs", "tests/SonnetDB.CrashTests/KvLsmMigrationCrashTests.cs", "docs/kv-atomic-contract.md", "docs/audits/kv-remote-closure-20260905.md", "docs/audits/nine-model-journey-matrix-20260919.json"],
+        "docs/benchmarks/kv-lsm-followup-20261110.md",
+        "docs/design/kv-lsm-storage-engine.md",
+        "docs/operations/kv-lsm-migration.md",
+        "docs/benchmarks/kv-lsm-capacity-20261110.md",
+        "tests/SonnetDB.Core.Tests/Kv/KvLegacyMigrationTests.cs",
+        "tests/SonnetDB.CrashTests/KvLsmMigrationCrashTests.cs",
+        "docs/kv-atomic-contract.md",
+        "docs/audits/kv-remote-closure-20260905.md",
+        "docs/audits/nine-model-journey-matrix-20260919.json"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Current source defaults to LSM with automatic legacy migration. K7 functional integration is implemented; MANIFEST v2 now prevents a real pre-K6 LSM reader/writer from bypassing generation v3 guards. Migration/rollback persistence boundaries, isolated space/partial-write/sync/unknown faults, complete values/versions/TTL/counts/indexes, pinned SST reclamation and real historical binary rejection are locally verified. KvWriteBufferManager remains a soft budget. Original-scale capacity, randomized crash scale, full physical write-amplification/cold-I/O/fsync/TTL/TRUNCATE measurements, fixed hardware and long runs remain separate gates. Historical performance gains, regressions and unknown failure causes are retained."
     },
     {
@@ -58,9 +257,41 @@
       "name": "JSON document store",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M21", "M24", "M25 #174", "M32", "M36 #326", "M43 GH-Issue #180"],
-      "entryPoints": ["src/SonnetDB.Core/Documents", "src/SonnetDB.Data/Documents", "src/SonnetDB/Endpoints"],
-      "evidence": ["docs/document-store.md", "docs/json-query-contract.md", "docs/benchmarks/m42-table-function-result-bounds.md", "tests/SonnetDB.Core.Tests/Sql/JsonFileMaterializationBudgetTests.cs", "tests/SonnetDB.Core.Tests/Sql/DocumentVectorMaterializationBudgetTests.cs", "docs/audits/sql-provider-closure-20260923.md", "tests/SonnetDB.Tests/RemoteJsonFunctionTests.cs", "docs/benchmarks/m42-document-result-bounds.md", "docs/benchmarks/m42-document-ttl-result-bounds.md", "tests/SonnetDB.Core.Tests/Sql/DocumentOrderByMaterializationBudgetTests.cs", "tests/SonnetDB.Core.Tests/Sql/DocumentSelectMaterializationBudgetTests.cs", "docs/document-mongodb-gap.json", "docs/audits/nine-model-capability-evidence-20260905.md"],
+      "roadmap": [
+        "M21",
+        "M24",
+        "M25 #174",
+        "M32",
+        "M36 #326",
+        "M43 GH-Issue #180"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Documents",
+        "src/SonnetDB.Data/Documents",
+        "src/SonnetDB/Endpoints"
+      ],
+      "evidence": [
+        "docs/document-store.md",
+        "docs/json-query-contract.md",
+        "docs/benchmarks/m42-table-function-result-bounds.md",
+        "tests/SonnetDB.Core.Tests/Sql/JsonFileMaterializationBudgetTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/DocumentVectorMaterializationBudgetTests.cs",
+        "docs/audits/sql-provider-closure-20260923.md",
+        "tests/SonnetDB.Tests/RemoteJsonFunctionTests.cs",
+        "docs/benchmarks/m42-document-result-bounds.md",
+        "docs/benchmarks/m42-document-ttl-result-bounds.md",
+        "tests/SonnetDB.Core.Tests/Sql/DocumentOrderByMaterializationBudgetTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/DocumentSelectMaterializationBudgetTests.cs",
+        "docs/document-mongodb-gap.json",
+        "docs/audits/nine-model-capability-evidence-20260905.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "The documented single-node subset and opt-in cumulative materialization admission for direct raw document SQL including TTL and single result-name ORDER BY are locally supported. Direct vector_search and JSON-file TVF cumulative materialization admission is also locally supported in its bounded scalar subset. Other multi-column blocking/search/nested document budget paths, overall heap limits, remote budget options, MongoDB wire compatibility and million/ten-million capacity remain outside this slice or unverified."
     },
     {
@@ -68,15 +299,35 @@
       "name": "Full-text search",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M23", "M24", "M35", "M36 #318", "M36 #319"],
-      "entryPoints": ["src/SonnetDB.Core/FullText", "src/SonnetDB.Data/FullText", "src/SonnetDB/Endpoints"],
+      "roadmap": [
+        "M23",
+        "M24",
+        "M35",
+        "M36 #318",
+        "M36 #319"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/FullText",
+        "src/SonnetDB.Data/FullText",
+        "src/SonnetDB/Endpoints"
+      ],
       "evidence": [
         "docs/audits/capability-code-stage-20261112.md",
         "docs/design/fulltext-complete-search-budgets.md",
         "tests/SonnetDB.Tests/FullTextConsumerParityTests.cs",
         "tests/SonnetDB.Tests/FullTextIndependentProcessTests.cs",
         "docs/audits/roadmap-audit-20261111/adversarial.md",
-        "docs/audits/roadmap-audit-20261111/ecosystem.md","docs/audits/nine-model-capability-evidence-20260905.md", "docs/audits/nine-model-journey-matrix-20260919.json"],
+        "docs/audits/roadmap-audit-20261111/ecosystem.md",
+        "docs/audits/nine-model-capability-evidence-20260905.md",
+        "docs/audits/nine-model-journey-matrix-20260919.json"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Embedded, Server and source remote SDK typed paths perform complete bounded filtering before scoring/sort/pagination, preserving exact TotalHits and full filtered-set facets. Shared time/work/total-response-byte budgets cover scanning/postings, sorting, facets, projection, source-generated JSON and transport; failures return no consumable partial result. Local 10003-document field parity, independent sort oracles and separate real Server/consumer processes are verified. Continuations read the current view rather than a cross-page snapshot. External remote hosts, a new public NuGet consumer, relevance quality, cross-request merge working sets and original-scale capacity remain separate gates."
     },
     {
@@ -84,9 +335,41 @@
       "name": "Vector search",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M13", "M23", "M27", "M35 #298", "M36 #320", "M36 #321", "M42", "M43 GH-Issue #186"],
-      "entryPoints": ["src/SonnetDB.Core/Vector", "src/SonnetDB.Data/VectorData", "src/SonnetDB/Endpoints"],
-      "evidence": ["docs/vector-lifecycle-preflight.md", "docs/m35-filtered-search-budgets.md", "docs/benchmarks/m42-measurement-knn-bounds.md", "docs/benchmarks/m42-table-function-result-bounds.md", "docs/audits/roadmap-parallel-next-20261003.md", "samples/SonnetDB.CdcStreamingJourney/SqlBudgetJourney.cs", "docs/audits/nine-model-gap-catalog-20260905.json", "tests/SonnetDB.Core.Tests/Query/KnnBoundedExecutionTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlKnnBoundedQueryTests.cs", "tests/SonnetDB.Core.Tests/Sql/SqlVectorParameterTests.cs", "tests/SonnetDB.Tests/RemoteVectorParameterTests.cs"],
+      "roadmap": [
+        "M13",
+        "M23",
+        "M27",
+        "M35 #298",
+        "M36 #320",
+        "M36 #321",
+        "M42",
+        "M43 GH-Issue #186"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Vector",
+        "src/SonnetDB.Data/VectorData",
+        "src/SonnetDB/Endpoints"
+      ],
+      "evidence": [
+        "docs/vector-lifecycle-preflight.md",
+        "docs/m35-filtered-search-budgets.md",
+        "docs/benchmarks/m42-measurement-knn-bounds.md",
+        "docs/benchmarks/m42-table-function-result-bounds.md",
+        "docs/audits/roadmap-parallel-next-20261003.md",
+        "samples/SonnetDB.CdcStreamingJourney/SqlBudgetJourney.cs",
+        "docs/audits/nine-model-gap-catalog-20260905.json",
+        "tests/SonnetDB.Core.Tests/Query/KnnBoundedExecutionTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlKnnBoundedQueryTests.cs",
+        "tests/SonnetDB.Core.Tests/Sql/SqlVectorParameterTests.cs",
+        "tests/SonnetDB.Tests/RemoteVectorParameterTests.cs"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Exact fallback, bounded Top-K, VECTOR parameter binding and REST/NDJSON float[] transport are locally implemented; Core 3/3 and Kestrel REST 2/2 pass. Remote Frame E2E, generic filtered ANN, Recall@K, quality and fixed-hardware evidence remain open."
     },
     {
@@ -94,9 +377,31 @@
       "name": "Object and content storage",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M24", "M29", "M35", "M36 #322", "M36 #323", "M42"],
-      "entryPoints": ["src/SonnetDB.Core/ObjectStorage", "src/SonnetDB.Data/ObjectStorage", "src/SonnetDB.Cli/ObjectTransferCommandRunner.cs"],
-      "evidence": ["docs/object-transfer-manager.md", "docs/audits/object-pagination-20260906.md", "docs/audits/object-transfer-validation-20260920.md"],
+      "roadmap": [
+        "M24",
+        "M29",
+        "M35",
+        "M36 #322",
+        "M36 #323",
+        "M42"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/ObjectStorage",
+        "src/SonnetDB.Data/ObjectStorage",
+        "src/SonnetDB.Cli/ObjectTransferCommandRunner.cs"
+      ],
+      "evidence": [
+        "docs/object-transfer-manager.md",
+        "docs/audits/object-pagination-20260906.md",
+        "docs/audits/object-transfer-validation-20260920.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Bucket, version, range, multipart and transfer contracts exist; fixed-hardware, large-file crash recovery and complete backup evidence remain open."
     },
     {
@@ -104,11 +409,32 @@
       "name": "Persistent log and message queue",
       "category": "native_model",
       "maturity": "partial",
-      "roadmap": ["M28", "M30", "M36 #324", "M36 #325", "M36 #326"],
-      "entryPoints": ["src/SonnetDB.Core/Mq", "src/SonnetDB.Data/Mq", "src/SonnetDB/Endpoints"],
+      "roadmap": [
+        "M28",
+        "M30",
+        "M36 #324",
+        "M36 #325",
+        "M36 #326"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Mq",
+        "src/SonnetDB.Data/Mq",
+        "src/SonnetDB/Endpoints"
+      ],
       "evidence": [
         "docs/sonnetmq-instance-recovery.md",
-        "docs/audits/roadmap-audit-20261111/core.md","docs/mq-high-level-client.md", "docs/audits/nine-model-capability-evidence-20260905.md", "docs/audits/nine-model-journey-matrix-20260919.json"],
+        "docs/audits/roadmap-audit-20261111/core.md",
+        "docs/mq-high-level-client.md",
+        "docs/audits/nine-model-capability-evidence-20260905.md",
+        "docs/audits/nine-model-journey-matrix-20260919.json"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Publish/batch/pull/ACK, replay, delivery governance, instance snapshots and offline snapshot/inspect/restore CLI are implemented. Defaults flush to the operating system without per-publish fsync. Database backup does not include instance MQ; coordinated recovery with database data, identities/configuration, external objects and derived state remains a separate gate. At-least-once delivery does not promise distributed transactions, arbitrary business exactly-once or physical power-loss acceptance."
     },
     {
@@ -116,9 +442,30 @@
       "name": "Native property graph",
       "category": "native_model",
       "maturity": "beta",
-      "roadmap": ["M36 #326", "M40", "M42"],
-      "entryPoints": ["src/SonnetDB.Core/Graphs", "src/SonnetDB.Data/Graphs", "src/SonnetDB/Endpoints"],
-      "evidence": ["docs/native-graph-database-roadmap.md", "docs/m40-graph-367-production-gate.md", "docs/benchmarks/m42-graph-result-bounds.md", "tests/SonnetDB.Core.Tests/Sql/GraphSelectMaterializationBudgetTests.cs", "docs/audits/nine-model-gap-catalog-20260905.json"],
+      "roadmap": [
+        "M36 #326",
+        "M40",
+        "M42"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Graphs",
+        "src/SonnetDB.Data/Graphs",
+        "src/SonnetDB/Endpoints"
+      ],
+      "evidence": [
+        "docs/native-graph-database-roadmap.md",
+        "docs/m40-graph-367-production-gate.md",
+        "docs/benchmarks/m42-graph-result-bounds.md",
+        "tests/SonnetDB.Core.Tests/Sql/GraphSelectMaterializationBudgetTests.cs",
+        "docs/audits/nine-model-gap-catalog-20260905.json"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Graph Beta also supports opt-in cumulative row/estimated-byte admission for direct native node/edge and fixed one-hop scalar SQL. Snapshot/pages and transient decode allocations remain independent; overall heap/first-row, external comparison, fixed hardware and long-run gates remain open."
     },
     {
@@ -126,9 +473,32 @@
       "name": "Spatial, geography and trajectory",
       "category": "cross_model",
       "maturity": "partial",
-      "roadmap": ["M15-M17", "M23 GH-Issue #193", "M30", "M34", "M43 #396"],
-      "entryPoints": ["src/SonnetDB.Core", "src/SonnetDB/Endpoints", "web/src"],
-      "evidence": ["docs/roadmap-total-milestone.md", "docs/relation-type-boundary.md", "docs/audits/sql-provider-closure-20260923.md", "tests/SonnetDB.Tests/RemoteRelationTypeBoundaryTests.cs", "docs/audits/nine-model-capability-evidence-20260905.md"],
+      "roadmap": [
+        "M15-M17",
+        "M23 GH-Issue #193",
+        "M30",
+        "M34",
+        "M43 #396"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core",
+        "src/SonnetDB/Endpoints",
+        "web/src"
+      ],
+      "evidence": [
+        "docs/roadmap-total-milestone.md",
+        "docs/relation-type-boundary.md",
+        "docs/audits/sql-provider-closure-20260923.md",
+        "tests/SonnetDB.Tests/RemoteRelationTypeBoundaryTests.cs",
+        "docs/audits/nine-model-capability-evidence-20260905.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Geospatial values and industrial entry points exist; cross-model permissions, scale and a complete real-device journey remain to be verified."
     },
     {
@@ -136,9 +506,56 @@
       "name": "Stream processing and subscriptions",
       "category": "platform_capability",
       "maturity": "partial",
-      "roadmap": ["M43 #391", "M43 #392", "M43 #393", "M43 #394", "M43 #395"],
-      "entryPoints": ["src/SonnetDB.Core/Streaming", "src/SonnetDB.Core/Mq", "src/SonnetDB/Endpoints"],
-      "evidence": ["docs/streaming-subscription-contract.md", "tests/SonnetDB.Core.Tests/Streaming/StreamingSubscriptionTests.cs", "tests/SonnetDB.Core.Tests/Streaming/StreamingSubscriptionCheckpointStoreTests.cs", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingSubscriptionTests.cs", "tests/SonnetDB.CrashTests/M43CrashReliabilityTests.cs", "docs/audits/m43-streaming-persistent-subscription-2026-09-30.md", "docs/m43-persistent-windows.md", "docs/m43-numeric-windows.md", "docs/m43-subscription-operations.md", "docs/m43-grouped-windows.md", "docs/m43-subscription-dead-letter.md", "docs/m43-sliding-window-contract.md", "docs/m43-streaming-dlq-operations.md", "docs/m43-streaming-task-catalog.md", "docs/m43-streaming-dispatcher.md", "docs/m43-cdc-streaming-bridge.md", "docs/audits/roadmap-parallel-next-20261002.md", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingSlidingWindowTests.cs", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingDeadLetterOperationsTests.cs", "tests/SonnetDB.Core.Tests/Audits/FileStreamingSlidingDeadLetterJourneyTests.cs", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingGroupedWindowTests.cs", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingDeadLetterTests.cs", "tests/SonnetDB.Core.Tests/Audits/FileStreamingGroupedDeadLetterJourneyTests.cs", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingNumericWindowTests.cs", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingSubscriptionOperationsTests.cs", "tests/SonnetDB.Core.Tests/Audits/FileStreamingOperationsWindowJourneyTests.cs", "tests/SonnetDB.Core.Tests/Streaming/FileStreamingWindowAggregatorTests.cs", "samples/SonnetDB.CdcStreamingJourney/README.md", "docs/roadmap-total-milestone.md"],
+      "roadmap": [
+        "M43 #391",
+        "M43 #392",
+        "M43 #393",
+        "M43 #394",
+        "M43 #395"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Streaming",
+        "src/SonnetDB.Core/Mq",
+        "src/SonnetDB/Endpoints"
+      ],
+      "evidence": [
+        "docs/streaming-subscription-contract.md",
+        "tests/SonnetDB.Core.Tests/Streaming/StreamingSubscriptionTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/StreamingSubscriptionCheckpointStoreTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingSubscriptionTests.cs",
+        "tests/SonnetDB.CrashTests/M43CrashReliabilityTests.cs",
+        "docs/audits/m43-streaming-persistent-subscription-2026-09-30.md",
+        "docs/m43-persistent-windows.md",
+        "docs/m43-numeric-windows.md",
+        "docs/m43-subscription-operations.md",
+        "docs/m43-grouped-windows.md",
+        "docs/m43-subscription-dead-letter.md",
+        "docs/m43-sliding-window-contract.md",
+        "docs/m43-streaming-dlq-operations.md",
+        "docs/m43-streaming-task-catalog.md",
+        "docs/m43-streaming-dispatcher.md",
+        "docs/m43-cdc-streaming-bridge.md",
+        "docs/audits/roadmap-parallel-next-20261002.md",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingSlidingWindowTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingDeadLetterOperationsTests.cs",
+        "tests/SonnetDB.Core.Tests/Audits/FileStreamingSlidingDeadLetterJourneyTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingGroupedWindowTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingDeadLetterTests.cs",
+        "tests/SonnetDB.Core.Tests/Audits/FileStreamingGroupedDeadLetterJourneyTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingNumericWindowTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingSubscriptionOperationsTests.cs",
+        "tests/SonnetDB.Core.Tests/Audits/FileStreamingOperationsWindowJourneyTests.cs",
+        "tests/SonnetDB.Core.Tests/Streaming/FileStreamingWindowAggregatorTests.cs",
+        "samples/SonnetDB.CdcStreamingJourney/README.md",
+        "docs/roadmap-total-milestone.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "A bounded local file subscription persists events, watermark, in-flight delivery, pause, conditional retry and explicit exhausted-batch DLQ quarantine with recoverable checkpoint coordination. Persistent UTC tumbling and bounded-overlap sliding COUNT and exact decimal numeric windows also support opt-in Ordinal string grouping, bounded groups/results and composite-cursor pagination while preserving legacy states. Local composed checks reconcile commit-before-ACK replay and explicit new window baselines after quarantine; existing windows reject skipped checkpoints. DLQ replay persists a stable consumer replay identity and conditionally deletes completed records without reusing sequence numbers. Local composed checks cover replay recovery and sliding commit-before-ACK deduplication. Persistent session COUNT and task catalogs, bounded automatic delivery with non-overlapping timed-out handlers, and dedicated single-partition CDC-to-stream outbox/receipt recovery are locally implemented. Unknown target publication after premature consumer reclamation fails closed for manual recovery handoff. Business side-effect transactions, remote parity, field recovery and distributed semantics remain open."
     },
     {
@@ -146,9 +563,41 @@
       "name": "CDC, edge synchronization and replication",
       "category": "platform_capability",
       "maturity": "partial",
-      "roadmap": ["M43 #385", "M43 #386", "M43 #387", "M43 #388", "M43 #389", "M43 #390"],
-      "entryPoints": ["src/SonnetDB.Core/Cdc", "src/SonnetDB.Core", "src/SonnetDB/Endpoints"],
-      "evidence": ["docs/cdc-contract.md", "docs/m43-cdc-streaming-bridge.md", "tests/SonnetDB.Core.Tests/Cdc/CdcStreamingBridgeTests.cs", "tests/SonnetDB.Core.Tests/Cdc/CdcEventCodecTests.cs", "tests/SonnetDB.Core.Tests/Cdc/CdcEventSpoolTests.cs", "tests/SonnetDB.Core.Tests/Cdc/CdcSnapshotReplicaTests.cs", "tests/SonnetDB.CrashTests/M43CrashReliabilityTests.cs", "docs/audits/m43-cdc-snapshot-20260930.md", "docs/m43-local-cdc-topology.md", "tests/SonnetDB.Core.Tests/Cdc/CdcLocalReplicaTopologyTests.cs", "samples/SonnetDB.CdcStreamingJourney/README.md", "docs/roadmap-total-milestone.md", "docs/sql-reference.md"],
+      "roadmap": [
+        "M43 #385",
+        "M43 #386",
+        "M43 #387",
+        "M43 #388",
+        "M43 #389",
+        "M43 #390"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Core/Cdc",
+        "src/SonnetDB.Core",
+        "src/SonnetDB/Endpoints"
+      ],
+      "evidence": [
+        "docs/cdc-contract.md",
+        "docs/m43-cdc-streaming-bridge.md",
+        "tests/SonnetDB.Core.Tests/Cdc/CdcStreamingBridgeTests.cs",
+        "tests/SonnetDB.Core.Tests/Cdc/CdcEventCodecTests.cs",
+        "tests/SonnetDB.Core.Tests/Cdc/CdcEventSpoolTests.cs",
+        "tests/SonnetDB.Core.Tests/Cdc/CdcSnapshotReplicaTests.cs",
+        "tests/SonnetDB.CrashTests/M43CrashReliabilityTests.cs",
+        "docs/audits/m43-cdc-snapshot-20260930.md",
+        "docs/m43-local-cdc-topology.md",
+        "tests/SonnetDB.Core.Tests/Cdc/CdcLocalReplicaTopologyTests.cs",
+        "samples/SonnetDB.CdcStreamingJourney/README.md",
+        "docs/roadmap-total-milestone.md",
+        "docs/sql-reference.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Versioned codec/spool, real document change-feed capture, fixed read views and snapshot replicas support local resume; an explicit bounded topology fairly advances up to 64 independently committed partitions. A dedicated single-partition outbox/target-receipt bridge now persists delivery proof before source ACK. Callers must restore pending bridge intents before consumption and supply correctly sourced dedicated spools. Cross-directory business and cross-partition transactions, remote transport, offline synchronization, conflict/schema policy, client routes and field evidence remain open."
     },
     {
@@ -156,9 +605,38 @@
       "name": "Multimodal AI and RAG",
       "category": "platform_capability",
       "maturity": "partial",
-      "roadmap": ["M14", "M27 #184", "M27 #185", "M27 #187", "M27 #340", "M35 #302", "M35 #303", "M35 #304", "M35 #305"],
-      "entryPoints": ["src/SonnetDB.Cli/RagCommandRunner.cs", "src/SonnetDB.Core", "src/SonnetDB/Endpoints", "src/SonnetDB.Studio/StudioCopilotBroker.cs", "web/src/copilot/studioNative.ts"],
-      "evidence": ["docs/studio-copilot-contract.md", "docs/audits/m27-studio-native-closure-20260923.md", "docs/benchmarks/m27-provider-model-profile.md", "docs/rag-ingestion-core.md", "docs/rag-search-fusion.md"],
+      "roadmap": [
+        "M14",
+        "M27 #184",
+        "M27 #185",
+        "M27 #187",
+        "M27 #340",
+        "M35 #302",
+        "M35 #303",
+        "M35 #304",
+        "M35 #305"
+      ],
+      "entryPoints": [
+        "src/SonnetDB.Cli/RagCommandRunner.cs",
+        "src/SonnetDB.Core",
+        "src/SonnetDB/Endpoints",
+        "src/SonnetDB.Studio/StudioCopilotBroker.cs",
+        "web/src/copilot/studioNative.ts"
+      ],
+      "evidence": [
+        "docs/studio-copilot-contract.md",
+        "docs/audits/m27-studio-native-closure-20260923.md",
+        "docs/benchmarks/m27-provider-model-profile.md",
+        "docs/rag-ingestion-core.md",
+        "docs/rag-search-fusion.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Provider, Copilot, image search and durable RAG contracts exist. BrowserDirect OAuth and StudioNative host-held credentials/chat have verified local contracts; real-model quality/cost, deployed dual-network journeys, live multi-instance takeover and field recovery evidence remain open."
     },
     {
@@ -166,12 +644,55 @@
       "name": "Governance, backup, recovery, observability and security",
       "category": "platform_capability",
       "maturity": "partial",
-      "roadmap": ["M8", "M17", "M19", "M20", "M27", "M29", "M39", "MM9", "M41", "M42", "M43 #397"],
-      "entryPoints": ["src/SonnetDB/Endpoints", "src/SonnetDB.Core", "src/SonnetDB.Cli"],
+      "roadmap": [
+        "M8",
+        "M17",
+        "M19",
+        "M20",
+        "M27",
+        "M29",
+        "M39",
+        "MM9",
+        "M41",
+        "M42",
+        "M43 #397"
+      ],
+      "entryPoints": [
+        "src/SonnetDB/Endpoints",
+        "src/SonnetDB.Core",
+        "src/SonnetDB.Cli"
+      ],
       "evidence": [
         "docs/audits/roadmap-audit-20261111/README.md",
-        "docs/audits/roadmap-audit-20261111/remote-snapshot.json","docs/backup-restore.md", "docs/audits/2026-09-05_project-SonnetDB-report.md", "docs/audits/changelog-verification-20260905.md", "docs/m43-release-evidence.md", "eng/verify-m43-release-evidence.ps1", "eng/test-m43-release-evidence.ps1", "docs/ecosystem-directory-dossier.md", "docs/ecosystem-reproduction-index.md"],
+        "docs/audits/roadmap-audit-20261111/remote-snapshot.json",
+        "docs/backup-restore.md",
+        "docs/audits/2026-09-05_project-SonnetDB-report.md",
+        "docs/audits/changelog-verification-20260905.md",
+        "docs/m43-release-evidence.md",
+        "eng/verify-m43-release-evidence.ps1",
+        "eng/test-m43-release-evidence.ps1",
+        "docs/ecosystem-directory-dossier.md",
+        "docs/ecosystem-reproduction-index.md"
+      ],
+      "evidenceStatus": {
+        "code": "PASS",
+        "automated": "UNKNOWN",
+        "runtime": "NOT_RUN",
+        "release": "NOT_RUN",
+        "field": "NOT_RUN"
+      },
       "boundary": "Authentication, per-database authorization, audit, health, metrics, local budgets and database backup are implemented. SQL admission, Frame/MCP response budgets and KV soft write-buffer limits have separate scopes and do not establish a hard process-wide resource ceiling. Full instance recovery must explicitly include database data, instance MQ, identity/configuration, external objects and applicable derived state. Cross-architecture release, clean installation, physical power loss and long-run acceptance remain separate from source and CI evidence."
     }
-  ]
+  ],
+  "workingTree": {
+    "state": "dirty",
+    "digest": "f00477965da1fc08aaab7d7700834c7853475896750216720d8c0951229e9bf7",
+    "trackedChanges": 40,
+    "untrackedChanges": 17
+  },
+  "evidenceFreshness": {
+    "status": "UNKNOWN",
+    "asOfUtc": "2026-12-14T03:44:05Z",
+    "policy": "No automatic expiry policy is configured."
+  }
 }

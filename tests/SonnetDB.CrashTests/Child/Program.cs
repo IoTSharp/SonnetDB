@@ -28,6 +28,10 @@ Directory.CreateDirectory(root);
 
 switch (scenario)
 {
+    case "ack_kv" or "ack_object" or "ack_vector" or "ack_fulltext":
+        await AcknowledgedModelCrashScenario.RunAsync(scenario, MakeSqlCrashOptions(root),
+            () => WriteCrashReady(readyFile, scenario));
+        return 0;
     case var atomicTsdb when atomicTsdb.StartsWith("atomic_point_tsdb_", StringComparison.Ordinal):
         AtomicPointTsdbCrashScenario.Run(root, readyFile, scenario["atomic_point_tsdb_".Length..]);
         return 0;
@@ -430,14 +434,19 @@ static void RunKillDuringFsync(string root, string readyFile)
         Compaction = new CompactionPolicy { Enabled = false },
     });
 
-    File.WriteAllText(readyFile, "ready");
-
-    long timestamp = 1_000;
-    while (true)
+    // 父进程只能在首条同步写已确认后强杀。后续写保持并发窗口，不依赖首次 JIT 或磁盘耗时。
+    db.Write(MakePoint("fsync", 1_000, "kill9", 1_000));
+    WriteCrashReady(readyFile, "first-sync-ack");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    for (long timestamp = 1_001; timestamp <= 11_000; timestamp++)
     {
+        deadline.Token.ThrowIfCancellationRequested();
         db.Write(MakePoint("fsync", timestamp, "kill9", timestamp));
-        timestamp++;
+        if (timestamp % 16 == 0)
+            Thread.Sleep(1);
     }
+    deadline.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(15));
+    throw new TimeoutException("父进程未在期限内终止同步写入子进程。");
 }
 
 static void RunKillMidCompaction(string root, string readyFile)

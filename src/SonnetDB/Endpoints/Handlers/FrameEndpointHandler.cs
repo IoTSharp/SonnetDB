@@ -484,7 +484,7 @@ internal static partial class FrameEndpointHandler
             long queueStartedTimestamp = Stopwatch.GetTimestamp();
             using var admissionLease = await ctx.RequestServices
                 .GetRequiredService<SqlHttpRequestAdmission>()
-                .AcquireAsync(request.Db, ctx.RequestAborted)
+                .AcquireAsync(request.Db, ctx.RequestAborted, payload.Length)
                 .ConfigureAwait(false);
             queueWaitMs = Stopwatch.GetElapsedTime(queueStartedTimestamp).TotalMilliseconds;
             if (!admissionLease.IsAcquired)
@@ -820,7 +820,7 @@ internal static partial class FrameEndpointHandler
 
             using var admissionLease = await ctx.RequestServices
                 .GetRequiredService<SqlHttpRequestAdmission>()
-                .AcquireAsync(request.Db, ctx.RequestAborted)
+                .AcquireAsync(request.Db, ctx.RequestAborted, payload.Length)
                 .ConfigureAwait(false);
             if (!admissionLease.IsAcquired)
             {

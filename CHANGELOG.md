@@ -7,6 +7,24 @@
 
 ## [Unreleased]
 
+### 综合能力审计与文档
+
+- 新增 [2026-12 全仓能力、事实与路线综合审计](docs/audits/comprehensive-capability-audit-20261213.md)。审计以 `main@75d297297a375a32c04e74c72eba698e49734730` 为源码基线，区分九种原生模型与五项跨模型平台能力，并逐项记录源码、自动化、真实服务、公开发行物和环境证据边界。
+- 修订 ROADMAP 的当前核对锚点和跨里程碑顺序。新增 G0～G14 的事实索引、核心恢复、资源预算、模型性能、生态、UI、AI 和环境资格依赖，保留原有 M42～M51 编号及独立验收合同。
+- README、README.en、管理工具、数据模型、向量搜索和 Frame 协议文档补充 `partial`/`beta`、S3 风格子集、SonnetMQ 独立恢复域、Vector 质量门禁和管理台历史 fixture 边界。未把页面、类名或局部测试扩大为生产能力。
+- 当前审计没有提交、推送、部署、重启、生产配置变更、数据库迁移或对外发布。既有两个外部子模块指针修改保持不动。
+- 新增 G0 证据索引生成与校验入口 `eng/update-fourteen-capability-index.ps1`、`eng/validate-fourteen-capability-index.ps1`，增加 source commit、生成时间、code/automated/runtime/release/field 五层状态。新增 G1 [恢复证据账本](docs/design/recovery-evidence-ledger.md)、`eng/validate-recovery-evidence-ledger.ps1` 和对应合同测试。
+- 新增 [运行与现场证据对账](docs/audits/runtime-field-evidence-20261213.md)。IoTSharp Online 当前公网只读健康与 metrics 为 PASS 但对应历史候选，内网 194 当前可达性 UNKNOWN，延安路流水线和 Uixe 站点只对指定版本/窗口 PASS，非现场执法整体仍保留业务全覆盖缺口。
+- G2 H01 新增三轮基线波动复算和异常报告拒绝测试。复核历史 quick 和 local 共 624 条请求，正式性能门槛仍为 `NOT_READY`。
+- G2 H02 为 REST、Frame SQL 与存储过程增加每库等待字节配置 `SqlHttpAdmission.QueueByteLimit`。默认 0 保留旧策略。启用后长度未知或超过剩余额度的请求仅允许立即取得许可。修正异常、取消、队列满和等待超时分类。[配置说明](docs/troubleshooting.md#sql-请求过载保护)
+- G1 账本支持固定的 Reopen、Core、Crash 筛选与导入。增加九模型重开计量、逐项 TRX 读回和汇总校验。补充 KV、对象、全文、向量确认写后强杀和再次写入的回归，修正时序强杀夹具在首条同步写之前发出就绪信号的问题。
+- 更正木垒与内网 194 路由归属。木垒直连认证查询读回 0 个备份任务，备份关闭且缺少目标挂载，日备份约定 FAIL。最新可恢复点未知，未变更现场。[只读核验](docs/audits/runtime-field-evidence-20261213.md)
+- 重新校验 15 份历史 CrashTests 分片。148 个通过结果对应 139 个不同测试名，保留原合跑超时与文件锁失败。
+- 独立本机托管 Server 使用临时合成数据完成九模型 MCP 调用、输入预算和只读拒绝检查。该回执仅覆盖当前本机构建。
+- 新增 [2026-12-14 全面审计续接记录](docs/audits/comprehensive-capability-audit-continuation-20261214.md)，保存 G0/G1/G2 对账、CrashTests 有界分片、原始合跑边界和木垒现场复核的分层状态。
+- 上轮 26 条取消、超时和未知结果回归单独记录。线上 Demo 当前 Server 与 Core 的 revision 均为 `c42e7044`，与工作树基线不同，ready 为 `Degraded`。
+- G0 能力索引补充 dirty working tree 摘要和 `evidenceFreshness` 合同。当前工作树状态和摘要可复算，证据新鲜度明确保持 `UNKNOWN`，没有配置自动过期策略。索引验证器、更新器和对应合同测试通过。
+
 ### 路线与验证
 
 - M42-H01 Server 探针扩展为六个有界 REST 对照场景，覆盖同键准入、同键、同表异键、同库跨表、跨库及混合读写。单条 REST `UPDATE` 的慢查询诊断增加 parse、bind、execute、response 阶段耗时，诊断发布耗时保持显式 `null`。本机 quick 6/6 场景 48/48 请求、local 6/6 场景 192/192 请求通过，性能阈值仍为 `NOT_READY`。
@@ -14,7 +32,7 @@
 - 发布文档的最终包清单补充 5.2.0 起的 `SonnetDB.Quartz` 包，并将对应 NuGet 数量写为十一包。
 - M42-H01 增加 `--m42-hot-write-server`，通过本机 Kestrel REST 同键更新采集逐请求终态、准入排队、锁等待和 WAL 同步，并独立读回最终值。
 - KV-LSM 容量报告 schema 升至 1.4，增加成功提交的 MANIFEST 与完成切换的 CURRENT 会话字节。计量覆盖追加与滚动，重开归零。
-- 路线图按 `main@e48f48d9` 重新核对实现状态。已交付的排序、分批迁移、关系统计聚合、KV 旧格式拒绝、M20 scheduled 观察、VS Code 0.4.2、KV 有序快照、在线索引和图片索引切片已补回对应条目。固定硬件、物理掉电、现场、安装、公开 Catalog 和 168 小时长稳统一登记在 ENV-00～ENV-06，不阻断普通代码切片。
+- 历史路线核对曾以 `main@e48f48d9` 为基线，记录了排序、分批迁移、关系统计聚合、KV 旧格式拒绝、M20 scheduled 观察、VS Code 0.4.2、KV 有序快照、在线索引和图片索引切片。当前核对以 `main@75d297297a375a32c04e74c72eba698e49734730` 和 [2026-12 全仓综合审计](docs/audits/comprehensive-capability-audit-20261213.md) 为准。固定硬件、物理掉电、现场、安装、公开 Catalog 和 168 小时长稳统一登记在 ENV-00～ENV-06，不阻断普通代码切片。
 - 新增 M42-H01 关系热点写基准入口，使用生产 `SqlExecutor` 覆盖同键、同表异键、同库跨表、跨库和混合读写，输出逐请求结果账本、最终行对账、SQL 锁/WAL 指标、资源采样和 `NOT_READY` 阈值清单。首轮本机基线已完成，最终性能门槛和 Server/固定硬件资格仍独立验收。
 - KV-LSM 容量报告新增当前会话成功追加 WAL 记录的累计字节字段，报告 schema 升至 1.3。普通 mutation 和范围删除、取消后的已追加记录、轮转前后和重开归零均有定向回归。该字段与 SST、MANIFEST、CURRENT、设备 I/O 及完整写放大保持分层，不关闭 G3 原规模门禁。
 

@@ -16,8 +16,12 @@ public sealed class DocumentVectorIndexTests : IDisposable
 {
     private readonly string _root;
 
-    public DocumentVectorIndexTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    /// <summary>创建独占测试目录并接收本次运行的输出通道。</summary>
+    public DocumentVectorIndexTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _root = Path.Combine(Path.GetTempPath(), "sndb-doc-vector-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
     }
@@ -210,6 +214,7 @@ public sealed class DocumentVectorIndexTests : IDisposable
             before = store.SearchVector(store.Schema.VectorIndexes.Single(), query, 3);
         }
 
+        var measurement = RecoveryMeasurement.Begin(_root);
         using (var reopened = Open())
         {
             var store = reopened.Documents.Open("docs");
@@ -217,6 +222,7 @@ public sealed class DocumentVectorIndexTests : IDisposable
             Assert.Equal(3, store.GetVectorIndexedCount(index));
             var after = store.SearchVector(index, query, 3);
             Assert.Equal(before.Select(h => h.Id), after.Select(h => h.Id));
+            measurement?.Report(_output);
         }
     }
 

@@ -133,6 +133,7 @@ internal static class ServerOptionsBinder
             options.SqlHttpAdmission.QueueLimit,
             0,
             4096);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.SqlHttpAdmission.QueueByteLimit);
         options.SqlHttpAdmission.QueueTimeoutMilliseconds = Math.Clamp(
             options.SqlHttpAdmission.QueueTimeoutMilliseconds,
             1,

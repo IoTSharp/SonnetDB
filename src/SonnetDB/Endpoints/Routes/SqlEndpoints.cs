@@ -455,7 +455,11 @@ internal static partial class SonnetDbEndpoints
         RateLimitLease lease;
         try
         {
-            lease = await admission.AcquireAsync(database, ctx.RequestAborted).ConfigureAwait(false);
+            lease = await admission.AcquireAsync(
+                database,
+                ctx.RequestAborted,
+                ctx.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == false
+                    ? 0L : ctx.Request.ContentLength).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
         {
