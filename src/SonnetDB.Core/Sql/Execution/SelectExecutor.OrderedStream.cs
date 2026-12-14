@@ -125,7 +125,15 @@ internal static partial class SelectExecutor
                 || (remaining is null && resources.Options.BlockingOperatorMemoryLimitBytes is not null);
             SqlExecutionTelemetry.RecordAccessPath(needsSorter ? "measurement_time_sort" : "measurement_time_merge");
             IEnumerable<IReadOnlyList<object?>> rows;
-            if (needsSorter)
+            if (fields.Length > MaxOrderedPointCursors && !HasProjectionKind(projections, ProjectionKind.Field))
+            {
+                // 直接排序跨批时间键。嵌套两个外排算子可能同时争用超预算归并许可。
+                var direction = descending ? QueryDirection.Descending : QueryDirection.Ascending;
+                long prefix = remaining is long count ? SqlPagination.SaturatingAdd(offset, count) : long.MaxValue;
+                rows = EnumerateWideTimeline(tsdb, series, fields, where.TimeRange, direction, readView, prefix)
+                    .Select(key => ProjectRawRow(projections, series[key.SeriesIndex], key.Timestamp, null));
+            }
+            else if (needsSorter)
             {
                 var candidates = EnumerateNaturalRawRows(tsdb, schema, projections, series, where.TimeRange, readView, fields)
                     .Select(static row => row.Values);
@@ -162,6 +170,45 @@ internal static partial class SelectExecutor
                 if (remaining is not null && --remaining == 0)
                     yield break;
             }
+        }
+    }
+
+    /// <summary>
+    /// 宽表的时间轴按字段分批。批内堆归并去重，批间按时间和目录中的序列次序排序，
+    /// 只让紧凑键进入 SQL 内存及外排预算。相同时刻的不同序列仍各占一行。
+    /// </summary>
+    private static IEnumerable<(long Timestamp, int SeriesIndex)> EnumerateWideTimeline(
+        Tsdb tsdb, IReadOnlyList<SeriesEntry> series, IReadOnlyList<string> fields, TimeRange range,
+        QueryDirection direction, QueryEngine.MeasurementReadView? readView, long prefix = long.MaxValue)
+    {
+        IEnumerable<(long SortTimestamp, int SeriesIndex)> ReadBatches()
+        {
+            for (int i = 0; i < series.Count; i++)
+            {
+                foreach (var batch in fields.Chunk(MaxOrderedPointCursors))
+                {
+                    SqlExecutor.ThrowIfCancellationRequested();
+                    var streams = batch.Select(field =>
+                        QueryPointsStream(tsdb, series[i].Id, field, range, direction, readView));
+                    // 批内已有 prefix 个不同的时刻时，后续时刻不可能进入全局前缀。
+                    foreach (long timestamp in EnumerateDistinctTimestamps(streams, direction).Take(prefix))
+                        yield return RawRowPriority(timestamp, i, direction);
+                }
+            }
+        }
+
+        var codec = new SqlSpillCodec<(long SortTimestamp, int SeriesIndex)>(
+            static key => [key.SortTimestamp, key.SeriesIndex],
+            static row => ((long)row[0]!, (int)row[1]!));
+        (long SortTimestamp, int SeriesIndex)? previous = null;
+        var comparer = Comparer<(long SortTimestamp, int SeriesIndex)>.Default;
+        foreach (var key in SqlSpillSorter.Order(ReadBatches(), comparer, codec))
+        {
+            SqlExecutor.ThrowIfCancellationRequested();
+            if (previous == key)
+                continue;
+            previous = key;
+            yield return (direction == QueryDirection.Descending ? ~key.SortTimestamp : key.SortTimestamp, key.SeriesIndex);
         }
     }
 

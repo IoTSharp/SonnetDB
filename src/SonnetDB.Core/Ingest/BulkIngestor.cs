@@ -120,7 +120,8 @@ public static class BulkIngestor
                     if (!reader.TryRead(out point))
                         break;
                 }
-                catch (BulkIngestException) when (errorPolicy == BulkErrorPolicy.Skip)
+                catch (BulkIngestException) when (errorPolicy == BulkErrorPolicy.Skip
+                    && reader is not JsonPointsReader { CanSkipFailedPoint: false })
                 {
                     skipped++;
                     continue;

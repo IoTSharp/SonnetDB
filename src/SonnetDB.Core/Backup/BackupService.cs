@@ -603,6 +603,7 @@ public sealed class BackupService
         BackupModelScope? category = relativePath switch
         {
             _ when IsUnderDirectory(relativePath, TsdbPaths.SegmentsDirName)
+                || IsUnderDirectory(relativePath, MeasurementReceipt.DirectoryName)
                 || IsUnderDirectory(relativePath, TsdbPaths.WalDirName)
                 || IsUnderDirectory(relativePath, TsdbPaths.GenerationsDirName)
                 || Path.GetFileName(relativePath).Equals(TsdbPaths.MeasurementSchemaFileName, StringComparison.OrdinalIgnoreCase)
@@ -623,6 +624,10 @@ public sealed class BackupService
     /// <summary>按可识别的磁盘目录筛选关系表、文档、KV 和对象资源。</summary>
     private static bool MatchesSelectedResource(string relativePath, BackupScopeInfo scope)
     {
+        // 回执按库绑定，限定 measurement 的备份不能带出未选择目标的批次身份。
+        if (scope.Measurements.Count != 0 && IsUnderDirectory(relativePath, MeasurementReceipt.DirectoryName))
+            return false;
+
         if (scope.Tables.Count != 0 && IsUnderDirectory(relativePath, TsdbPaths.TablesDirName + "/rowstore"))
         {
             string[] segments = relativePath[(TsdbPaths.TablesDirName.Length + "/rowstore/".Length)..]

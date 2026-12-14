@@ -23,6 +23,18 @@ internal static partial class SonnetDbEndpoints
         var registry = app.Services.GetRequiredService<TsdbRegistry>();
         var grants = app.Services.GetRequiredService<GrantsStore>();
         var metrics = app.Services.GetRequiredService<ServerMetrics>();
+        var admission = new ReceiptAdmission(app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ServerOptions>>().Value);
+
+        app.MapMethods("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}", ["POST", "GET"],
+            async (HttpContext ctx, string db, string m, string batchId) =>
+            {
+                if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
+                    return;
+                var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
+                if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Write).ConfigureAwait(false))
+                    return;
+                await MeasurementReceiptHandler.HandleAsync(ctx, tsdb, m, batchId, metrics, admission).ConfigureAwait(false);
+            });
 
         app.MapGet("/v1/db/{db}/geo/{measurement}/trajectory", async (HttpContext ctx, string db, string measurement) =>
         {

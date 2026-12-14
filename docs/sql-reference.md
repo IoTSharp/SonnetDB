@@ -1442,6 +1442,8 @@ SELECT 1 AS ok FROM cpu LIMIT 1
 
 - `SELECT *` 会展开为 `time + 所有 tag 列 + 所有 field 列`。
 - 当查询只读取 `time`、TAG 或常量，且过滤、排序和表达式均不依赖 FIELD 时，每个 series 合并所有可见 FIELD 的时间戳，同一时刻只出一行。不同 series 在同一时刻各自出行。排序和分页作用于合并后的行。单字段 measurement 使用 KeepAll 并保留同一时刻的重复点时，`count(*)` 快路径可能按物理点数计数。
+- 上述无 FIELD 依赖的原始时间轴在超过 32 个字段时分批读取，跨批按时间和序列去重。查询可使用 SQL 排序内存及临时文件预算，预算耗尽时会报错。显式 FIELD 投影和聚合不承诺同样的读取器上限。
+- 嵌入式 `Tsdb.GetLatestPoints(seriesId, fieldNames, range, cancellationToken)` 在一个读视图中分别返回每个字段的最新可见时间戳和值。时间范围两端都包含，字段按原名精确去重，无数据的字段省略。去重前数量受 `MaxColumnsPerMeasurement` 限制。同一字段在最大时间戳并列时取原始降序点流中最后一个并列点，跨段顺序不代表全局提交顺序。这个方法没有增加 SQL 语法。
 - 例如同一 series 在 100 毫秒仅写入 `usage`，在 200 毫秒仅写入 `temp`。`SELECT time FROM cpu` 会返回两个时刻，`SELECT time, usage FROM cpu` 仍只返回 100 毫秒。仅查时间时需读取各字段的时间轴，宽表查询建议限定时间范围和标签。
 - 支持字面量投影（如 `SELECT 1 ... LIMIT 1`），会按匹配到的时间轴返回常量列。
 - 当某个时间点缺少某个 field 时，结果列会返回 `NULL`。

@@ -43,6 +43,92 @@ public sealed class SharedLsmTableTransactionTests(Xunit.Abstractions.ITestOutpu
         Assert.Equal("after", Scalar(reopened, "SELECT code FROM b WHERE id=2"));
     }
 
+    /// <summary>多行共享同一索引值时保留全部主键，覆盖列和普通索引按同一批记录发布及重开。</summary>
+    [Fact]
+    public void InsertEncoding_NonUniqueIndexesShareOnePublicationAndReopen()
+    {
+        using (var db = Open())
+        {
+            SqlExecutor.ExecuteScript(db, """
+                CREATE TABLE items(id INT, code STRING, rank INT, label STRING, PRIMARY KEY(id));
+                CREATE INDEX ix_code ON items(code);
+                CREATE INDEX ix_window ON items(code, rank DESC) INCLUDE(label);
+                """);
+            var table = db.Tables.Open("items");
+            var engine = table.SharedStore!.Engine;
+            long before = engine.LastSequence;
+            var stages = new List<bool>();
+            table.InsertEncodingTestHook = reused =>
+            {
+                stages.Add(reused);
+                Assert.Equal(reused, Monitor.IsEntered(table.SynchronizationRoot));
+                Assert.Equal(reused, db.Tables.RowLocks.Inspect().Held > 0);
+            };
+            SqlExecutor.Execute(db, """
+                INSERT INTO items(id,code,rank,label) VALUES
+                (1,'same',1,'lower'),(2,'same',2,NULL),(3,'same',2,'tied'),(4,NULL,0,'other')
+                """);
+            Assert.Equal([false, true], stages);
+            Assert.Equal(before + 1, engine.LastSequence);
+            Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+            AssertIndexes(table);
+        }
+        using var reopened = Open();
+        AssertIndexes(reopened.Tables.Open("items"));
+
+        static void AssertIndexes(TableStore table)
+        {
+            Assert.Equal(4, table.RowCount);
+            var code = table.Schema.TryGetIndex("ix_code")!;
+            Assert.Equal([1L, 2L, 3L], table.GetByIndex(code, ["same"]).Select(row => (long)row.Values[0]!));
+            Assert.Equal(4L, Assert.Single(table.GetByIndex(code, [null])).Values[0]);
+            var window = table.Schema.TryGetIndex("ix_window")!;
+            Assert.Equal(new object?[] { null, "tied", "lower" },
+                table.EnumerateCoveredIndex(window, ["same"]).Select(row => row.Values[3]));
+        }
+    }
+
+    /// <summary>准备后同一主键被写入，旧主行及其索引不得进入 WAL，整批按现有约束拒绝。</summary>
+    [Fact]
+    public void InsertEncoding_ConcurrentPrimaryKeyCollisionDiscardsAllIndexEntries()
+    {
+        using var db = Open();
+        CreateTables(db);
+        var table = db.Tables.Open("a");
+        var engine = table.SharedStore!.Engine;
+        long before = engine.LastSequence;
+        var stages = new List<bool>();
+        table.InsertEncodingTestHook = stages.Add;
+        table.InsertBatchPreparedTestHook = () => table.Insert([2L, "winner"]);
+        var error = Assert.Throws<TableConstraintException>(() => SqlExecutor.Execute(db,
+            "INSERT INTO a(id,code) VALUES(1,'stale'),(2,'stale')"));
+        Assert.Equal(TableConstraintException.UniqueViolation, error.ErrorCode);
+        Assert.Equal([false], stages);
+        Assert.Equal(before + 1, engine.LastSequence);
+        Assert.Equal(1, table.RowCount);
+        var index = table.Schema.TryGetIndex("ix_code")!;
+        Assert.Empty(table.EnumerateCoveredIndex(index, ["stale"]));
+        Assert.Equal(2L, Assert.Single(table.GetByIndex(index, ["winner"])).Values[0]);
+        Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+    }
+
+    /// <summary>任一唯一二级索引均要求原路径校验整批，冲突后仍可重试。</summary>
+    [Fact]
+    public void InsertEncoding_UniqueIndexKeepsBatchConflictDetection()
+    {
+        using var db = Open();
+        CreateTables(db);
+        SqlExecutor.Execute(db, "CREATE UNIQUE INDEX ux_code ON b(code)");
+        var table = db.Tables.Open("b");
+        table.InsertBatchPreparedTestHook = () => throw new InvalidOperationException("唯一索引不能提前准备。");
+        var error = Assert.Throws<TableConstraintException>(() => SqlExecutor.Execute(db,
+            "INSERT INTO b(id,code) VALUES(1,'same'),(2,'same')"));
+        Assert.Equal(TableConstraintException.UniqueViolation, error.ErrorCode);
+        Assert.Equal(0, table.RowCount);
+        SqlExecutor.Execute(db, "INSERT INTO b(id,code) VALUES(1,'same'),(2,'other')");
+        Assert.Equal(2, table.RowCount);
+    }
+
     /// <summary>主行完成编码后同表有新提交，丢弃旧批次并在原逻辑中重新检查。</summary>
     [Fact]
     public void InsertEncoding_ConcurrentWriteDiscardsEarlierEncoding()

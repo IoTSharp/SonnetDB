@@ -1387,7 +1387,7 @@ public sealed partial class Tsdb : IDisposable
     /// 便于 <see cref="WriteMany(ReadOnlySpan{Point})"/> 在块间释放锁并施加硬上限背压。
     /// </summary>
     private int WriteManyChunk(ReadOnlySpan<Point> chunk, bool hasBatchWriteAdmission, bool exactNames,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool reportSinglePointRejection = false)
     {
         long startTimestamp = SonnetDbMeter.WriteDuration.Enabled ? Stopwatch.GetTimestamp() : 0;
 
@@ -1404,13 +1404,23 @@ public sealed partial class Tsdb : IDisposable
                     ThrowIfFlushRecoveryFault();
                 }
 
-                Point[] captured = new Point[chunk.Length];
-                for (int i = 0; i < chunk.Length; i++)
+                MeasurementSchemaWritePlan schemaPlan;
+                try
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    captured[i] = chunk[i] is null ? null! : SnapshotAtomicPointInput(chunk[i], cancellationToken);
+                    Point[] captured = new Point[chunk.Length];
+                    for (int i = 0; i < chunk.Length; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        captured[i] = chunk[i] is null ? null! : SnapshotAtomicPointInput(chunk[i], cancellationToken);
+                    }
+                    schemaPlan = PlanMeasurementSchemasLocked(captured, exactNames);
                 }
-                MeasurementSchemaWritePlan schemaPlan = PlanMeasurementSchemasLocked(captured, exactNames);
+                catch (Exception ex) when (reportSinglePointRejection && chunk.Length == 1 &&
+                    ex is ArgumentException or (InvalidOperationException and not TimeSeriesWriteRecoveryRequiredException and not ObjectDisposedException))
+                {
+                    // 仅在 schema 发布和 WAL 追加之前，才可把本点确认为未写入。
+                    return 0;
+                }
                 Point?[] normalizedPoints = schemaPlan.NormalizedPoints;
                 written = schemaPlan.PointCount;
 

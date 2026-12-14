@@ -104,6 +104,37 @@ public sealed class BulkIngestorTests : IDisposable
     }
 
     [Fact]
+    public void Ingest_JsonSkipPolicy_AdvancesPastEveryInvalidValueOnce()
+    {
+        using var db = Tsdb.Open(Opts());
+        const string json = """{"m":"cpu","points":[null,7,"x",false,[{"v":1}],{"fields":{"bad":[]}},{"t":1,"fields":{"v":2}}],"extra":{}}""";
+        using var reader = new JsonPointsReader(json.AsMemory());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = BulkIngestor.Ingest(db, reader, BulkErrorPolicy.Skip, BulkFlushMode.None, timeout.Token);
+        Assert.Equal(new BulkIngestResult(1, 6), result);
+        Assert.False(reader.TryRead(out _));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("""{"points":null}""")]
+    [InlineData("""{"points":[{"fields":[],"bad":}]}""")]
+    [InlineData("""{"points":[false,]}""")]
+    [InlineData("""{"points":[null]""")]
+    [InlineData("""{"points":[]}{}""")]
+    public void Ingest_JsonSkipPolicy_RejectsMalformedEnvelope(string json)
+    {
+        using var db = Tsdb.Open(Opts());
+        using var reader = new JsonPointsReader(json.AsMemory());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        Assert.Throws<BulkIngestException>(() =>
+            BulkIngestor.Ingest(db, reader, BulkErrorPolicy.Skip, BulkFlushMode.None, timeout.Token));
+        Assert.Equal(0L, db.MemTable.PointCount);
+    }
+
+    [Fact]
     public void Ingest_FlushOnComplete_ClearsMemTable()
     {
         using var db = Tsdb.Open(Opts());

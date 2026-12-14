@@ -1084,7 +1084,9 @@ internal static partial class SelectExecutor
             BuildSeriesRows,
             "measurement_scan",
             estimatedRows,
-            null);
+            rawFields.Length > MaxOrderedPointCursors && !HasProjectionKind(projections, ProjectionKind.Field)
+                ? "wide_timeline"
+                : null);
         var rows = new List<IReadOnlyList<object?>>();
         foreach (var seriesRows in perSeries)
         {
@@ -1281,6 +1283,13 @@ internal static partial class SelectExecutor
     {
         fieldNames ??= GetRawFields(schema, projections);
 
+        if (fieldNames.Count > MaxOrderedPointCursors && !HasProjectionKind(projections, ProjectionKind.Field))
+        {
+            foreach (var key in EnumerateWideTimeline(tsdb, [series], fieldNames, range, direction, readView))
+                yield return new RawRow(key.Timestamp, ProjectRawRow(projections, series, key.Timestamp, null));
+            yield break;
+        }
+
         var enumerators = fieldNames
             .Select(fieldName => QueryPointsStream(
                 tsdb, series.Id, fieldName, range, direction, readView).GetEnumerator())
@@ -1294,6 +1303,7 @@ internal static partial class SelectExecutor
         {
             for (int i = 0; i < enumerators.Length; i++)
             {
+                SqlExecutor.ThrowIfCancellationRequested();
                 if (enumerators[i].MoveNext())
                     queue.Enqueue(i, RawRowPriority(enumerators[i].Current.Timestamp, i, direction));
             }
@@ -1307,6 +1317,7 @@ internal static partial class SelectExecutor
                 while (queue.TryPeek(out int fieldIndex, out _)
                     && enumerators[fieldIndex].Current.Timestamp == timestamp)
                 {
+                    SqlExecutor.ThrowIfCancellationRequested();
                     queue.Dequeue();
                     if (values is not null)
                         values[fieldNames[fieldIndex]] = enumerators[fieldIndex].Current.Value;
@@ -1321,26 +1332,7 @@ internal static partial class SelectExecutor
                     }
                 }
 
-                var row = new object?[projections.Count];
-                for (int i = 0; i < projections.Count; i++)
-                {
-                    var projection = projections[i];
-                    row[i] = projection.Kind switch
-                    {
-                        ProjectionKind.Time => timestamp,
-                        ProjectionKind.Tag => series.Tags.TryGetValue(
-                            projection.Column!.Name, out var tagValue) ? tagValue : null,
-                        ProjectionKind.Field => values!.TryGetValue(
-                            projection.Column!.Name, out var value)
-                                ? UnboxFieldValue(projection.Column, value)
-                                : null,
-                        ProjectionKind.Constant => projection.ConstantValue,
-                        _ => throw new InvalidOperationException(
-                            "内部错误：raw 分页下推收到了不支持的投影类型。"),
-                    };
-                }
-
-                yield return new RawRow(timestamp, row);
+                yield return new RawRow(timestamp, ProjectRawRow(projections, series, timestamp, values));
             }
         }
         finally
@@ -1348,6 +1340,30 @@ internal static partial class SelectExecutor
             foreach (var enumerator in enumerators)
                 enumerator.Dispose();
         }
+    }
+
+    private static object?[] ProjectRawRow(
+        IReadOnlyList<Projection> projections, SeriesEntry series, long timestamp, Dictionary<string, FieldValue>? values)
+    {
+        var row = new object?[projections.Count];
+        for (int i = 0; i < projections.Count; i++)
+        {
+            var projection = projections[i];
+            row[i] = projection.Kind switch
+            {
+                ProjectionKind.Time => timestamp,
+                ProjectionKind.Tag => series.Tags.TryGetValue(
+                    projection.Column!.Name, out var tagValue) ? tagValue : null,
+                ProjectionKind.Field => values!.TryGetValue(
+                    projection.Column!.Name, out var value)
+                        ? UnboxFieldValue(projection.Column, value)
+                        : null,
+                ProjectionKind.Constant => projection.ConstantValue,
+                _ => throw new InvalidOperationException(
+                    "内部错误：raw 分页下推收到了不支持的投影类型。"),
+            };
+        }
+        return row;
     }
 
     private static (long SortTimestamp, int SourceIndex) RawRowPriority(
@@ -1400,6 +1416,9 @@ internal static partial class SelectExecutor
         var geoFiltersByField = where.GeoFilters
             .GroupBy(f => f.FieldName, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+
+        if (fieldCols.Count == 0 && schema.FieldColumns.Skip(MaxOrderedPointCursors).Any())
+            parallelFallbackReason ??= "wide_timeline";
 
         IReadOnlyList<IReadOnlyList<object?>> BuildSeriesRows(SeriesEntry series)
         {
@@ -3416,14 +3435,17 @@ internal static partial class SelectExecutor
     /// <summary>无字段依赖的投影沿用 count(*) 的按序列时间轴，重复时刻只产出一次。</summary>
     private static IEnumerable<long> EnumerateSeriesTimestamps(
         Tsdb tsdb, MeasurementSchema schema, SeriesEntry series, TimeRange range)
-        => EnumerateDistinctTimestamps(schema.FieldColumns.Select(column =>
-            QueryPointsStream(tsdb, series.Id, column.Name, range)));
+        => schema.FieldColumns.Skip(MaxOrderedPointCursors).Any()
+            ? EnumerateWideTimeline(tsdb, [series], schema.FieldColumns.Select(static column => column.Name).ToArray(),
+                range, QueryDirection.Ascending, readView: null).Select(static key => key.Timestamp)
+            : EnumerateDistinctTimestamps(schema.FieldColumns.Select(column =>
+                QueryPointsStream(tsdb, series.Id, column.Name, range)));
 
     /// <summary>
-    /// 合并多路升序点流并只产出不同时间戳；工作集只与流数量有关。
+    /// 合并多路同向点流并只产出不同时间戳；工作集只与流数量有关。
     /// </summary>
-    private static IEnumerable<long> EnumerateDistinctTimestamps(
-        IEnumerable<IEnumerable<DataPoint>> streams)
+    internal static IEnumerable<long> EnumerateDistinctTimestamps(
+        IEnumerable<IEnumerable<DataPoint>> streams, QueryDirection direction = QueryDirection.Ascending)
     {
         var enumerators = streams.Select(static stream => stream.GetEnumerator()).ToArray();
         var queue = new PriorityQueue<int, (long Timestamp, int StreamIndex)>();
@@ -3432,20 +3454,22 @@ internal static partial class SelectExecutor
         {
             for (int i = 0; i < enumerators.Length; i++)
             {
+                SqlExecutor.ThrowIfCancellationRequested();
                 if (enumerators[i].MoveNext())
-                    queue.Enqueue(i, (enumerators[i].Current.Timestamp, i));
+                    queue.Enqueue(i, RawRowPriority(enumerators[i].Current.Timestamp, i, direction));
             }
 
             bool hasLast = false;
             long lastTimestamp = 0;
-            while (queue.TryDequeue(out int streamIndex, out var priority))
+            while (queue.TryDequeue(out int streamIndex, out _))
             {
-                long timestamp = priority.Timestamp;
+                SqlExecutor.ThrowIfCancellationRequested();
+                long timestamp = enumerators[streamIndex].Current.Timestamp;
                 if (enumerators[streamIndex].MoveNext())
                 {
                     queue.Enqueue(
                         streamIndex,
-                        (enumerators[streamIndex].Current.Timestamp, streamIndex));
+                        RawRowPriority(enumerators[streamIndex].Current.Timestamp, streamIndex, direction));
                 }
 
                 if (!hasLast || timestamp != lastTimestamp)

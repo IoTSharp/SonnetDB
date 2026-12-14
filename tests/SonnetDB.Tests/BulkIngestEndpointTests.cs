@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -10,7 +11,9 @@ using Microsoft.Extensions.DependencyInjection;
 using SonnetDB;
 using SonnetDB.Configuration;
 using SonnetDB.Contracts;
+using SonnetDB.Hosting;
 using SonnetDB.Json;
+using SonnetDB.Query;
 using Xunit;
 
 namespace SonnetDB.Tests;
@@ -117,6 +120,157 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
         var resp = await c.PostAsync($"/v1/db/{_dbName}/measurements/cpu/json", Text(body, "application/json"));
         var parsed = await ParseAsync(resp);
         Assert.Equal(2, parsed.WrittenRows);
+    }
+
+    private const string ReceiptBody = """
+        {"points":[{"t":10,"tags":{"host":"a"},"fields":{"value":1.5}}]}
+        """;
+
+    private static string ReceiptPath(string batchId, string measurement = "cpu")
+        => $"/v1/db/{_dbName}/measurements/{measurement}/json/receipts/{batchId}";
+
+    private static async Task<string> ReceiptRequestAsync(HttpClient client, string path, string? body,
+        HttpStatusCode expected, CancellationToken cancellationToken)
+    {
+        using var content = body is null ? null : Text(body, "application/json");
+        using var response = content is null
+            ? await client.GetAsync(path, cancellationToken)
+            : await client.PostAsync(path, content, cancellationToken);
+        string result = await response.Content.ReadAsStringAsync(cancellationToken);
+        Assert.True(response.StatusCode == expected, $"Expected {expected}, got {response.StatusCode}: {result}");
+        return result;
+    }
+
+    // 直接读 KeepAll 物理点，避免时间轴去重掩盖重复提交。
+    private void AssertReceiptValues(params double[] expected)
+    {
+        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(_dbName, out var db));
+        var series = Assert.Single(db!.Catalog.Find("cpu", new Dictionary<string, string> { ["host"] = "a" }));
+        var values = db.Query.Execute(new PointQuery(series.Id, "value", TimeRange.All))
+            .Take(expected.Length + 1).Select(point => point.Value.AsDouble());
+        Assert.Equal(expected, values);
+    }
+
+    /// <summary>混合批次按原下标记录结果，原字节重放和按批次查询均保持原回执。</summary>
+    [Fact]
+    public async Task JsonReceipts_MixedBatchPreservesIndexesDigestAndPhysicalPoints()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient(_readWriteToken);
+        string id = Guid.NewGuid().ToString("D");
+        string path = ReceiptPath(id);
+        const string body = """
+            {"precision":"ms","points":[
+              {"t":10,"tags":{"host":"a"},"fields":{"value":1.5}},
+              {"t":11,"tags":{"host":"   "},"fields":{"value":2.5}},
+              42,
+              {"tags":{"host":"a"},"fields":{"value":3.5}},
+              {"t":12,"tags":{"host":"a"},"fields":{"value":"bad"}},
+              {"t":13,"tags":{"host":"a"},"fields":{"value":4.5}}
+            ]}
+            """;
+        string saved = await ReceiptRequestAsync(client, path, body, HttpStatusCode.OK, deadline.Token);
+        using var json = JsonDocument.Parse(saved);
+        var root = json.RootElement;
+        Assert.Equal(id, root.GetProperty("batchId").GetString());
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body))),
+            root.GetProperty("payloadSha256").GetString());
+        var items = root.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(Enumerable.Range(0, 6), items.Select(item => item.GetProperty("index").GetInt32()));
+        Assert.Equal(["confirmed", "failed", "failed", "failed", "failed", "confirmed"],
+            items.Select(item => item.GetProperty("status").GetString()));
+        Assert.Equal(saved, await ReceiptRequestAsync(client, path, null, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(saved, await ReceiptRequestAsync(client, path, body, HttpStatusCode.OK, deadline.Token));
+        AssertReceiptValues(1.5, 4.5);
+    }
+
+    /// <summary>两个请求同时提交同一批，返回同一回执并只写入一次。</summary>
+    [Fact]
+    public async Task JsonReceipts_ConcurrentRetriesShareOneWrite()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient(_readWriteToken);
+        string path = ReceiptPath(Guid.NewGuid().ToString("D"));
+        var results = await Task.WhenAll(
+            ReceiptRequestAsync(client, path, ReceiptBody, HttpStatusCode.OK, deadline.Token),
+            ReceiptRequestAsync(client, path, ReceiptBody, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(results[0], results[1]);
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>同库中批次绑定原 measurement 和原字节，错误目标查询不会暴露回执。</summary>
+    [Fact]
+    public async Task JsonReceipts_ConflictsDoNotReplaceOriginalReceipt()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient(_adminToken);
+        using var create = await client.PostAsync($"/v1/db/{_dbName}/sql", JsonContent.Create(
+            new SqlRequest("CREATE MEASUREMENT other (host TAG, value FIELD FLOAT)"),
+            ServerJsonContext.Default.SqlRequest), deadline.Token);
+        create.EnsureSuccessStatusCode();
+        string id = Guid.NewGuid().ToString("D");
+        string path = ReceiptPath(id);
+        await ReceiptRequestAsync(client, path, null, HttpStatusCode.NotFound, deadline.Token);
+        string saved = await ReceiptRequestAsync(client, path, ReceiptBody, HttpStatusCode.OK, deadline.Token);
+        await ReceiptRequestAsync(client, path, ReceiptBody + " ", HttpStatusCode.Conflict, deadline.Token);
+        await ReceiptRequestAsync(client, ReceiptPath(id, "other"), ReceiptBody, HttpStatusCode.Conflict, deadline.Token);
+        await ReceiptRequestAsync(client, ReceiptPath(id, "other"), null, HttpStatusCode.NotFound, deadline.Token);
+        Assert.Equal(saved, await ReceiptRequestAsync(client, path, null, HttpStatusCode.OK, deadline.Token));
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>无令牌和只读令牌都不能写入或读取回执。</summary>
+    [Theory]
+    [InlineData(null, HttpStatusCode.Unauthorized)]
+    [InlineData(_readOnlyToken, HttpStatusCode.Forbidden)]
+    public async Task JsonReceipts_BothMethodsRequireWrite(string? token, HttpStatusCode expected)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient(token);
+        using var writer = CreateClient(_readWriteToken);
+        string path = ReceiptPath(Guid.NewGuid().ToString("D"));
+        await ReceiptRequestAsync(client, path, ReceiptBody, expected, deadline.Token);
+        await ReceiptRequestAsync(writer, path, null, HttpStatusCode.NotFound, deadline.Token);
+        await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.OK, deadline.Token);
+        await ReceiptRequestAsync(client, path, null, expected, deadline.Token);
+    }
+
+    /// <summary>整体错误不占用批次，合法的 512 项在同一 ID 下仍可提交。</summary>
+    [Fact]
+    public async Task JsonReceipts_RejectsInvalidEnvelopeBeforeReservingBatch()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient(_readWriteToken);
+        string path = ReceiptPath(Guid.NewGuid().ToString("D"));
+        await ReceiptRequestAsync(client, path, "{", HttpStatusCode.BadRequest, deadline.Token);
+        await ReceiptRequestAsync(client, path, "{}", HttpStatusCode.BadRequest, deadline.Token);
+        await ReceiptRequestAsync(client, path, """{"points":[]}""", HttpStatusCode.BadRequest, deadline.Token);
+        await ReceiptRequestAsync(client, path, ReceiptBody.Insert(1, "\"precision\":\"s\","), HttpStatusCode.BadRequest, deadline.Token);
+        await ReceiptRequestAsync(client, path + "?precision=s", ReceiptBody, HttpStatusCode.BadRequest, deadline.Token);
+        string atLimit = ReceiptBody.Insert(ReceiptBody.Length - 2, string.Concat(Enumerable.Repeat(",null", 511)));
+        string overLimit = atLimit.Insert(atLimit.Length - 2, ",null");
+        await ReceiptRequestAsync(client, path, overLimit, HttpStatusCode.BadRequest, deadline.Token);
+        await ReceiptRequestAsync(client, path, null, HttpStatusCode.NotFound, deadline.Token);
+        using var result = JsonDocument.Parse(await ReceiptRequestAsync(client, path, atLimit, HttpStatusCode.OK, deadline.Token));
+        var items = result.RootElement.GetProperty("items");
+        Assert.Equal(512, items.GetArrayLength());
+        Assert.Equal("confirmed", items[0].GetProperty("status").GetString());
+        Assert.Equal("failed", items[511].GetProperty("status").GetString());
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>请求体限制包含恰好一 MiB，超一字节不写入也不保留回执。</summary>
+    [Fact]
+    public async Task JsonReceipts_ByteLimitIsInclusive()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient(_readWriteToken);
+        string path = ReceiptPath(Guid.NewGuid().ToString("D"));
+        string body = ReceiptBody.PadRight(1024 * 1024);
+        await ReceiptRequestAsync(client, path, body + " ", HttpStatusCode.RequestEntityTooLarge, deadline.Token);
+        await ReceiptRequestAsync(client, path, null, HttpStatusCode.NotFound, deadline.Token);
+        await ReceiptRequestAsync(client, path, body, HttpStatusCode.OK, deadline.Token);
+        AssertReceiptValues(1.5);
     }
 
     [Fact]

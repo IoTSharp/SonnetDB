@@ -68,7 +68,7 @@ KV 诊断中的 `sharedCompactionDeferrals` 表示本引擎因额度不足进入
 
 `SonnetDBServer:Kv:MinBackgroundCompactionFreeBytes` 的单位为字节，环境变量为 `SONNETDB_SonnetDBServer__Kv__MinBackgroundCompactionFreeBytes`。默认 0 关闭，负值拒绝启动。启用后，后台合并创建和写入 SST 前检查目标目录所在文件系统对当前用户的可用空间。同一作业会累计扣减已写出的字节，以覆盖未刷盘的数据。其他进程仍可能在检查后占用空间。
 
-空间不足时，放弃未发布输出，保留原输入并归还共享额度。相同版本按 1、2、4 秒退避，持续不足时等待新版本或重开。诊断字段 `backgroundCompactionSpaceRejections` 记录因余量不足放弃的作业次数。若持续增加，应先检查目标卷、配额和 L0 积压。查询磁盘空间或实际 I/O 失败仍按存储故障处理。普通刷盘、WAL 和手动合并不受此设置保护。
+空间不足时，放弃未发布输出，保留原输入并归还共享额度。相同版本按 1、2、4 秒退避，随后停止定时重试。若 L0 已达停写线，仍在等待的写入最多每 8 秒唤醒一次合并，重试前按版本引用和在途输出保护回收可释放的旧文件。单作业输出额度不足仍等待新版本或重开。诊断字段 `backgroundCompactionSpaceRejections` 记录因余量不足放弃的作业次数。若持续增加，应先检查目标卷、配额和 L0 积压。查询磁盘空间或实际 I/O 失败仍按存储故障处理。普通刷盘、WAL 和手动合并不受此设置保护。
 
 ## SQL 内部资源预算
 

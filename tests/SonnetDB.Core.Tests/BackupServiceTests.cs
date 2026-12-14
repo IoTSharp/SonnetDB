@@ -27,6 +27,43 @@ public sealed class BackupServiceTests : IDisposable
         Directory.CreateDirectory(_rootDirectory);
     }
 
+    /// <summary>整库恢复保留批写身份，排除时序模型时也排除回执。</summary>
+    [Fact]
+    public async Task MeasurementReceipts_RestoreReconcilesOriginalBatchAndExcludesOtherModels()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var service = new BackupService();
+        string backup = Path.Combine(_rootDirectory, "full");
+        string restore = Path.Combine(_rootDirectory, "restored");
+        Guid id = Guid.NewGuid();
+        byte[] body = """{"points":[{"t":7,"fields":{"v":3}}]}"""u8.ToArray();
+        using (var db = Tsdb.Open(new TsdbOptions { RootDirectory = Path.Combine(_rootDirectory, "source") }))
+        {
+            Assert.Equal(1, (await db.WriteReceiptAsync(id, "cpu", body, deadline.Token)).Inserted);
+            var manifest = service.Create(db, new BackupCreateOptions { DestinationDirectory = backup });
+            Assert.Contains(manifest.Files, f => f.Path.EndsWith(".receipt", StringComparison.Ordinal) && f.Required);
+            var tables = service.Create(db, new BackupCreateOptions
+            {
+                DestinationDirectory = Path.Combine(_rootDirectory, "tables"),
+                ModelScope = BackupModelScope.Tables,
+            });
+            Assert.DoesNotContain(tables.Files, f => f.Path.EndsWith(".receipt", StringComparison.Ordinal));
+            var selected = service.Create(db, new BackupCreateOptions
+            {
+                DestinationDirectory = Path.Combine(_rootDirectory, "selected"),
+                Measurements = ["cpu"],
+            });
+            Assert.DoesNotContain(selected.Files, f => f.Path.EndsWith(".receipt", StringComparison.Ordinal));
+        }
+        service.Restore(new BackupRestoreOptions { BackupDirectory = backup, TargetDirectory = restore });
+        using var restored = Tsdb.Open(new TsdbOptions { RootDirectory = restore });
+        var replay = await restored.WriteReceiptAsync(id, "cpu", body, deadline.Token);
+        Assert.Equal(0, replay.Inserted);
+        Assert.Equal("C", replay.Receipt?.States);
+        var series = Assert.Single(restored.Catalog.Snapshot());
+        Assert.Single(restored.Query.Execute(new SonnetDB.Query.PointQuery(series.Id, "v", SonnetDB.Query.TimeRange.All)));
+    }
+
     /// <summary>分别恢复单库正文与实例 MQ；原目录整体离线后仍能读取对象历史、消息头和消费者位置。</summary>
     [Fact]
     public async Task DatabaseAndInstanceSnapshots_OriginalDirectoryOffline_RestoreObjectBodiesAndMqOffsetsSeparately()

@@ -1,3 +1,10 @@
+## 2026-12-15（Asia/Shanghai）批写逐项回执、独立准入和存储续接
+
+- 唯一开发仓为 `D:\source\SonnetDB`，本地 main 基于 `b210fb203b1ff39a3a11dccf97df782eb44b9eaf`。确认 `b52293cc` 已经由 `2b2570fe` 合入。不使用 IoTSharp.Platform 旧副本，不改 IoTSharp 应用、gitlink 或其 5.2.0 依赖。保留 MQTTnet.AspNetCore.Routing、sonnetdb-grafana 两处既有子模块差异和 parity-results。授权限本仓开发、本地提交和跨线程回传，未推送、发包、部署或操作业务数据。拟议 5.3.0 待两侧完成后再定。
+- IoTSharp 配合见[回执契约](docs/bulk-ingest.md#json-逐项回执与对账)。POST/GET `/v1/db/{db}/measurements/{m}/json/receipts/{batchId}` 需要写权限。保存 UUID、路径、原 UTF-8 字节、来源租户/设备/消息 ID/序号。只传 ms 和显式 t，每批 1 至 512 点，最多 1 MiB。核对 batchId、payloadSha256 和 items 的 index、status、errorCode。unknown、断链、404 不自动补写，冲突 409 先对账。X-SonnetDB-Workload 使用 realtime 或 backfill，按库独立限并发，默认关闭。调用方处理设备内顺序。
+- 回执按库新增 SDBR1 文件。意图先发布，数据经 WAL 同步后确认。中断可长期保留 unknown，禁止按成功总数推断前缀。整库恢复覆盖原批重放，按名称选择 measurement 的备份不带库级回执。嵌入式 GetLatestPoints 共享读视图，宽表无 FIELD 投影按 32 路分批。共享 LSM 扩展非唯一索引预编码，低空间 L0 停写可由等待者限频唤醒。继续处理回执容量治理、持续未知、MQ 回放、远程最新值及共享资源隔离。独立表最终发布、多段提交与单字段 KeepAll 计数仍未改变。
+- Release 最终定向回归 Core 433/433、Server 89/89，TRX testId 去重 522。证据在 `artifacts/models-01a2753e/` 下 core-2、server-2。含 Kestrel、本地故障注入和备份恢复，未跑全套 CI、实际 IoTSharp、硬件、真实满盘、长稳或 NativeAOT 发布。首轮联合构建 149 秒超时 UNKNOWN，拆分后通过。新增备份测试最初命名空间解析失败，改为完整限定名后重跑通过。前序 225、380 和 65 项有重叠。Cordonix 回收进程树，超时 PID 52220、编译失败 45732、最终测试 53936 和 16988。保留 TRX，无独立临时脚本或服务。
+
 ## 2026-12-14（Asia/Shanghai）IoTSharp 两项查询交付已集成
 
 - SonnetDB 主线是本次唯一集成方。以 `4b12c0ac321ffaaf9d78f4a08ae8d5a7cf1fed44` 为共同基线。引擎改动独立提交 `b97cfcf1e79ecba3a16198432da178030e4e5c31`，交付分支 `origin/codex/iotsharp-sparse-time-and-pk-in-194` 的原始提交为 `b52293ccef72ebafb6a0c68fac78cd277944d098`。核对 10 个交付文件，8 个源码、测试及 SQL 文档与共享区一致，另两份日志按段对账。保留交付提交作为第二父提交，单次合并得到 `2b2570fed1b2582324742ff7b08aa8febd8e5adf`。该提交是两项查询和本轮引擎代码的联合验证版本，源码树 `ac24c175f68978a9738107485c39531b53846b67`。下文的待合并记录为历史状态。

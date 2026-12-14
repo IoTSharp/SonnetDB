@@ -1337,11 +1337,13 @@ public sealed partial class TableManager : IDisposable
         TableStore.InsertPreparation? insert = null;
         if (SqlTransactionContext.Current is null && mutations.Count != 0
             && schema.PrimaryKey.Count != 0 && schema.AutoIncrementColumn is null
-            && schema.Indexes.Count == 0 && schema.ForeignKeys.Count == 0 && schema.CheckConstraints.Count == 0
+            && !schema.Indexes.Any(static index => index.IsUnique)
+            && schema.ForeignKeys.Count == 0 && schema.CheckConstraints.Count == 0
             && !_catalog.IsForeignKeyPrincipal(schema.ObjectName) && TemporaryManager(schema.ObjectName) is null)
         {
             var store = Open(schema.ObjectName);
-            insert = store.PrepareInsertBeforePublication(schema, mutations, routines);
+            if (schema.Indexes.Count == 0 || store.SharedStore is not null)
+                insert = store.PrepareInsertBeforePublication(schema, mutations, routines);
         }
         return ApplyTransactionCore(byTable, null, includeFinalRows, out finalRows, insert);
     }

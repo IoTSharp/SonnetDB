@@ -74,6 +74,12 @@ public sealed class ServerOptions
     /// <summary>新刷盘及合并时按 Unix 零点对齐的块窗口宽度，当前单位为毫秒。默认 0 关闭。</summary>
     public long TimeSeriesBlockWindowWidth { get; set; }
 
+    /// <summary>每库实时逐项回执写入的并发请求上限。0 表示不限，满额时直接拒绝。</summary>
+    public int MaxRealtimeReceiptRequestsPerDatabase { get; set; }
+
+    /// <summary>每库历史补算逐项回执写入的独立并发请求上限。0 表示不限，满额时直接拒绝。</summary>
+    public int MaxBackfillReceiptRequestsPerDatabase { get; set; }
+
     /// <summary>
     /// REST 与 frame-http2 SQL 请求的数据库级并发准入配置。
     /// </summary>

@@ -173,6 +173,12 @@ public sealed record HealthResponse(string Status, int Databases, double UptimeS
 /// <param name="ElapsedMilliseconds">服务端处理耗时（毫秒）。</param>
 public sealed record BulkIngestResponse(long WrittenRows, long SkippedRows, double ElapsedMilliseconds);
 
+/// <summary>某个原始输入点的回执，Index 从零开始，状态为 confirmed、failed 或 unknown。</summary>
+public sealed record MeasurementReceiptItem(int Index, string Status, string? ErrorCode = null);
+
+/// <summary>原始 JSON 请求的批次标识、请求体 SHA-256 和按原序号排列的回执。</summary>
+public sealed record MeasurementReceiptResponse(Guid BatchId, string PayloadSha256, MeasurementReceiptItem[] Items);
+
 /// <summary>
 /// KV 单 key 读取请求。
 /// </summary>

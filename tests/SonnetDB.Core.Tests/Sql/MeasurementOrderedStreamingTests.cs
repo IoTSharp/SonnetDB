@@ -1,6 +1,7 @@
 using System.Globalization;
 using SonnetDB.Engine;
 using SonnetDB.Engine.Compaction;
+using SonnetDB.Exceptions;
 using SonnetDB.Model;
 using SonnetDB.Sql.Execution;
 using Xunit;
@@ -249,6 +250,110 @@ public sealed class MeasurementOrderedStreamingTests : IDisposable
         Assert.Equal([100L, 250L, 300L, 400L], Assert.IsType<SelectExecutionResult>(
             SqlExecutor.Execute(db, "SELECT time FROM cpu ORDER BY time ASC")).Rows
             .Select(row => Assert.IsType<long>(row[0])));
+    }
+
+    [Fact]
+    public void WideProjection_LimitsPointReadersAndPreservesSeriesAndSnapshot()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var db = Open();
+        CreateWideMeasurement(db);
+        var tags = new Dictionary<string, string> { ["host"] = "a" };
+        db.Write(Point.Create("wide", 0, tags, new Dictionary<string, FieldValue> { ["f0"] = FieldValue.FromLong(1) }));
+        db.FlushNow();
+        var tail = new Dictionary<string, FieldValue> { ["f64"] = FieldValue.FromLong(2) };
+        db.Write(Point.Create("wide", 100, tags, tail));
+        db.Write(Point.Create("wide", 100, new Dictionary<string, string> { ["host"] = "b" }, tail));
+        db.Write(Point.Create("wide", long.MaxValue, tags, tail));
+
+        const string sql = "SELECT time, host FROM wide";
+        var natural = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, sql)).Rows;
+        Assert.Equal([0L, 100L, 100L, long.MaxValue], natural.Select(row => (long)row[0]!).Order());
+        Assert.Equal(["a", "b"], natural.Where(row => (long)row[0]! == 100).Select(row => (string)row[1]!).Order());
+        var metrics = new SqlExecutionMetrics();
+        var options = new SqlExecutionOptions
+        {
+            StreamResults = true,
+            Metrics = metrics,
+            CancellationToken = deadline.Token,
+            BlockingOperatorMemoryLimitBytes = 160,
+        };
+        using (var page = OpenStream(db, sql + " ORDER BY time DESC LIMIT 2 OFFSET 1", options))
+        {
+            db.Write(Point.Create("wide", 200, tags, tail));
+            Assert.True(db.Delete("wide", tags, "f64", long.MaxValue, long.MaxValue));
+            AssertRows(page, natural.OrderByDescending(row => (long)row[0]!).Skip(1).Take(2));
+        }
+        var stats = metrics.Complete();
+        Assert.InRange(stats.PeakSortReaders, 1, 32);
+        Assert.True(stats.SpillCount > 0);
+        Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+
+        using var stream = OpenStream(db, sql + " ORDER BY time ASC", options with { Metrics = null });
+        AssertRows(stream, natural.Where(row => (long)row[0]! != long.MaxValue)
+            .OrderBy(row => (long)row[0]!).Append(new object?[] { 200L, "a" }));
+        Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+    }
+
+    [Fact]
+    public void WideProjection_SpillLimitReleasesBudgetAndAllowsRetry()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var db = Open();
+        CreateWideMeasurement(db);
+        const string sql = "SELECT time FROM wide ORDER BY time";
+        using var stream = OpenStream(db, sql, new SqlExecutionOptions
+        {
+            StreamResults = true,
+            CancellationToken = deadline.Token,
+            BlockingOperatorMemoryLimitBytes = 1,
+            SortSpillMaxBytes = 1,
+        });
+        Assert.Throws<SqlSortSpillBudgetExceededException>(() => stream.MoveNext());
+        Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+        Assert.Empty(Directory.EnumerateDirectories(Path.Combine(_root, SqlSpillWorkspace.DirectoryName)));
+        Assert.Equal(100L, Assert.Single(Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, sql)).Rows)[0]);
+    }
+
+    [Fact]
+    public void DuplicateTimestampMerge_ChecksCancellationBeforeReadingTheRemainingDuplicates()
+    {
+        using var db = Open();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var scope = SqlQueryResources.EnterRoot(db, new SqlExecutionOptions { CancellationToken = cancellation.Token });
+        int reads = 0;
+        bool disposed = false;
+        IEnumerable<DataPoint> Duplicates()
+        {
+            try
+            {
+                for (int i = 0; i < 64; i++)
+                {
+                    if (++reads == 3)
+                        cancellation.Cancel();
+                    yield return new DataPoint(100, FieldValue.FromLong(i));
+                }
+            }
+            finally
+            {
+                disposed = true;
+            }
+        }
+
+        using var timestamps = SelectExecutor.EnumerateDistinctTimestamps([Duplicates()]).GetEnumerator();
+        Assert.True(timestamps.MoveNext());
+        Assert.Throws<OperationCanceledException>(() => timestamps.MoveNext());
+        Assert.Equal(3, reads);
+        Assert.True(disposed);
+    }
+
+    private static void CreateWideMeasurement(Tsdb db)
+    {
+        string[] fields = Enumerable.Range(0, 65).Select(index => $"f{index}").ToArray();
+        string columns = string.Join(", ", fields.Select(field => field + " FIELD INT"));
+        SqlExecutor.Execute(db, $"CREATE MEASUREMENT wide (host TAG, {columns})");
+        db.Write(Point.Create("wide", 100, new Dictionary<string, string> { ["host"] = "a" },
+            fields.ToDictionary(field => field, _ => FieldValue.FromLong(1))));
     }
 
     [Fact]

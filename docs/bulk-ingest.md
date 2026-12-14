@@ -218,7 +218,48 @@ curl -X POST "http://127.0.0.1:5080/v1/db/metrics/measurements/cpu/bulk?onerror=
   --data-binary "INSERT INTO cpu(host, value, time) VALUES ('server-01', 1.0, 1),('server-02', 2.0, 2)"
 ```
 
-## 响应体
+## JSON 逐项回执与对账
+
+需要区分同一批中哪些点已确认、哪些点明确失败、哪些结果仍未知时，使用下列独立路径。这个接口属于未发布源码，5.2.0 客户端和旧批写入口不会自动切换。
+
+~~~text
+POST /v1/db/{db}/measurements/{m}/json/receipts/{batchId}
+GET  /v1/db/{db}/measurements/{m}/json/receipts/{batchId}
+~~~
+
+两个方法均要求数据库写权限。客户端为每个批次分配全库唯一的非全零 UUID，使用带连字符的 D 格式。保留 measurement 路径原拼写、原始 UTF-8 请求字节以及每个下标对应的租户、设备、消息标识和来源序号。两个方法都不接受查询参数。GET 查询无须发送正文。
+
+POST 最多 1 MiB，顶层只允许一个 `points` 数组，含 1 至 512 个元素。时间精度只支持 `ms`，可省略 `precision`。每个点都要显式传入整数 `t`，URL 决定目标 measurement。下面这批数据中，第二个点缺少时间。
+
+~~~json
+{"precision":"ms","points":[{"t":10,"fields":{"v":1}},{"fields":{"v":2}},{"t":12,"fields":{"v":3}}]}
+~~~
+
+HTTP 200 响应包含 `batchId`、`payloadSha256` 和 `items`。摘要是原始字节的 SHA-256 小写十六进制。先核对批次、摘要和条数，再按从零开始的 `index` 关联来源。上述示例在合法写入时返回的 `items` 如下。
+
+~~~json
+[
+  {"index":0,"status":"confirmed"},
+  {"index":1,"status":"failed","errorCode":"invalid_point"},
+  {"index":2,"status":"confirmed"}
+]
+~~~
+
+| 返回值 | 调用方处理 |
+| --- | --- |
+| `confirmed` | 点已写入，服务端完成 WAL 同步后发布回执。该状态描述当次写入，后续删除或保留策略仍生效。 |
+| `failed` | `invalid_point` 表示解析或点校验失败，`point_rejected` 表示写入前检查拒绝。修正后只把明确失败的点加入新批次。 |
+| `unknown` | `write_unconfirmed` 表示结果尚未确认。写入中或中断后都可能出现，部分点可能已写入。保留原批次，按原路径 GET 对账，持续未知时核查来源与数据。 |
+| 400 / 413 | UUID、参数、整包格式或大小不合法，新请求未进入写入阶段。 |
+| 409 | 同库 ID 已绑定其他目标或其他字节。即使只改变空格也会冲突。 |
+| 429 | 该类别的并发许可已用完，在读取请求体前拒绝。 |
+| 404 / 503 / 504 / 断链 | 未见该目标的回执或结果暂不可确认。用原 ID 核查，不能据此判定写入失败或换 ID 重发。 |
+
+首次写入先在数据库的 `measurement-receipts/` 目录保存带校验和的 SDBR1 意图，再逐点写入。相同 ID、目标和字节的后续 POST 只返回已有回执，即使仍有未知项也不补写。损坏的记录会拒绝使用。失败和取消不回滚已写的点。整库备份保留回执，排除时序模型或按名称选择 measurement 的备份不包含该库级身份目录。每批一个文件，目前无自动过期清理。恢复较旧的备份或迁移时须单独核对批次覆盖范围。
+
+POST 可传 `X-SonnetDB-Workload: realtime`（默认）或 `X-SonnetDB-Workload: backfill`。在 `SonnetDBServer` 下分别配置 `MaxRealtimeReceiptRequestsPerDatabase` 和 `MaxBackfillReceiptRequestsPerDatabase`。每个数据库实例、每个类别独立计数，0 关闭，负值拒绝启动。满额直接拒绝，GET 不占用写许可。底层写锁、WAL、磁盘和后台维护仍然共享。应用负责可信分类和设备内排序。
+
+## 普通批写响应体
 
 三个端点统一返回：
 

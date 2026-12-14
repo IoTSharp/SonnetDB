@@ -31,6 +31,8 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
     private string? _measurementFromBody;
     private TimePrecision _precisionFromBody;
     private bool _initialized;
+    private bool _completed;
+    internal bool CanSkipFailedPoint { get; private set; }
     private int _arrayElementCursor; // 仅做计数，便于诊断；真正的状态保存在 _readerState
 
     private JsonReaderState _readerState;
@@ -68,10 +70,56 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
 
     /// <inheritdoc />
     public bool TryRead(out Point point)
+        => TryReadCore(out point, receipt: false, CancellationToken.None);
+
+    /// <summary>完整校验逐项回执的信封，按原下标为错误点保留空位。</summary>
+    internal Point?[] ReadReceiptPoints(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var input = new JsonPointsReader(_utf8Memory, _precision, _measurementOverride);
+        var points = new List<Point?>();
+        for (int i = 0; i <= 512; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (!input.TryReadCore(out var point, receipt: true, cancellationToken))
+                {
+                    if (points.Count == 0)
+                        throw new BulkIngestException("JSON: points 数组不能为空。");
+                    return points.ToArray();
+                }
+                points.Add(point);
+            }
+            catch (BulkIngestException) when (input.CanSkipFailedPoint)
+            {
+                points.Add(null);
+            }
+        }
+        throw new BulkIngestException("JSON: 逐项回执最多接受 512 个点。");
+    }
+
+    private bool TryReadCore(out Point point, bool receipt, CancellationToken cancellationToken)
+    {
+        CanSkipFailedPoint = false;
+        try
+        {
+            return ReadNext(out point, receipt, cancellationToken);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
+        {
+            throw new BulkIngestException($"JSON: {exception.Message}", exception);
+        }
+    }
+
+    private bool ReadNext(out Point point, bool receipt, CancellationToken cancellationToken)
+    {
+        point = null!;
+        if (_completed)
+            return false;
         if (!_initialized)
         {
-            InitializeAndSeekIntoPoints();
+            InitializeAndSeekIntoPoints(receipt, cancellationToken);
             _initialized = true;
         }
 
@@ -86,7 +134,7 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
                 case JsonTokenType.StartObject:
                     try
                     {
-                        point = ReadPoint(ref reader);
+                        point = ReadPoint(ref reader, receipt, cancellationToken);
                         _readerState = reader.CurrentState;
                         _readerPosition += checked((int)reader.BytesConsumed);
                         _arrayElementCursor++;
@@ -94,62 +142,60 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
                     }
                     catch (BulkIngestException)
                     {
-                        AdvancePastFailedObject(ref reader);
+                        AdvancePastFailedElement();
                         throw;
                     }
                     catch (Exception exception) when (exception is ArgumentException
-                        or JsonException or FormatException or InvalidOperationException or OverflowException)
+                        or FormatException or InvalidOperationException or OverflowException)
                     {
-                        AdvancePastFailedObject(ref reader);
+                        AdvancePastFailedElement();
                         throw new BulkIngestException(
                             $"JSON point: {exception.Message}", exception);
                     }
 
                 case JsonTokenType.EndArray:
-                    _readerState = reader.CurrentState;
-                    _readerPosition += (int)reader.BytesConsumed;
-                    point = null!;
+                    if (!receipt)
+                    {
+                        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                        {
+                            if (reader.ValueTextEquals("points"u8))
+                                throw new BulkIngestException("JSON: 顶层不能重复提供 points。");
+                            reader.Skip();
+                        }
+                        if (reader.TokenType != JsonTokenType.EndObject || reader.Read())
+                            throw new BulkIngestException("JSON: 顶层必须是单一完整对象。");
+                    }
+                    _completed = true;
                     return false;
 
                 case JsonTokenType.Comment:
                     continue;
 
                 default:
+                    AdvancePastFailedElement();
                     throw new BulkIngestException(
-                        $"JSON: 在 points 数组内遇到非预期 token {reader.TokenType}（第 {_arrayElementCursor + 1} 个元素位置）。");
+                        $"JSON: 在 points 数组内遇到非预期 token {reader.TokenType}（第 {_arrayElementCursor} 个元素位置）。");
             }
         }
 
-        point = null!;
-        return false;
+        throw new BulkIngestException("JSON: points 数组未闭合。");
     }
 
-    private void AdvancePastFailedObject(ref Utf8JsonReader reader)
+    private void AdvancePastFailedElement()
     {
-        // Point.Create 校验失败时 ReadPoint 可能已经读到 EndObject，也可能停在对象内部。
-        // 从对象起点单独跳过整个 JSON value，确保 onerror=skip 的下一次读取从下一个元素开始。
+        // 只有能从元素起点跳过完整 value 才允许 Skip。损坏的语法由外层统一报告。
         var remaining = _utf8Memory.Span.Slice(_readerPosition);
         var skipper = new Utf8JsonReader(remaining, isFinalBlock: true, _readerState);
-        try
-        {
-            if (skipper.Read() && skipper.TokenType == JsonTokenType.StartObject)
-            {
-                skipper.Skip();
-                _readerState = skipper.CurrentState;
-                _readerPosition += checked((int)skipper.BytesConsumed);
-                return;
-            }
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
-        {
-            // 语法本身损坏时无法安全跳到下一个对象，保留当前 parser 已消费的位置。
-        }
-
-        _readerState = reader.CurrentState;
-        _readerPosition += checked((int)reader.BytesConsumed);
+        if (!skipper.Read())
+            throw new BulkIngestException("JSON: points 数组未闭合。");
+        skipper.Skip();
+        _readerState = skipper.CurrentState;
+        _readerPosition += checked((int)skipper.BytesConsumed);
+        _arrayElementCursor++;
+        CanSkipFailedPoint = true;
     }
 
-    private void InitializeAndSeekIntoPoints()
+    private void InitializeAndSeekIntoPoints(bool receipt, CancellationToken cancellationToken)
     {
         var span = _utf8Memory.Span;
         var reader = new Utf8JsonReader(span, isFinalBlock: true, default);
@@ -162,6 +208,7 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
 
         while (reader.Read())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (reader.TokenType == JsonTokenType.EndObject)
                 break;
 
@@ -185,15 +232,23 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
                     if (reader.TokenType != JsonTokenType.String)
                         throw new BulkIngestException("JSON: 'precision' 必须为字符串。");
                     _precisionFromBody = ParsePrecision(reader.GetString()!);
+                    if (receipt && _precisionFromBody != TimePrecision.Milliseconds)
+                        throw new BulkIngestException("JSON: 逐项回执只接受 ms 精度。");
                     break;
 
                 case "points":
+                    if (seenPointsArray)
+                        throw new BulkIngestException("JSON: 顶层不能重复提供 points。");
                     if (reader.TokenType != JsonTokenType.StartArray)
                         throw new BulkIngestException("JSON: 'points' 必须为数组。");
                     seenPointsArray = true;
                     _readerState = reader.CurrentState;
                     _readerPosition = (int)reader.BytesConsumed;
-                    return;
+                    if (!receipt)
+                        return;
+                    // 先检查数组之后的顶层元数据和完整性，逐项解析仍使用保存的数组起点。
+                    reader.Skip();
+                    break;
 
                 default:
                     reader.Skip();
@@ -203,9 +258,13 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
 
         if (!seenPointsArray)
             throw new BulkIngestException("JSON: 缺少 'points' 数组。");
+        if (reader.TokenType != JsonTokenType.EndObject || reader.Read())
+            throw new BulkIngestException("JSON: 顶层必须是单一完整对象。");
+        if (receipt && _precisionFromBody != TimePrecision.Milliseconds)
+            throw new BulkIngestException("JSON: 逐项回执只接受 ms 精度。");
     }
 
-    private Point ReadPoint(ref Utf8JsonReader reader)
+    private Point ReadPoint(ref Utf8JsonReader reader, bool receipt, CancellationToken cancellationToken)
     {
         long? timestamp = null;
         Dictionary<string, string>? tags = null;
@@ -214,6 +273,7 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
 
         while (reader.Read())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (reader.TokenType == JsonTokenType.EndObject)
                 break;
             if (reader.TokenType != JsonTokenType.PropertyName)
@@ -226,8 +286,8 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
             switch (name)
             {
                 case "t":
-                case "time":
-                case "timestamp":
+                case "time" when !receipt:
+                case "timestamp" when !receipt:
                     timestamp = ConvertTimestamp(reader.GetInt64());
                     break;
 
@@ -252,6 +312,8 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
 
         if (fields is null || fields.Count == 0)
             throw new BulkIngestException("JSON point: 至少需要一个 field。");
+        if (receipt && timestamp is null)
+            throw new BulkIngestException("JSON point: 逐项回执要求显式提供 t。");
 
         string measurement = _measurementOverride
             ?? perPointMeasurement

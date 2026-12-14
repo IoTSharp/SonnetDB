@@ -85,6 +85,112 @@ public sealed class KvLsmCompactionTests : IDisposable
         Assert.Equal("new", Text(engine.Get("a"u8)!.Value));
     }
 
+    /// <summary>L0 停写后只在写入仍有需求且冷却到期时重试，先回收退避期间解锁的旧文件。</summary>
+    [Fact]
+    public void CompactionFreeSpace_StalledWriteRearmsExhaustedRetriesAndReapsReleasedSnapshot()
+    {
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        long ticks = 0;
+        string? pinnedFile = null;
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            Level0StopWritesTrigger = 2,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+            MinBackgroundCompactionFreeBytes = 1024,
+            CompactionTickCount = () => Volatile.Read(ref ticks),
+            CompactionAvailableBytesTestHook = _ => File.Exists(pinnedFile) ? 0 : long.MaxValue,
+            WriteBackpressureTimeout = TimeSpan.FromSeconds(2),
+        };
+        using (var engine = KvLsmEngine.Open(_root, options))
+        {
+            engine.Apply([Put("a", "pinned")]);
+            engine.Flush();
+            pinnedFile = Assert.Single(SstFiles());
+            using var snapshot = engine.AcquireSnapshot();
+            engine.CompactAll();
+            engine.Apply([Put("a", "old")]);
+            engine.Flush();
+            engine.Apply([Put("a", "new")]);
+            engine.Flush();
+            DrainScheduler(scheduler);
+            Assert.Equal(1, engine.BackgroundCompactionSpaceRejections);
+
+            // 维护门释放时重排后台作业，由测试时钟依次推进三次自动退避。
+            void ResumeAt(long time)
+            {
+                using (engine.EnterMaintenancePause())
+                    Volatile.Write(ref ticks, time);
+                DrainScheduler(scheduler);
+            }
+            ResumeAt(1000);
+            ResumeAt(3000);
+            ResumeAt(7000);
+            Assert.Equal(4, engine.BackgroundCompactionSpaceRejections);
+            Assert.Equal("pinned", Text(snapshot.Get("a"u8)!.Value));
+            Assert.True(File.Exists(pinnedFile));
+
+            ResumeAt(15000);
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            Assert.Throws<OperationCanceledException>(() => engine.Apply([Put("b", "canceled")], canceled.Token));
+            DrainScheduler(scheduler);
+            Assert.Equal(4, engine.BackgroundCompactionSpaceRejections);
+            var timeout = Assert.Throws<IOException>(() => engine.Apply([Put("b", "timeout")]));
+            Assert.True(KvAtomicBatchErrors.IsRetryableCheckpointPressure(timeout));
+            DrainScheduler(scheduler);
+            Assert.Equal(5, engine.BackgroundCompactionSpaceRejections);
+            Assert.Null(engine.Get("b"u8));
+            Assert.True(File.Exists(pinnedFile));
+            snapshot.Dispose();
+            Volatile.Write(ref ticks, 23000);
+            engine.Apply([Put("c", "resumed")]);
+            Assert.False(File.Exists(pinnedFile));
+            Assert.Equal(5, engine.BackgroundCompactionSpaceRejections);
+            Assert.Equal("new", Text(engine.Get("a"u8)!.Value));
+            Assert.False(engine.IsFaulted);
+        }
+        using var reopened = KvLsmEngine.Open(_root, SmallOptions(background: false));
+        Assert.Equal("resumed", Text(reopened.Get("c"u8)!.Value));
+        Assert.Null(reopened.Get("b"u8));
+        Assert.Equal("new", Text(reopened.Get("a"u8)!.Value));
+    }
+
+    /// <summary>磁盘空间充足但作业输出额度不足时，L0 停写也不能唤醒同一版本反复写出。</summary>
+    [Fact]
+    public void CompactionFreeSpace_StalledWriteDoesNotRearmOutputBudgetRejection()
+    {
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        long ticks = 0;
+        using var engine = KvLsmEngine.Open(_root, SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            Level0StopWritesTrigger = 2,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+            MinBackgroundCompactionFreeBytes = 1024,
+            MaxBackgroundCompactionOutputBytes = 1,
+            CompactionTickCount = () => Volatile.Read(ref ticks),
+            CompactionAvailableBytesTestHook = _ => long.MaxValue,
+            WriteBackpressureTimeout = TimeSpan.FromMilliseconds(200),
+        });
+        engine.Apply([Put("a", "old")]);
+        engine.Flush();
+        engine.Apply([Put("a", "new")]);
+        engine.Flush();
+        DrainScheduler(scheduler);
+        Assert.Equal(1, engine.BackgroundCompactionOutputRejections);
+        Volatile.Write(ref ticks, 60_000);
+        var timeout = Assert.Throws<IOException>(() => engine.Apply([Put("b", "timeout")]));
+        Assert.True(KvAtomicBatchErrors.IsRetryableCheckpointPressure(timeout));
+        DrainScheduler(scheduler);
+        Assert.Equal(1, engine.BackgroundCompactionOutputRejections);
+        Assert.Equal(0, engine.BackgroundCompactionSpaceRejections);
+        engine.CompactAll();
+        engine.Apply([Put("b", "resumed")]);
+        Assert.Equal("new", Text(engine.Get("a"u8)!.Value));
+        Assert.Equal("resumed", Text(engine.Get("b"u8)!.Value));
+    }
+
     /// <summary>首个输出文件改名后，第二个输出写入时可用空间骤降；本作业全部输出回收。</summary>
     [Fact]
     public void CompactionFreeSpace_MidJobRejectionPreservesInputsAndReturnsPool()

@@ -87,6 +87,7 @@ internal sealed record KvLsmEngineOptions
     /// <summary>后台合并的目标文件系统可用字节保留线，0 表示关闭。</summary>
     internal long MinBackgroundCompactionFreeBytes { get; init; }
     internal Func<string, long>? CompactionAvailableBytesTestHook { get; init; }
+    internal Func<long> CompactionTickCount { get; init; } = static () => Environment.TickCount64;
 
     /// <summary>跨引擎协调后台输出的共享额度，未配置时为空。</summary>
     internal KvSharedCompactionOutputPool? SharedCompactionPool { get; init; }
@@ -194,7 +195,8 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     private WeakReference<KvVersion>? _spaceRetryVersion;
     private long _spaceRetryAt;
     private int _spaceRetries;
-    private WeakReference<KvVersion>? _deferredCompactionVersion;
+    private sealed record DeferredCompaction(WeakReference<KvVersion> Version, long? SpaceRetryAt);
+    private DeferredCompaction? _deferredCompaction;
 
     internal long CompactionPauseCount => Interlocked.Read(ref _compactionPauseCount);
     internal long BackgroundCompactionOutputRejections => Interlocked.Read(ref _backgroundCompactionOutputRejections);
@@ -1265,6 +1267,15 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             TimeSpan remaining = deadline - DateTime.UtcNow;
             if (remaining <= TimeSpan.Zero)
                 throw KvAtomicBatchErrors.CreateCheckpointBackpressureTimeout(_options.WriteBackpressureTimeout);
+            // L0 停写时无法靠新写入产生版本。只由仍在等待的写入唤醒一次到期的低空间合并。
+            if (_options.MinBackgroundCompactionFreeBytes > 0 && _state.Version.Files(0).Count >= _options.Level0StopWritesTrigger
+                && Volatile.Read(ref _deferredCompaction) is { SpaceRetryAt: long retryAt } deferred
+                && _options.CompactionTickCount() >= retryAt
+                && deferred.Version.TryGetTarget(out var previous) && ReferenceEquals(previous, _state.Version)
+                && ReferenceEquals(Interlocked.CompareExchange(ref _deferredCompaction, null, deferred), deferred))
+            {
+                ScheduleCompaction();
+            }
             Monitor.Wait(_writeLock, remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100));
         }
     }
@@ -1462,7 +1473,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     }
 
     private bool IsCompactionDeferred(KvVersion version)
-        => _deferredCompactionVersion is { } deferred && deferred.TryGetTarget(out KvVersion? previous)
+        => Volatile.Read(ref _deferredCompaction) is { } deferred && deferred.Version.TryGetTarget(out KvVersion? previous)
             && ReferenceEquals(version, previous);
 
     private bool WaitForFreeSpaceRetry(KvVersion version)
@@ -1472,7 +1483,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             _spaceRetries = 0;
             return false;
         }
-        long remaining = _spaceRetryAt - Environment.TickCount64;
+        long remaining = _spaceRetryAt - _options.CompactionTickCount();
         if (remaining <= 0)
             return false;
         try { _compactionDelay?.Change(remaining, Timeout.Infinite); }
@@ -1489,6 +1500,9 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
             : null;
         try
         {
+            // 退避期间快照可能已经释放。先按版本集的存活引用与在途输出保护回收旧文件。
+            if (minFreeBytes > 0 && _spaceRetries > 0)
+                CleanupObsoleteFiles();
             // compaction 是后台维护：输入块读取走读取预算的维护通道，请求过载不会让 compaction 失败并使 keyspace 只读。
             KvVersionEdit edit = KvCompactionExecutor.Run(
                 job,
@@ -1516,14 +1530,17 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                 if (_spaceRetries < 3)
                 {
                     _spaceRetryVersion = new WeakReference<KvVersion>(version);
-                    _spaceRetryAt = Environment.TickCount64 + (1000L << _spaceRetries++);
+                    _spaceRetryAt = _options.CompactionTickCount() + (1000L << _spaceRetries++);
                     WaitForFreeSpaceRetry(version);
                 }
                 else
-                    _deferredCompactionVersion = new WeakReference<KvVersion>(version);
+                {
+                    // 不再设置定时器。L0 停写且有写入需求时，同一版本最多每 8 秒再试一次。
+                    Volatile.Write(ref _deferredCompaction, new DeferredCompaction(new(version), _options.CompactionTickCount() + 8000));
+                }
                 return false;
             }
-            _deferredCompactionVersion = new WeakReference<KvVersion>(version);
+            Volatile.Write(ref _deferredCompaction, new DeferredCompaction(new(version), null));
             Interlocked.Increment(ref _backgroundCompactionOutputRejections);
             return false;
         }

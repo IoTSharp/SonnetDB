@@ -203,6 +203,54 @@ public sealed class QueryEnginePointQueryTests : IDisposable
     }
 
     [Fact]
+    public void GetLatestPoints_SparseFieldsShareRangeAndUseIndependentLatestVisibleTimestamps()
+    {
+        using var db = Tsdb.Open(_opts);
+        db.Write(MakePoint("m", 10, "x", FieldValue.FromLong(1)));
+        db.Write(MakePoint("m", 20, "y", FieldValue.FromLong(2)));
+        db.FlushNow();
+        db.Write(MakePoint("m", 30, "x", FieldValue.FromLong(3)));
+        db.Write(MakePoint("m", 20, "y", FieldValue.FromLong(4)));
+        db.Write(MakePoint("m", 20, "y", FieldValue.FromLong(5)));
+        ulong id = Assert.Single(db.Catalog.Snapshot()).Id;
+        var latest = db.GetLatestPoints(id, ["x", "y", "x", "Y", "unknown"], TimeRange.All);
+        Assert.Equal(2, latest.Count);
+        Assert.Equal(30L, latest["x"].Timestamp);
+        Assert.Equal(3L, latest["x"].Value.AsLong());
+        Assert.Equal(20L, latest["y"].Timestamp);
+        Assert.Equal(5L, latest["y"].Value.AsLong());
+        Assert.Equal("y", Assert.Single(db.GetLatestPoints(id, ["x", "y"], new TimeRange(20, 20))).Key);
+
+        db.Delete(id, "x", 30, 30);
+        var afterDelete = db.GetLatestPoints(id, ["x", "y"], TimeRange.All);
+        Assert.Equal(10L, afterDelete["x"].Timestamp);
+        Assert.Equal(1L, afterDelete["x"].Value.AsLong());
+        Assert.Equal(5L, afterDelete["y"].Value.AsLong());
+        Assert.Empty(db.GetLatestPoints(id, ["x", "y"], TimeRange.From(21)));
+    }
+
+    [Fact]
+    public void GetLatestPoints_ValidatesBoundedInputAndHonorsCancellation()
+    {
+        using var db = Tsdb.Open(_opts);
+        db.Write(MakePoint("m", 0, "f", FieldValue.FromLong(1)));
+        ulong id = Assert.Single(db.Catalog.Snapshot()).Id;
+        Assert.Empty(db.GetLatestPoints(id, [], TimeRange.All));
+        Assert.Empty(db.GetLatestPoints(id ^ 1UL, ["f"], TimeRange.All));
+        Assert.Throws<ArgumentNullException>(() => db.GetLatestPoints(id, null!, TimeRange.All));
+        Assert.Throws<ArgumentNullException>(() => db.GetLatestPoints(id, [null!], TimeRange.All));
+        Assert.Throws<ArgumentException>(() => db.GetLatestPoints(id, ["f", " "], TimeRange.All));
+        int limit = new MeasurementSchemaPolicy().MaxColumnsPerMeasurement;
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            db.GetLatestPoints(id, Enumerable.Repeat("f", limit + 1).ToArray(), TimeRange.All));
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => db.GetLatestPoints(id, ["f"], TimeRange.All, canceled.Token));
+        var retry = db.GetLatestPoints(id, Enumerable.Repeat("f", limit).ToArray(), TimeRange.All);
+        Assert.Equal(0L, Assert.Single(retry).Value.Timestamp);
+    }
+
+    [Fact]
     public void TryGetLatestPoint_MemTableOnly_ReturnsLatestPoint()
     {
         using var db = Tsdb.Open(_opts);

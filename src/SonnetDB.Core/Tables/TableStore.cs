@@ -2296,7 +2296,7 @@ public sealed partial class TableStore : IDisposable
         return (mutations, rollback);
     }
 
-    private IReadOnlyList<IndexEntry> BuildIndexEntries(TableSchema schema, TableRow row)
+    private static IReadOnlyList<IndexEntry> BuildIndexEntries(TableSchema schema, TableRow row)
     {
         if (schema.Indexes.Count == 0)
             return [];
