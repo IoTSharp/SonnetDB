@@ -20,7 +20,11 @@ POST /v1/db/metrics/measurements/cpu/json/receipts/00000000-0000-0000-0000-00000
 X-SonnetDB-Payload-SHA256: <64 位十六进制摘要>
 ```
 
-确认只记录摘要身份，不改变数据点状态。没有确认的批次、包含 `unknown` 的批次和冲突批次不会被清理。
+确认只记录摘要身份和确认时间，不改变数据点状态。没有确认的批次、包含 `unknown` 的批次和冲突批次不会被清理。未知或冲突确认返回 409。旧版 .ack 仅供审计，须重新核对后确认。旧程序未记录的历史冲突无法自动识别。
+
+数据库管理员可以向 `POST /v1/db/{db}/json/receipts/cleanup` 提交 1 至 128 个不同的 D 格式 UUID 组成的 JSON 数组，最多 8192 字节。默认预览，显式加 `?apply=true` 执行。设置 `SonnetDBServer:MeasurementReceiptRetentionHours` 为 1 至 87600 小时，0 默认关闭远程清理。保留期从首次确认开始。按输入顺序核对 `items` 的 `batchId` 与 `status`（`eligible`、`not_eligible`、`missing`、`expired`），中断后逐项重新查询。过期身份合并到 SDBX1 文件，每桶上限 4096 条，桶满保留原件。使用合并归档后不可回退到旧版继续写入。
+
+容量响应中的 `realtime` 和 `backfill` 分别给出 activeRequests、activeBytes、rejected、requestLimit 和 byteLimit。可按库设置 `MaxRealtimeReceiptBytesPerDatabase` 和 `MaxBackfillReceiptBytesPerDatabase`。默认 0 不限，未知长度预留 1 MiB，超额返回 429。容量按文件逻辑长度计费，临时替换空间、文件系统分配和必须保存的冲突标记需额外留量。
 
 `GET /v1/db/{db}/json/receipts/capacity` 需要数据库 `admin` 权限，返回 `bytes`、`liveBatches`、`expiredBatches` 和 `complete`。`complete=false` 表示达到扫描预算，调用方不得把该快照当作完整容量结论。
 
@@ -48,8 +52,7 @@ X-SonnetDB-Payload-SHA256: <64 位十六进制摘要>
 
 ## 本轮验证证据
 
-- Core 回执和备份恢复定向回归通过 40/40。
-- Server 最新值、批写和准入定向回归通过 30/30。
+- 清理修复后 Core 回执和备份恢复定向回归通过 52/52，Server 最新值、批写和准入通过 45/45。下列探针数字来自修复前的本机样本。
 - `tests/SonnetDB.Benchmarks` 构建通过，0 警告、0 错误。
 - 极小回环探针 `--rounds 1 --points 8 --parallel 2` 通过，realtime/backfill 有 1/1 轮重叠，清理通过。
 - 有界探针 `--rounds 8 --points 512 --parallel 2` 通过，realtime/backfill 各 16 批、各 8192 个物理点，8/8 轮重叠。该结果是本机回环合成负载证据，不代表现场或生产验收。

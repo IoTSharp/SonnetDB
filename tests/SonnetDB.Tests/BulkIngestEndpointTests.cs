@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SonnetDB;
 using SonnetDB.Configuration;
 using SonnetDB.Contracts;
+using SonnetDB.Engine;
 using SonnetDB.Hosting;
 using SonnetDB.Json;
 using SonnetDB.Query;
@@ -40,6 +41,12 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
             DataRoot = _dataRoot,
             AutoLoadExistingDatabases = true,
             AllowAnonymousProbes = true,
+            MeasurementReceiptRetentionHours = 24,
+            MaxMeasurementReceiptBatches = 10,
+            MaxRealtimeReceiptRequestsPerDatabase = 2,
+            MaxRealtimeReceiptBytesPerDatabase = 2 * 1024 * 1024,
+            MaxBackfillReceiptRequestsPerDatabase = 1,
+            MaxBackfillReceiptBytesPerDatabase = 128,
             Tokens = new Dictionary<string, string>
             {
                 [_adminToken] = ServerRoles.Admin,
@@ -128,6 +135,22 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
 
     private static string ReceiptPath(string batchId, string measurement = "cpu")
         => $"/v1/db/{_dbName}/measurements/{measurement}/json/receipts/{batchId}";
+
+    private const string CapacityPath = $"/v1/db/{_dbName}/json/receipts/capacity";
+    private const string CleanupPath = $"/v1/db/{_dbName}/json/receipts/cleanup";
+    private static string ReceiptDigest => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(ReceiptBody)));
+
+    private static async Task<string> AcknowledgeAsync(HttpClient client, string id, string? digest,
+        HttpStatusCode expected, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, ReceiptPath(id) + "/ack");
+        if (digest is not null)
+            request.Headers.Add("X-SonnetDB-Payload-SHA256", digest);
+        using var response = await client.SendAsync(request, token);
+        string body = await response.Content.ReadAsStringAsync(token);
+        Assert.True(response.StatusCode == expected, $"Expected {expected}, got {response.StatusCode}: {body}");
+        return body;
+    }
 
     private static async Task<string> ReceiptRequestAsync(HttpClient client, string path, string? body,
         HttpStatusCode expected, CancellationToken cancellationToken)
@@ -227,18 +250,198 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
         using var writer = CreateClient(_readWriteToken);
         using var admin = CreateClient(_adminToken);
         string id = Guid.NewGuid().ToString("D");
-        string body = ReceiptBody;
-        await ReceiptRequestAsync(writer, ReceiptPath(id), body, HttpStatusCode.OK, deadline.Token);
-        string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
-        using var ack = new HttpRequestMessage(HttpMethod.Post, ReceiptPath(id) + "/ack");
-        ack.Headers.Add("X-SonnetDB-Payload-SHA256", digest);
-        using var ackResponse = await writer.SendAsync(ack, deadline.Token);
-        Assert.Equal(HttpStatusCode.OK, ackResponse.StatusCode);
-        using var capacity = await admin.GetAsync($"/v1/db/{_dbName}/json/receipts/capacity", deadline.Token);
-        Assert.Equal(HttpStatusCode.OK, capacity.StatusCode);
-        using var capacityJson = JsonDocument.Parse(await capacity.Content.ReadAsStringAsync(deadline.Token));
-        Assert.True(capacityJson.RootElement.GetProperty("liveBatches").GetInt32() >= 1);
+        await AcknowledgeAsync(writer, id, ReceiptDigest, HttpStatusCode.NotFound, deadline.Token);
+        await ReceiptRequestAsync(writer, ReceiptPath(id), ReceiptBody, HttpStatusCode.OK, deadline.Token);
+        await AcknowledgeAsync(writer, id, null, HttpStatusCode.BadRequest, deadline.Token);
+        await AcknowledgeAsync(writer, id, new string('g', 64), HttpStatusCode.BadRequest, deadline.Token);
+        using var ack = JsonDocument.Parse(await AcknowledgeAsync(writer, id, ReceiptDigest, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(id, ack.RootElement.GetProperty("batchId").GetString());
+        Assert.Equal("acknowledged", ack.RootElement.GetProperty("status").GetString());
+        using var retry = JsonDocument.Parse(await AcknowledgeAsync(writer, id, ReceiptDigest, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(id, retry.RootElement.GetProperty("batchId").GetString());
+        Assert.Equal("already_acknowledged", retry.RootElement.GetProperty("status").GetString());
+        using var capacityJson = JsonDocument.Parse(await ReceiptRequestAsync(admin, CapacityPath, null, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(1, capacityJson.RootElement.GetProperty("liveBatches").GetInt32());
+        Assert.Equal(0, capacityJson.RootElement.GetProperty("expiredBatches").GetInt32());
         Assert.True(capacityJson.RootElement.GetProperty("complete").GetBoolean());
+        Assert.True(capacityJson.RootElement.GetProperty("bytes").GetInt64() > 0);
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>摘要冲突和异字节重放均阻止后续确认，已经确认的冲突批次也不能清理。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task JsonReceipts_ConflictProtectsOriginalEvenAfterAcknowledgement(bool acknowledgedFirst)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var writer = CreateClient(_readWriteToken);
+        Guid batch = Guid.NewGuid();
+        string id = batch.ToString("D");
+        string path = ReceiptPath(id);
+        string original = await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.OK, deadline.Token);
+        if (acknowledgedFirst)
+        {
+            await AcknowledgeAsync(writer, id, ReceiptDigest, HttpStatusCode.OK, deadline.Token);
+            await ReceiptRequestAsync(writer, path, ReceiptBody + " ", HttpStatusCode.Conflict, deadline.Token);
+        }
+        else
+        {
+            await AcknowledgeAsync(writer, id, new string('0', 64), HttpStatusCode.Conflict, deadline.Token);
+        }
+        await AcknowledgeAsync(writer, id, ReceiptDigest, HttpStatusCode.Conflict, deadline.Token);
+        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(_dbName, out var db));
+        Assert.Equal(ReceiptDecision.NotEligible, db!.ExpireReceipt(batch, TimeSpan.Zero, apply: true, deadline.Token));
+        Assert.Equal(original, await ReceiptRequestAsync(writer, path, null, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(original, await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.OK, deadline.Token));
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>默认预览和显式清理都遵守保留期，过期身份可查询但禁止重写。</summary>
+    [Fact]
+    public async Task JsonReceipts_CleanupRespectsRetentionAndExpiredIdsCannotBeReused()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var writer = CreateClient(_readWriteToken);
+        using var admin = CreateClient(_adminToken);
+        Guid batch = Guid.NewGuid();
+        string id = batch.ToString("D");
+        string missing = Guid.NewGuid().ToString("D");
+        string body = $"[\"{id}\",\"{missing}\"]";
+        string path = ReceiptPath(id);
+        string original = await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.OK, deadline.Token);
+        await AcknowledgeAsync(writer, id, ReceiptDigest, HttpStatusCode.OK, deadline.Token);
+        await AssertCleanupAsync(CleanupPath, "not_eligible");
+        await AssertCleanupAsync(CleanupPath + "?apply=true", "not_eligible");
+        Assert.Equal(original, await ReceiptRequestAsync(writer, path, null, HttpStatusCode.OK, deadline.Token));
+
+        // 在一次性数据库里通过公开 API 生成过期身份，避免为测试修改系统时钟或直接篡改持久化文件。
+        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(_dbName, out var db));
+        Assert.Equal(ReceiptDecision.Expired, db!.ExpireReceipt(batch, TimeSpan.Zero, apply: true, deadline.Token));
+        await AssertCleanupAsync(CleanupPath, "expired");
+        await ReceiptRequestAsync(writer, path, null, HttpStatusCode.Gone, deadline.Token);
+        await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.Gone, deadline.Token);
+        await ReceiptRequestAsync(writer, path, ReceiptBody + " ", HttpStatusCode.Conflict, deadline.Token);
+        await ReceiptRequestAsync(writer, path, null, HttpStatusCode.Gone, deadline.Token);
+        using var snapshot = JsonDocument.Parse(await ReceiptRequestAsync(admin, CapacityPath, null, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(0, snapshot.RootElement.GetProperty("liveBatches").GetInt32());
+        Assert.Equal(1, snapshot.RootElement.GetProperty("expiredBatches").GetInt32());
+        AssertReceiptValues(1.5);
+
+        async Task AssertCleanupAsync(string url, string status)
+        {
+            using var response = JsonDocument.Parse(await ReceiptRequestAsync(admin, url, body, HttpStatusCode.OK, deadline.Token));
+            var items = response.RootElement.GetProperty("items");
+            Assert.Equal(2, items.GetArrayLength());
+            Assert.Equal(id, items[0].GetProperty("batchId").GetString());
+            Assert.Equal(status, items[0].GetProperty("status").GetString());
+            Assert.Equal(missing, items[1].GetProperty("batchId").GetString());
+            Assert.Equal("missing", items[1].GetProperty("status").GetString());
+        }
+    }
+
+    /// <summary>确认要求写权限，容量和清理要求数据库管理员权限。</summary>
+    [Theory]
+    [InlineData(null, HttpStatusCode.Unauthorized)]
+    [InlineData(_readOnlyToken, HttpStatusCode.Forbidden)]
+    [InlineData(_readWriteToken, HttpStatusCode.Forbidden)]
+    public async Task JsonReceipts_MaintenanceRequiresAdmin(string? token, HttpStatusCode expected)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var client = CreateClient(token);
+        string id = Guid.NewGuid().ToString("D");
+        if (token != _readWriteToken)
+            await AcknowledgeAsync(client, id, ReceiptDigest, expected, deadline.Token);
+        await ReceiptRequestAsync(client, CapacityPath, null, expected, deadline.Token);
+        await ReceiptRequestAsync(client, CleanupPath, $"[\"{id}\"]", expected, deadline.Token);
+        await ReceiptRequestAsync(client, CleanupPath + "?apply=true", $"[\"{id}\"]", expected, deadline.Token);
+    }
+
+    /// <summary>清理要求非空、无重复的 D 格式 UUID 数组，最多 128 项、8192 字节。</summary>
+    [Fact]
+    public async Task JsonReceipts_CleanupRejectsMalformedDuplicateAndOversizedInputs()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var admin = CreateClient(_adminToken);
+        Guid id = Guid.NewGuid();
+        string[] invalid = ["", "{}", "[]", "[null]", "[", $"[\"{Guid.Empty:D}\"]", $"[\"{id:N}\"]",
+            $"[\"{id:D}\",\"{id:D}\"]"];
+        foreach (string body in invalid)
+            await ReceiptRequestAsync(admin, CleanupPath, body, HttpStatusCode.BadRequest, deadline.Token);
+
+        string atLimit = "[" + string.Join(',', Enumerable.Range(1, 128).Select(i => $"\"00000000-0000-0000-0000-{i:D12}\"")) + "]";
+        string overLimit = atLimit[..^1] + $",\"{id:D}\"]";
+        await ReceiptRequestAsync(admin, CleanupPath, overLimit, HttpStatusCode.BadRequest, deadline.Token);
+        await ReceiptRequestAsync(admin, CleanupPath, atLimit.PadRight(8193), HttpStatusCode.RequestEntityTooLarge, deadline.Token);
+        using var response = JsonDocument.Parse(await ReceiptRequestAsync(admin, CleanupPath, atLimit.PadRight(8192), HttpStatusCode.OK, deadline.Token));
+        var items = response.RootElement.GetProperty("items");
+        Assert.Equal(128, items.GetArrayLength());
+        Assert.All(items.EnumerateArray(), item => Assert.Equal("missing", item.GetProperty("status").GetString()));
+    }
+
+    /// <summary>并发写入竞争最后一个活动名额时只允许一个新批次，满额后仍可读取并重放原批次。</summary>
+    [Fact]
+    public async Task JsonReceipts_CapacityRejectsNewBatchWithoutBlockingExistingReplay()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var writer = CreateClient(_readWriteToken);
+        using var admin = CreateClient(_adminToken);
+        string path = ReceiptPath(Guid.NewGuid().ToString("D"));
+        string first = await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.OK, deadline.Token);
+        for (int i = 1; i < 9; i++)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            await ReceiptRequestAsync(writer, ReceiptPath(Guid.NewGuid().ToString("D")), ReceiptBody, HttpStatusCode.OK, deadline.Token);
+        }
+        var competing = await Task.WhenAll(CompeteAsync(), CompeteAsync());
+        var accepted = Assert.Single(competing, r => r.Status == HttpStatusCode.OK);
+        var rejected = Assert.Single(competing, r => r.Status == HttpStatusCode.InsufficientStorage);
+        Assert.Contains("receipt_capacity_exceeded", rejected.Body);
+        await ReceiptRequestAsync(writer, rejected.Path, null, HttpStatusCode.NotFound, deadline.Token);
+        Assert.Equal(accepted.Body, await ReceiptRequestAsync(writer, accepted.Path, null, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(first, await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(first, await ReceiptRequestAsync(writer, path, null, HttpStatusCode.OK, deadline.Token));
+        using var snapshot = JsonDocument.Parse(await ReceiptRequestAsync(admin, CapacityPath, null, HttpStatusCode.OK, deadline.Token));
+        Assert.Equal(10, snapshot.RootElement.GetProperty("liveBatches").GetInt32());
+        AssertReceiptValues(Enumerable.Repeat(1.5, 10).ToArray());
+
+        async Task<(string Path, HttpStatusCode Status, string Body)> CompeteAsync()
+        {
+            string candidate = ReceiptPath(Guid.NewGuid().ToString("D"));
+            using var content = Text(ReceiptBody, "application/json");
+            using var response = await writer.PostAsync(candidate, content, deadline.Token);
+            return (candidate, response.StatusCode, await response.Content.ReadAsStringAsync(deadline.Token));
+        }
+    }
+
+    /// <summary>补算字节预算拒绝不会占用实时许可，快照保留各自拒绝数并显示已释放预留。</summary>
+    [Fact]
+    public async Task JsonReceipts_BackfillByteLimitDoesNotConsumeRealtimeCapacity()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var writer = CreateClient(_readWriteToken);
+        using var backfill = CreateClient(_readWriteToken);
+        using var admin = CreateClient(_adminToken);
+        backfill.DefaultRequestHeaders.Add("X-SonnetDB-Workload", "backfill");
+        string path = ReceiptPath(Guid.NewGuid().ToString("D"));
+        string body = ReceiptBody.PadRight(129);
+        await ReceiptRequestAsync(backfill, path, body, HttpStatusCode.TooManyRequests, deadline.Token);
+        await ReceiptRequestAsync(writer, path, null, HttpStatusCode.NotFound, deadline.Token);
+        await ReceiptRequestAsync(writer, path, body, HttpStatusCode.OK, deadline.Token);
+        await ReceiptRequestAsync(backfill, ReceiptPath(Guid.NewGuid().ToString("D")), ReceiptBody.PadRight(128), HttpStatusCode.OK, deadline.Token);
+        using var snapshot = JsonDocument.Parse(await ReceiptRequestAsync(admin, CapacityPath, null, HttpStatusCode.OK, deadline.Token));
+        AssertLane(snapshot.RootElement.GetProperty("realtime"), 2, 2 * 1024 * 1024, 0);
+        AssertLane(snapshot.RootElement.GetProperty("backfill"), 1, 128, 1);
+        AssertReceiptValues(1.5, 1.5);
+
+        static void AssertLane(JsonElement lane, int requests, long bytes, long rejected)
+        {
+            Assert.Equal(requests, lane.GetProperty("requestLimit").GetInt32());
+            Assert.Equal(bytes, lane.GetProperty("byteLimit").GetInt64());
+            Assert.Equal(rejected, lane.GetProperty("rejected").GetInt64());
+            Assert.Equal(0, lane.GetProperty("activeRequests").GetInt32());
+            Assert.Equal(0L, lane.GetProperty("activeBytes").GetInt64());
+        }
     }
 
     /// <summary>无令牌和只读令牌都不能写入或读取回执。</summary>

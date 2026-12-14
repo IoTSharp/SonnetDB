@@ -1,9 +1,14 @@
+## 2026-12-15（Asia/Shanghai）main 回执清理修复
+
+- 接续已推送的 `661ef20d`。首版仅检查确认文件存在，不能保护未知结果或冲突。新实现对 SDBR2 回执的确认时间和冲突标志做校验，旧 .ack 仅供审计。显式清理默认关闭，按 UUID 清单预览及执行。SDBX1 分桶保留过期身份，启用后不能降级到不识别分桶的写入端。按类别新增请求字节预留、拒绝统计，逐点写入和同步释放维护锁。WAL 与存储仍共享。
+- Release 定向 PASS，Core 52/52、Server 45/45，含未知、冲突、容量竞争、权限及恢复，TRX 在 `artifacts/receipt-01a275de/{core-final,server-final}/`。Cordonix 回收试跑 61872、37412 和回归 62072、15620，未留独占服务。上一条联调压测为修复前样本。未发包、未部署，未操作 IoTSharp、队列、子模块。下一步仍需实际存量和长稳验证，5.3.0 仅候选。
+
 ## 2026-12-15（Asia/Shanghai）IoTSharp 回执容量、远程最新值与本地验证
 
-- 唯一开发仓为 `D:\source\SonnetDB`，本地 `main` 基于 `4fa955f2526fda3fcff31343cae8ea70ad9c5780`。保留 `extensions/MQTTnet.AspNetCore.Routing`、`extensions/sonnetdb-grafana` 两处既有子模块差异，未操作 IoTSharp、生产服务器、队列或其他 worktree。IoTSharp 应用侧已回传 `d73927136eec98ceb4f28b342b08a27f93415113`，本轮 SonnetDB 代码仍用 ProjectReference 联调，不发包，5.3.0 仍为候选。
+- 唯一开发仓为 `D:\source\SonnetDB`，本轮 SonnetDB 提交为 `661ef20d88923d3244ec7d2490a3d833435303c5`，远端 `origin/main` 已独立读回同一提交。保留 `extensions/MQTTnet.AspNetCore.Routing`、`extensions/sonnetdb-grafana` 两处既有子模块差异，未操作 IoTSharp、生产服务器、队列或其他 worktree。IoTSharp 应用侧已回传 `d73927136eec98ceb4f28b342b08a27f93415113`，本轮 SonnetDB 代码仍用 ProjectReference 联调，不发包，5.3.0 仍为候选。
 - SonnetDB 新增回执容量策略、管理员容量快照、摘要确认 `/ack`、确认后按保留期和批次数有界过期清理。过期身份以带校验和的 `.expired` 文件保留，旧 ID 不可静默重写。未知、冲突、损坏和未确认回执不清理。整库备份与恢复 staging 校验活动、过期和确认文件，按 measurement 选择的备份继续排除库级回执。新增远程多字段最新值 `POST /v1/db/{db}/measurements/{m}/latest`，共享读取权限、SQL 按库准入、64 KiB 请求、1 MiB 响应和 10 秒协作式超时。接口说明在 `docs/iotsharp-receipts-and-latest.md`。
 - 验证 PASS。Server Release 构建 0 警告/0 错误。Core 回执与备份定向 40/40，容量准入专项 7/7，Server 最新值/批写/准入 30/30，确认与容量 HTTP 契约 1/1。批写探针先以 `--rounds 1 --points 8 --parallel 2` 通过，再以 `--rounds 8 --points 512 --parallel 2` 通过，realtime/backfill 重叠 8/8，各 16 批、各 8192 物理点，专用临时目录 owner 校验和清理均 PASS。结果属于本机合成回环，未证明满盘、长稳、NativeAOT、现场、生产或公开包验收。
-- 本轮未部署、重启、迁移、推送前未操作业务数据。提交前需执行 `dotnet restore SonnetDB.slnx`、规定 `dotnet format ... --verify-no-changes`，核对仅暂存本轮 SonnetDB 文件并保留上述子模块差异，然后提交 Conventional Commit 并推送 `main`。长期进程由 Cordonix 在每次命令后回收，未留下本轮专属进程或临时文件。未决项包括正式包消费、真实 IoTSharp 发布链路和现场容量/长稳验收。
+- 本轮未部署、重启、迁移或操作业务数据。`dotnet restore SonnetDB.slnx`、规定 `dotnet format ... --verify-no-changes`、最终构建和定向测试已完成。提交 `661ef20d` 已按 Conventional Commit 推送 `main`，随后用 `HEAD:refs/heads/main` 重复核对并以 `ls-remote` 读回。长期进程由 Cordonix 在每次命令后回收，未留下本轮专属进程或临时文件。未决项包括正式包消费、真实 IoTSharp 发布链路和现场容量/长稳验收。
 
 ## 2026-12-15（Asia/Shanghai）IoTSharp 应用组件联调回传
 

@@ -183,7 +183,29 @@ public sealed record MeasurementReceiptResponse(Guid BatchId, string PayloadSha2
 public sealed record MeasurementReceiptAcknowledgeResponse(Guid BatchId, string Status);
 
 /// <summary>数据库级逐项回执存储容量快照。</summary>
-public sealed record MeasurementReceiptCapacityResponse(long Bytes, int LiveBatches, int ExpiredBatches, bool Complete);
+public sealed record MeasurementReceiptCapacityResponse(long Bytes, int LiveBatches, int ExpiredBatches, bool Complete)
+{
+    /// <summary>实时批写在途和拒绝统计。</summary>
+    public ReceiptLaneResponse? Realtime { get; init; }
+
+    /// <summary>补算批写在途和拒绝统计。</summary>
+    public ReceiptLaneResponse? Backfill { get; init; }
+
+    /// <summary>活动批次数上限。</summary>
+    public int MaxLiveBatches { get; init; }
+
+    /// <summary>逻辑字节准入上限。</summary>
+    public long MaxBytes { get; init; }
+
+    /// <summary>管理员清理前的确认保留小时数，0 禁用。</summary>
+    public int RetentionHours { get; init; }
+}
+
+/// <summary>单个写入类别的在途预留、累计拒绝和配置上限。</summary>
+public sealed record ReceiptLaneResponse(int ActiveRequests, long ActiveBytes, long Rejected, int RequestLimit, long ByteLimit);
+
+/// <summary>显式清理或预览的逐批次结果。</summary>
+public sealed record ReceiptCleanupResponse(MeasurementReceiptAcknowledgeResponse[] Items);
 
 /// <summary>
 /// KV 单 key 读取请求。

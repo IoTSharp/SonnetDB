@@ -1,62 +1,106 @@
+using System.Runtime.CompilerServices;
 using SonnetDB.Configuration;
 using SonnetDB.Engine;
 
 namespace SonnetDB.Hosting;
 
-/// <summary>逐项回执写入在读取请求体之前按数据库实例和写入类别取得并发许可。</summary>
+/// <summary>单个数据库实例、单个写入类别的当前预留和累计准入拒绝次数。</summary>
+internal readonly record struct ReceiptLaneSnapshot(int ActiveRequests, long ActiveBytes, long Rejected, int RequestLimit, long ByteLimit);
+
+/// <summary>逐项回执写入在读取请求体之前按数据库实例和写入类别同时预留请求数和字节数。</summary>
 internal sealed class ReceiptAdmission
 {
-    private readonly int _realtime;
-    private readonly int _backfill;
-    private readonly Dictionary<(Tsdb Database, bool Backfill), int> _active = [];
+    private readonly Lane _realtime;
+    private readonly Lane _backfill;
 
     internal ReceiptAdmission(ServerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxRealtimeReceiptRequestsPerDatabase);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxBackfillReceiptRequestsPerDatabase);
-        _realtime = options.MaxRealtimeReceiptRequestsPerDatabase;
-        _backfill = options.MaxBackfillReceiptRequestsPerDatabase;
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxRealtimeReceiptBytesPerDatabase);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxBackfillReceiptBytesPerDatabase);
+        _realtime = new Lane(options.MaxRealtimeReceiptRequestsPerDatabase, options.MaxRealtimeReceiptBytesPerDatabase);
+        _backfill = new Lane(options.MaxBackfillReceiptRequestsPerDatabase, options.MaxBackfillReceiptBytesPerDatabase);
     }
 
-    /// <summary>满额时返回 false，不排队。关闭限制时返回 true 且无需释放租约。</summary>
+    /// <summary>兼容不提供长度的调用。两个限制都关闭时保留无需释放租约的语义。</summary>
     internal bool TryEnter(Tsdb db, bool backfill, out IDisposable? lease)
     {
         ArgumentNullException.ThrowIfNull(db);
+        var lane = backfill ? _backfill : _realtime;
         lease = null;
-        int limit = backfill ? _backfill : _realtime;
-        if (limit == 0)
-            return true;
+        return lane.Unlimited || lane.TryEnter(db, MeasurementReceipt.MaxBytes, out lease);
+    }
 
-        var key = (db, backfill);
-        lock (_active)
+    /// <summary>HTTP 写入始终统计在途预留，未知长度按单批上限预留。满额直接拒绝，不排队。</summary>
+    internal bool TryEnter(Tsdb db, bool backfill, long? contentLength, out IDisposable? lease)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        long bytes = contentLength ?? MeasurementReceipt.MaxBytes;
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        return (backfill ? _backfill : _realtime).TryEnter(db, bytes, out lease);
+    }
+
+    internal ReceiptLaneSnapshot Snapshot(Tsdb db, bool backfill)
+        => (backfill ? _backfill : _realtime).Snapshot(db);
+
+    private sealed class Lane(int requestLimit, long byteLimit)
+    {
+        // 拒绝数在空闲时仍保留，已卸载的数据库不由计数器或租约持有。
+        private readonly ConditionalWeakTable<Tsdb, Counters> _instances = new();
+        internal bool Unlimited => requestLimit == 0 && byteLimit == 0;
+
+        internal bool TryEnter(Tsdb db, long bytes, out IDisposable? lease)
         {
-            _active.TryGetValue(key, out int count);
-            if (count >= limit)
-                return false;
-            lease = new Lease(this, key);
-            _active[key] = count + 1;
-            return true;
+            var counters = _instances.GetValue(db, static _ => new Counters());
+            lock (counters)
+            {
+                if (counters.Requests >= (requestLimit == 0 ? int.MaxValue : requestLimit)
+                    || bytes > (byteLimit == 0 ? long.MaxValue : byteLimit) - counters.Bytes)
+                {
+                    if (counters.Rejected < long.MaxValue)
+                        counters.Rejected++;
+                    lease = null;
+                    return false;
+                }
+                lease = new Lease(counters, bytes);
+                counters.Requests++;
+                counters.Bytes += bytes;
+                return true;
+            }
+        }
+
+        internal ReceiptLaneSnapshot Snapshot(Tsdb db)
+        {
+            if (!_instances.TryGetValue(db, out var counters))
+                return new(0, 0, 0, requestLimit, byteLimit);
+            lock (counters)
+                return new(counters.Requests, counters.Bytes, counters.Rejected, requestLimit, byteLimit);
         }
     }
 
-    private sealed class Lease(ReceiptAdmission owner, (Tsdb Database, bool Backfill) key) : IDisposable
+    private sealed class Counters
+    {
+        internal int Requests;
+        internal long Bytes;
+        internal long Rejected;
+    }
+
+    private sealed class Lease(Counters counters, long bytes) : IDisposable
     {
         private bool _released;
 
         /// <inheritdoc />
         public void Dispose()
         {
-            lock (owner._active)
+            lock (counters)
             {
                 if (_released)
                     return;
                 _released = true;
-                int remaining = owner._active[key] - 1;
-                if (remaining == 0)
-                    owner._active.Remove(key);
-                else
-                    owner._active[key] = remaining;
+                counters.Requests--;
+                counters.Bytes -= bytes;
             }
         }
     }

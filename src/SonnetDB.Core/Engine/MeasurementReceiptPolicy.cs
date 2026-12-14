@@ -10,7 +10,7 @@ public sealed record MeasurementReceiptPolicy
     public int MaxLiveBatches { get; init; }
 
     /// <summary>容量检查和清理每次最多扫描的文件数。超过时拒绝不确定的准入。</summary>
-    public int MaxScanEntries { get; init; } = 100_000;
+    public int MaxScanEntries { get; init; } = 1_000_000;
 
     /// <summary>默认关闭容量限制并使用有界扫描预算。</summary>
     public static MeasurementReceiptPolicy Default { get; } = new();
@@ -40,12 +40,8 @@ public enum ReceiptDecision
     Expired,
     /// <summary>尚未满足确认或保留期条件。</summary>
     NotEligible,
-}
-
-/// <summary>逐项回执容量扫描未完成或已达到准入上限。</summary>
-public sealed class ReceiptCapacityExceededException : IOException
-{
-    /// <summary>创建容量拒绝异常。</summary>
-    /// <param name="message">不包含请求正文的错误摘要。</param>
-    public ReceiptCapacityExceededException(string message) : base(message) { }
+    /// <summary>摘要或目标曾发生冲突，原回执受保护。</summary>
+    Conflict,
+    /// <summary>达到清理条件，仅预览。</summary>
+    Eligible,
 }

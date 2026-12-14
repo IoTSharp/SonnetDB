@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using SonnetDB.Contracts;
 using SonnetDB.Engine;
+using SonnetDB.Exceptions;
 using SonnetDB.Hosting;
 using SonnetDB.Ingest;
 using SonnetDB.Json;
@@ -12,7 +13,11 @@ internal static class MeasurementReceiptHandler
 {
     internal static async Task HandleAcknowledgeAsync(HttpContext context, Tsdb db, string measurement, string batchId)
     {
-        if (context.Request.Query.Count != 0 || !Guid.TryParseExact(batchId, "D", out Guid id) || id == Guid.Empty)
+        context.Response.Headers.CacheControl = "no-store";
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        if (string.IsNullOrWhiteSpace(measurement) || measurement.Length > 255 || batchId.Length != 36
+            || context.Request.Query.Count != 0 || !Guid.TryParseExact(batchId, "D", out Guid id) || id == Guid.Empty)
         {
             await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "需要合法的批次 UUID 且不带查询参数。");
             return;
@@ -25,7 +30,14 @@ internal static class MeasurementReceiptHandler
         }
         try
         {
-            var decision = db.AcknowledgeReceipt(id, measurement, digest, context.RequestAborted);
+            var decision = db.AcknowledgeReceipt(id, measurement, digest, deadline.Token);
+            if (decision is ReceiptDecision.NotEligible or ReceiptDecision.Conflict or ReceiptDecision.Expired)
+            {
+                bool expired = decision == ReceiptDecision.Expired;
+                await EndpointIngestUtils.WriteJsonErrorAsync(context, expired ? 410 : 409,
+                    expired ? "receipt_expired" : "receipt_protected", "批次已过期、存在冲突或尚有未知结果。");
+                return;
+            }
             if (decision == ReceiptDecision.Missing)
             {
                 await EndpointIngestUtils.WriteJsonErrorAsync(context, 404, "receipt_not_found", "没有匹配的活动回执。");
@@ -36,24 +48,124 @@ internal static class MeasurementReceiptHandler
                 new MeasurementReceiptAcknowledgeResponse(id, decision == ReceiptDecision.AlreadyAcknowledged ? "already_acknowledged" : "acknowledged"),
                 ServerJsonContext.Default.MeasurementReceiptAcknowledgeResponse, context.RequestAborted).ConfigureAwait(false);
         }
+        catch (ReceiptCapacityExceededException ex)
+        {
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 507, "receipt_capacity_exceeded", ex.Message);
+        }
+        catch (Exception ex) when (IsStorageFailure(ex) && !context.Response.HasStarted)
+        {
+            await Unavailable(context);
+        }
         catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
             await EndpointIngestUtils.WriteJsonErrorAsync(context, 504, "receipt_timeout", "回执确认超时。");
         }
     }
 
-    internal static async Task HandleCapacityAsync(HttpContext context, Tsdb db)
+    private static bool IsStorageFailure(Exception ex)
+        => ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or TimeoutException;
+
+    private static Task Unavailable(HttpContext context)
+        => EndpointIngestUtils.WriteJsonErrorAsync(context, 503, "receipt_unavailable", "回执维护中断，请按原批次重新核对。");
+
+    internal static async Task HandleCapacityAsync(HttpContext context, Tsdb db, ReceiptAdmission admission, int retention)
     {
+        context.Response.Headers.CacheControl = "no-store";
         if (context.Request.Query.Count != 0)
         {
             await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "容量查询不接受查询参数。");
             return;
         }
-        var snapshot = db.GetReceiptCapacity();
-        context.Response.ContentType = "application/json; charset=utf-8";
-        await JsonSerializer.SerializeAsync(context.Response.Body,
-            new MeasurementReceiptCapacityResponse(snapshot.Bytes, snapshot.LiveBatches, snapshot.ExpiredBatches, snapshot.Complete),
-            ServerJsonContext.Default.MeasurementReceiptCapacityResponse, context.RequestAborted).ConfigureAwait(false);
+        static ReceiptLaneResponse Lane(ReceiptLaneSnapshot s)
+            => new(s.ActiveRequests, s.ActiveBytes, s.Rejected, s.RequestLimit, s.ByteLimit);
+        try
+        {
+            var snapshot = db.GetReceiptCapacity(db.ReceiptLimits.MaxScanEntries, context.RequestAborted);
+            var response = new MeasurementReceiptCapacityResponse(snapshot.Bytes, snapshot.LiveBatches, snapshot.ExpiredBatches, snapshot.Complete)
+            {
+                Realtime = Lane(admission.Snapshot(db, false)),
+                Backfill = Lane(admission.Snapshot(db, true)),
+                MaxLiveBatches = db.ReceiptLimits.MaxLiveBatches,
+                MaxBytes = db.ReceiptLimits.MaxBytes,
+                RetentionHours = retention,
+            };
+            context.Response.ContentType = "application/json; charset=utf-8";
+            await JsonSerializer.SerializeAsync(context.Response.Body, response,
+                ServerJsonContext.Default.MeasurementReceiptCapacityResponse, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsStorageFailure(ex) && !context.Response.HasStarted)
+        {
+            await Unavailable(context);
+        }
+    }
+
+    internal static async Task HandleCleanupAsync(HttpContext context, Tsdb db, int retention)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        try
+        {
+            if (retention == 0)
+            {
+                await EndpointIngestUtils.WriteJsonErrorAsync(context, 409, "cleanup_disabled", "尚未启用回执清理。");
+                return;
+            }
+            var query = context.Request.Query;
+            bool apply = query["apply"] == "true";
+            if (query.Count != 0 && (query.Count != 1 || !apply && query["apply"] != "false"))
+                throw new JsonException();
+            byte[] buffer = new byte[8193];
+            int length = context.Request.ContentLength > 8192 ? buffer.Length
+                : await context.Request.Body.ReadAtLeastAsync(buffer, buffer.Length, false, token).ConfigureAwait(false);
+            if (length > 8192)
+            {
+                await EndpointIngestUtils.WriteJsonErrorAsync(context, 413, "request_too_large", "清理请求最多 8192 字节。");
+                return;
+            }
+            using var json = JsonDocument.Parse(buffer.AsMemory(0, length), new JsonDocumentOptions { MaxDepth = 1 });
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() is < 1 or > 128)
+                throw new JsonException();
+            var ids = new Guid[root.GetArrayLength()];
+            var seen = new HashSet<Guid>();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (root[i].ValueKind != JsonValueKind.String || !root[i].TryGetGuid(out ids[i])
+                    || ids[i] == Guid.Empty || !seen.Add(ids[i]))
+                    throw new JsonException();
+            }
+            var items = new MeasurementReceiptAcknowledgeResponse[ids.Length];
+            for (int i = 0; i < ids.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var decision = db.ExpireReceipt(ids[i], TimeSpan.FromHours(retention), apply, token);
+                items[i] = new(ids[i], decision switch
+                {
+                    ReceiptDecision.Missing => "missing",
+                    ReceiptDecision.Expired => "expired",
+                    ReceiptDecision.Eligible => "eligible",
+                    _ => "not_eligible",
+                });
+            }
+            context.Response.ContentType = "application/json; charset=utf-8";
+            await JsonSerializer.SerializeAsync(context.Response.Body, new ReceiptCleanupResponse(items),
+                ServerJsonContext.Default.ReceiptCleanupResponse, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "需要 1 至 128 个不同的非空 UUID，可选 apply=true 或 false。");
+        }
+        catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
+        {
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 504, "receipt_timeout", "清理超时，请重新核对各批次。");
+        }
+        catch (Exception ex) when (IsStorageFailure(ex) && !context.Response.HasStarted)
+        {
+            await Unavailable(context);
+        }
     }
 
     internal static async Task HandleAsync(HttpContext context, Tsdb db, string measurement, string batchId,
@@ -75,12 +187,12 @@ internal static class MeasurementReceiptHandler
         {
             if (HttpMethods.IsGet(request.Method))
             {
-                if (db.IsReceiptExpired(id, measurement))
+                receipt = db.FindReceipt(id, measurement);
+                if (receipt is { Expired: true })
                 {
                     await Error(410, "receipt_expired", "该批次身份已过期，禁止静默重写。保留原批次仅供审计。");
                     return;
                 }
-                receipt = db.FindReceipt(id, measurement);
                 if (receipt is null)
                 {
                     await Error(404, "receipt_not_found", "当前目标没有对应回执，不能据此推断未写入。");
@@ -95,15 +207,18 @@ internal static class MeasurementReceiptHandler
                     await Error(400, "bad_request", "X-SonnetDB-Workload 只接受 realtime 或 backfill。");
                     return;
                 }
-                if (!admission.TryEnter(db, workload == "backfill", out var lease))
+                if (request.ContentLength > MeasurementReceipt.MaxBytes)
                 {
-                    await Error(429, "receipt_busy", "该数据库的当前批写类别已达到并发上限。");
+                    await Error(413, "request_too_large", "回执请求体不能超过 1 MiB。");
+                    return;
+                }
+                if (!admission.TryEnter(db, workload == "backfill", request.ContentLength, out var lease))
+                {
+                    await Error(429, "receipt_busy", "该数据库的当前批写类别已达到并发或字节上限。");
                     return;
                 }
                 using (lease)
                 {
-                    if (!db.ReceiptIdentityExists(id))
-                        db.EnsureReceiptAdmission();
                     byte[]? body = await ReadBodyAsync(request, deadline.Token).ConfigureAwait(false);
                     if (body is null)
                     {

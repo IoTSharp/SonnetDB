@@ -5,6 +5,7 @@ using SonnetDB.Backup;
 using SonnetDB.Documents;
 using SonnetDB.Engine;
 using SonnetDB.Engine.Compaction;
+using SonnetDB.Exceptions;
 using SonnetDB.Graphs;
 using SonnetDB.Graphs.Storage;
 using SonnetDB.Model;

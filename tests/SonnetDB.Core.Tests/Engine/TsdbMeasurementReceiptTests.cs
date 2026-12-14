@@ -1,5 +1,6 @@
 using SonnetDB.Engine;
 using SonnetDB.Engine.Compaction;
+using SonnetDB.Exceptions;
 using SonnetDB.Query;
 using Xunit;
 
@@ -83,6 +84,9 @@ public sealed class TsdbMeasurementReceiptTests : IDisposable
         var replay = await reopened.WriteReceiptAsync(_id, "cpu", Body, deadline.Token);
         Assert.Equal(0, replay.Inserted);
         Assert.Equal("UIU", replay.Receipt?.States);
+        Assert.Equal(ReceiptDecision.NotEligible, reopened.AcknowledgeReceipt(_id, "cpu", MeasurementReceipt.Hash(Body), deadline.Token));
+        Assert.Equal(ReceiptDecision.NotEligible, reopened.ExpireReceipt(_id, TimeSpan.Zero, true, deadline.Token));
+        Assert.Equal(0, reopened.PruneAcknowledgedReceipts(TimeSpan.Zero, 1, deadline.Token));
         Assert.Equal(reopened.FindReceipt(_id, "cpu"), replay.Receipt);
         AssertValues(reopened, 1.5);
     }

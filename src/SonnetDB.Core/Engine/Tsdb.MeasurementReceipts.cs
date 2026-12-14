@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using SonnetDB.Exceptions;
 using SonnetDB.Ingest;
 using SonnetDB.Wal;
 
@@ -21,10 +23,34 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
         return Path.Combine(root, DirectoryName, key[..2], key + ".receipt");
     }
 
-    internal static string ExpiredPathFor(string root, Guid id)
-        => Path.ChangeExtension(PathFor(root, id), ExpiredSuffix.TrimStart('.'));
+    internal long AcknowledgedAt { get; init; }
+    internal bool Conflict { get; init; }
+    internal int Length => 234 + States.Length + (Conflict || AcknowledgedAt != 0 ? 21 : 0);
 
-    internal static MeasurementReceipt? Load(string path, Guid id)
+    internal static string ExpiredPathFor(string root, Guid id) => MeasurementReceiptArchive.PathFor(root, id);
+
+    internal static string LegacyPath(string root, Guid id) => Path.ChangeExtension(PathFor(root, id), ".expired");
+
+    internal static void CheckPath(string path)
+    {
+        string parent = Path.GetDirectoryName(path)!;
+        RejectLink(Path.GetDirectoryName(parent)!);
+        RejectLink(parent);
+        RejectLink(path);
+    }
+
+    private static void RejectLink(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("回执目录或文件不能是重解析点。");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+    }
+
+    internal static MeasurementReceipt? Load(string path, Guid id, bool expired = false)
     {
         byte[] bytes;
         try
@@ -39,69 +65,59 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
         catch (DirectoryNotFoundException) { return null; }
 
         string[] parts = Encoding.ASCII.GetString(bytes).Split('\n');
-        if (parts.Length != 6 || parts[0] != "SDBR1" || parts[1] != id.ToString("N")
+        bool marked = parts[0] == "SDBR2";
+        if (parts.Length != (expired ? 5 : marked ? 7 : 6)
+            || (expired ? parts[0] != "SDBE1" : !marked && parts[0] != "SDBR1")
+            || parts[1] != id.ToString("N")
             || parts[2].Length != 64 || !parts[2].All(char.IsAsciiHexDigit)
             || parts[3].Length != 64 || !parts[3].All(char.IsAsciiHexDigit)
-            || parts[4].Length is < 1 or > 512
-            || parts[4].Any(static state => state is not (Invalid or Rejected or Confirmed or Unknown))
-            || parts[5].Length != 64 || parts[5] != Hash(bytes.AsSpan(0, bytes.Length - 64)))
+            || parts[^1].Length != 64 || parts[^1] != Hash(bytes.AsSpan(0, bytes.Length - 64)))
             throw new InvalidDataException("批写回执格式、标识或校验和无效，禁止重新写入。");
-        return new(id, parts[2], parts[3], parts[4]);
-    }
-
-    internal static MeasurementReceipt? LoadExpired(string path, Guid id)
-    {
-        byte[] bytes;
-        try
-        {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (file.Length is < 1 or > 1024)
-                throw new InvalidDataException("过期批次回执长度无效。");
-            bytes = new byte[(int)file.Length];
-            file.ReadExactly(bytes);
-        }
-        catch (FileNotFoundException) { return null; }
-        catch (DirectoryNotFoundException) { return null; }
-
-        string[] parts = Encoding.ASCII.GetString(bytes).Split('\n');
-        if (parts.Length != 5 || parts[0] != "SDBE1" || parts[1] != id.ToString("N")
-            || parts[2].Length != 64 || !parts[2].All(char.IsAsciiHexDigit)
-            || parts[3].Length != 64 || !parts[3].All(char.IsAsciiHexDigit)
-            || parts[4].Length != 64 || parts[4] != Hash(bytes.AsSpan(0, bytes.Length - 64)))
-            throw new InvalidDataException("过期批次身份格式或校验和无效，禁止重新写入。");
-        return new(id, parts[2], parts[3], string.Empty, Expired: true);
+        if (expired)
+            return new(id, parts[2], parts[3], string.Empty, true);
+        if (parts[4].Length is < 1 or > 512 || parts[4].Any(static state => state is not (Invalid or Rejected or Confirmed or Unknown)))
+            throw new InvalidDataException("回执状态无效。");
+        var receipt = new MeasurementReceipt(id, parts[2], parts[3], parts[4]);
+        if (!marked)
+            return receipt;
+        if (parts[5] == "X0000000000000000000")
+            return receipt with { Conflict = true };
+        if (parts[5].Length != 20 || parts[5][0] != 'A' || receipt.States.Contains(Unknown)
+            || !long.TryParse(parts[5].AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out long ticks)
+            || ticks <= 0 || ticks > DateTimeOffset.MaxValue.Ticks)
+            throw new InvalidDataException("回执确认标记无效。");
+        return receipt with { AcknowledgedAt = ticks };
     }
 
     internal static void ValidateBackupFile(string path, string relativePath)
     {
         string normalized = relativePath.Replace('\\', '/');
-        string fileName = Path.GetFileName(normalized);
-        if (!normalized.StartsWith(DirectoryName + "/", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"回执路径不在 {DirectoryName} 目录内。");
-        string idText = fileName.EndsWith(".ack", StringComparison.OrdinalIgnoreCase)
-            ? fileName[..^12]
-            : Path.GetFileNameWithoutExtension(fileName);
-        if (!Guid.TryParseExact(idText, "N", out Guid id) || id == Guid.Empty)
-            throw new InvalidDataException($"回执文件名无效：{relativePath}。");
-        if (fileName.EndsWith(".ack", StringComparison.OrdinalIgnoreCase))
+        string name = Path.GetFileName(normalized);
+        if (name.Length == 12 && name.EndsWith(ExpiredSuffix, StringComparison.Ordinal))
         {
-            string[] lines = File.ReadAllLines(path, Encoding.ASCII);
-            if (lines.Length != 3 || lines[0] != "SDBA1" || lines[1] != id.ToString("N")
-                || lines[2].Length != 64 || !lines[2].All(char.IsAsciiHexDigit))
-                throw new InvalidDataException($"回执对账标记无效：{relativePath}。");
+            MeasurementReceiptArchive.Validate(path, normalized);
+            return;
         }
-        else if (fileName.EndsWith(ExpiredSuffix, StringComparison.OrdinalIgnoreCase))
+        if (name.Length < 33 || !Guid.TryParseExact(name.AsSpan(0, 32), "N", out Guid id) || id == Guid.Empty
+            || normalized != $"{DirectoryName}/{name[..2]}/{name}" || name[..32] != id.ToString("N"))
+            throw new InvalidDataException("回执路径无效。");
+        string suffix = name[32..];
+        if (suffix == ".receipt.ack")
         {
-            if (LoadExpired(path, id) is null)
-                throw new InvalidDataException($"过期回执内容无效：{relativePath}。");
+            // 旧版确认不带内层校验和，保留供审计，不能用来授权删除。
+            using var file = File.OpenRead(path);
+            Span<byte> bytes = stackalloc byte[104];
+            if (file.Length != bytes.Length)
+                throw new InvalidDataException("旧回执确认长度无效。");
+            file.ReadExactly(bytes);
+            string ack = Encoding.ASCII.GetString(bytes);
+            if (!ack.StartsWith($"SDBA1\n{id:N}\n", StringComparison.Ordinal) || ack[^1] != '\n'
+                || !ack[39..^1].All(char.IsAsciiHexDigit))
+                throw new InvalidDataException("旧回执确认无效。");
+            return;
         }
-        else if (fileName.EndsWith(".receipt", StringComparison.OrdinalIgnoreCase))
-        {
-            if (Load(path, id) is null)
-                throw new InvalidDataException($"回执内容无效：{relativePath}。");
-        }
-        else
-            throw new InvalidDataException($"回执文件扩展名无效：{relativePath}。");
+        if (suffix is not (".receipt" or ExpiredSuffix) || Load(path, id, suffix == ExpiredSuffix) is null)
+            throw new InvalidDataException("回执文件无效。");
     }
 
     internal void Publish(string path, bool replace)
@@ -114,7 +130,10 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
             DirectoryFsync.FlushRequired(Path.GetDirectoryName(parent)!);
             DirectoryFsync.FlushRequired(parent);
         }
-        byte[] body = Encoding.ASCII.GetBytes($"SDBR1\n{BatchId:N}\n{TargetHash}\n{PayloadSha256}\n{States}\n");
+        string marker = Conflict ? "X0000000000000000000\n" : AcknowledgedAt > 0
+            ? "A" + AcknowledgedAt.ToString("D19", CultureInfo.InvariantCulture) + "\n" : "";
+        string version = marker.Length == 0 ? "SDBR1" : "SDBR2";
+        byte[] body = Encoding.ASCII.GetBytes($"{version}\n{BatchId:N}\n{TargetHash}\n{PayloadSha256}\n{States}\n{marker}");
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool ownsTemp = false;
         try
@@ -136,38 +155,6 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
                 File.Delete(temp);
         }
     }
-
-    internal void PublishExpired(string path)
-    {
-        string directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
-        byte[] body = Encoding.ASCII.GetBytes($"SDBE1\n{BatchId:N}\n{TargetHash}\n{PayloadSha256}\n");
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        bool ownsTemp = false;
-        try
-        {
-            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                ownsTemp = true;
-                file.Write(body);
-                file.Write(Encoding.ASCII.GetBytes(Hash(body)));
-                file.Flush(flushToDisk: true);
-            }
-            File.Move(temp, path, overwrite: false);
-            ownsTemp = false;
-            DirectoryFsync.FlushRequired(directory);
-        }
-        finally
-        {
-            if (ownsTemp && File.Exists(temp))
-                File.Delete(temp);
-        }
-    }
-}
-
-internal sealed class ReceiptExpiredException(Guid id) : InvalidOperationException($"批次 {id:D} 已过期，禁止静默重写。")
-{
-    internal Guid BatchId { get; } = id;
 }
 
 public sealed partial class Tsdb
@@ -176,237 +163,335 @@ public sealed partial class Tsdb
     private readonly SemaphoreSlim[] _receiptLocks = Enumerable.Range(0, 32).Select(static _ => new SemaphoreSlim(1, 1)).ToArray();
     private readonly object _receiptMaintenanceSync = new();
     internal Func<DateTimeOffset> ReceiptUtcNow { get; set; } = static () => DateTimeOffset.UtcNow;
+    private ReceiptCapacitySnapshot? _receiptCapacity;
 
     internal MeasurementReceipt? FindReceipt(Guid id, string measurement)
-    {
-        var receipt = ReadReceipt(id)
-            ?? MeasurementReceipt.LoadExpired(MeasurementReceipt.ExpiredPathFor(RootDirectory, id), id);
-        return receipt?.TargetHash == MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement)) ? receipt : null;
-    }
-
-    internal bool IsReceiptExpired(Guid id, string measurement, string? payloadSha256 = null)
-    {
-        string target = MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement));
-        var expired = MeasurementReceipt.LoadExpired(MeasurementReceipt.ExpiredPathFor(RootDirectory, id), id);
-        return expired is not null && expired.TargetHash == target
-            && (payloadSha256 is null || expired.PayloadSha256 == payloadSha256);
-    }
-
-    /// <summary>在读取请求体前执行一次有界回执容量准入检查。</summary>
-    internal void EnsureReceiptAdmission()
-    {
-        if (_options.ReceiptPolicy.MaxBytes == 0 && _options.ReceiptPolicy.MaxLiveBatches == 0)
-            return;
-        lock (_receiptMaintenanceSync)
-        {
-            ReceiptCapacitySnapshot capacity = GetReceiptCapacity(_options.ReceiptPolicy.MaxScanEntries);
-            if (!capacity.Complete
-                || (_options.ReceiptPolicy.MaxBytes > 0 && capacity.Bytes >= _options.ReceiptPolicy.MaxBytes)
-                || (_options.ReceiptPolicy.MaxLiveBatches > 0 && capacity.LiveBatches >= _options.ReceiptPolicy.MaxLiveBatches))
-                throw new ReceiptCapacityExceededException("逐项回执容量扫描未完成或已达到配置上限，请先完成对账并执行有界清理。");
-        }
-    }
-
-    internal bool ReceiptIdentityExists(Guid id)
-        => ReadReceipt(id) is not null
-            || MeasurementReceipt.LoadExpired(MeasurementReceipt.ExpiredPathFor(RootDirectory, id), id) is not null;
-
-    private MeasurementReceipt? ReadReceipt(Guid id)
     {
         lock (_shutdownSync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return MeasurementReceipt.Load(MeasurementReceipt.PathFor(RootDirectory, id), id);
+            var receipt = ReadReceipt(id, default);
+            return receipt?.TargetHash == MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement)) ? receipt : null;
         }
     }
 
-    // null 表示同库 ID 已绑定其他字节或目标。已存在的意图即使只有 unknown 也绝不补写。
+    private MeasurementReceipt? ReadReceipt(Guid id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string path = MeasurementReceipt.PathFor(RootDirectory, id);
+        string legacy = MeasurementReceipt.LegacyPath(RootDirectory, id);
+        MeasurementReceipt.CheckPath(path);
+        MeasurementReceipt.CheckPath(legacy);
+        MeasurementReceipt.CheckPath(MeasurementReceipt.ExpiredPathFor(RootDirectory, id));
+        // 先看原件再读归档，清理与 GET 并发时不会跨过两份记录。
+        var live = MeasurementReceipt.Load(path, id);
+        var archived = MeasurementReceipt.Load(legacy, id, expired: true)
+            ?? MeasurementReceiptArchive.Find(RootDirectory, id, token);
+        if (live is not null && archived is not null && (live.PayloadSha256 != archived.PayloadSha256
+            || live.TargetHash != archived.TargetHash || live.Conflict || live.States.Contains(MeasurementReceipt.Unknown)))
+            throw new InvalidDataException("活动回执与过期身份冲突。");
+        return archived ?? live;
+    }
+
+    private SemaphoreSlim Gate(Guid id) => _receiptLocks[id.GetHashCode() & (_receiptLocks.Length - 1)];
+
+    private void PublishReceipt(MeasurementReceipt receipt, MeasurementReceipt? previous, CancellationToken token)
+    {
+        // 锁仅覆盖容量计账和文件发布。逐点写入和 WAL 同步不占用维护锁。
+        lock (_receiptMaintenanceSync)
+        {
+            token.ThrowIfCancellationRequested();
+            var policy = _options.ReceiptPolicy;
+            int growth = receipt.Length - (previous?.Length ?? 0);
+            if ((previous is null || growth > 0 && !receipt.Conflict) && (policy.MaxBytes > 0 || policy.MaxLiveBatches > 0))
+            {
+                var capacity = _receiptCapacity ?? ScanCapacity(policy.MaxScanEntries, token);
+                if (capacity.Complete)
+                    _receiptCapacity = capacity;
+                if (!capacity.Complete || policy.MaxBytes > 0 && growth > policy.MaxBytes - capacity.Bytes
+                    || previous is null && policy.MaxLiveBatches > 0 && capacity.LiveBatches >= policy.MaxLiveBatches)
+                    throw new ReceiptCapacityExceededException("回执容量不足或扫描不完整，请核查容量并对账。");
+            }
+            try
+            {
+                receipt.Publish(MeasurementReceipt.PathFor(RootDirectory, receipt.BatchId), replace: previous is not null);
+                if (_receiptCapacity is { } current)
+                    _receiptCapacity = current with
+                    {
+                        Bytes = current.Bytes + growth,
+                        LiveBatches = current.LiveBatches + (previous is null ? 1 : 0),
+                    };
+            }
+            catch
+            {
+                _receiptCapacity = null;
+                throw;
+            }
+        }
+    }
+
+    private void MarkConflict(MeasurementReceipt receipt)
+    {
+        if (!receipt.Expired && !receipt.Conflict)
+            PublishReceipt(receipt with { Conflict = true, AcknowledgedAt = 0 }, receipt, CancellationToken.None);
+    }
+
     internal async Task<(MeasurementReceipt? Receipt, int Inserted)> WriteReceiptAsync(
         Guid id, string measurement, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
         if (body.Length > MeasurementReceipt.MaxBytes)
             throw new BulkIngestException("逐项批写最多接受 1 MiB。");
-        var gate = _receiptLocks[id.GetHashCode() & (_receiptLocks.Length - 1)];
+        var gate = Gate(id);
         if (!await gate.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false))
             throw new TimeoutException("等待批次回执超时。");
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            string target = MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement));
-            string digest = MeasurementReceipt.Hash(body.Span);
-            if (MeasurementReceipt.LoadExpired(MeasurementReceipt.ExpiredPathFor(RootDirectory, id), id) is { } expired)
+            EnterBatchWriteAdmission();
+            try
             {
-                if (expired.TargetHash == target && expired.PayloadSha256 == digest)
-                    throw new ReceiptExpiredException(id);
-                return (null, 0);
-            }
-            if (ReadReceipt(id) is { } existing)
-                return (existing.TargetHash == target && existing.PayloadSha256 == digest ? existing : null, 0);
-
-            using var reader = new JsonPointsReader(body, measurementOverride: measurement);
-            var points = reader.ReadReceiptPoints(cancellationToken);
-            char[] states = points.Select(static p => p is null ? MeasurementReceipt.Invalid : MeasurementReceipt.Unknown).ToArray();
-            var pending = new MeasurementReceipt(id, target, digest, new string(states));
-            string path = MeasurementReceipt.PathFor(RootDirectory, id);
-            lock (_receiptMaintenanceSync)
-            {
-                if (_options.ReceiptPolicy.MaxBytes > 0 || _options.ReceiptPolicy.MaxLiveBatches > 0)
+                cancellationToken.ThrowIfCancellationRequested();
+                string target = MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement));
+                string digest = MeasurementReceipt.Hash(body.Span);
+                if (ReadReceipt(id, cancellationToken) is { } existing)
                 {
-                    var capacity = GetReceiptCapacity(_options.ReceiptPolicy.MaxScanEntries);
-                    if (!capacity.Complete
-                        || (_options.ReceiptPolicy.MaxBytes > 0
-                            && capacity.Bytes + EstimateReceiptBytes(states.Length) > _options.ReceiptPolicy.MaxBytes)
-                        || (_options.ReceiptPolicy.MaxLiveBatches > 0
-                            && capacity.LiveBatches >= _options.ReceiptPolicy.MaxLiveBatches))
-                        throw new ReceiptCapacityExceededException("逐项回执容量扫描未完成或已达到配置上限，请先完成对账并执行有界清理。");
+                    if (existing.TargetHash != target || existing.PayloadSha256 != digest)
+                    {
+                        MarkConflict(existing);
+                        return (null, 0);
+                    }
+                    if (existing.Expired)
+                        throw new ReceiptExpiredException(id);
+                    return (existing, 0);
                 }
-                EnterBatchWriteAdmission();
-                try
+                using var reader = new JsonPointsReader(body, measurementOverride: measurement);
+                var points = reader.ReadReceiptPoints(cancellationToken);
+                char[] states = points.Select(static p => p is null ? MeasurementReceipt.Invalid : MeasurementReceipt.Unknown).ToArray();
+                var pending = new MeasurementReceipt(id, target, digest, new string(states));
+                PublishReceipt(pending, null, cancellationToken);
+                int inserted = 0;
+                for (int i = 0; i < points.Length; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    pending.Publish(path, replace: false);
-                    int inserted = 0;
-                    for (int i = 0; i < points.Length; i++)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (points[i] is not { } point)
-                            continue;
-                        int count = WriteManyChunk([point], hasBatchWriteAdmission: false, exactNames: false,
-                            cancellationToken, reportSinglePointRejection: true);
-                        states[i] = count == 1 ? MeasurementReceipt.Confirmed : MeasurementReceipt.Rejected;
-                        inserted += count;
-                    }
-
-                    // 即使常规写入仅缓存 WAL，回执也必须在数据的同步屏障之后发布。
-                    if (inserted > 0 && !_options.SyncWalOnEveryWrite)
-                    {
-                        WalGroupCommitTicket sync;
-                        lock (_writeSync)
-                        {
-                            ThrowIfFlushRecoveryFault();
-                            sync = _walGroupCommit.Prepare(_walSet!);
-                        }
-                        sync.Wait();
-                    }
-                    var receipt = pending with { States = new string(states) };
-                    receipt.Publish(path, replace: true);
-                    return (receipt, inserted);
+                    if (points[i] is not { } point)
+                        continue;
+                    int count = WriteManyChunk([point], hasBatchWriteAdmission: false, exactNames: false,
+                        cancellationToken, reportSinglePointRejection: true);
+                    states[i] = count == 1 ? MeasurementReceipt.Confirmed : MeasurementReceipt.Rejected;
+                    inserted += count;
                 }
-                finally
+
+                // 即使常规写入仅缓存 WAL，回执也必须在数据的同步屏障之后发布。
+                if (inserted > 0 && !_options.SyncWalOnEveryWrite)
                 {
-                    ExitBatchWriteAdmission();
+                    WalGroupCommitTicket sync;
+                    lock (_writeSync)
+                    {
+                        ThrowIfFlushRecoveryFault();
+                        sync = _walGroupCommit.Prepare(_walSet!);
+                    }
+                    sync.Wait();
                 }
+                var receipt = pending with { States = new string(states) };
+                PublishReceipt(receipt, pending, CancellationToken.None);
+                return (receipt, inserted);
             }
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    private static long EstimateReceiptBytes(int pointCount)
-        => 6 + 32 + 1 + 64 + 1 + 64 + 1 + pointCount + 1 + 64;
-
-    /// <summary>记录调用方已独立核对的批次摘要，供过期清理使用。</summary>
-    public ReceiptDecision AcknowledgeReceipt(Guid id, string measurement, string digest, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var gate = _receiptLocks[id.GetHashCode() & (_receiptLocks.Length - 1)];
-        gate.Wait(cancellationToken);
-        try
-        {
-            lock (_receiptMaintenanceSync)
-            {
-                var receipt = ReadReceipt(id);
-                if (receipt is null || receipt.TargetHash != MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement))
-                    || receipt.PayloadSha256 != digest)
-                    return ReceiptDecision.Missing;
-                string path = MeasurementReceipt.PathFor(RootDirectory, id) + ".ack";
-                if (File.Exists(path))
-                    return ReceiptDecision.AlreadyAcknowledged;
-                File.WriteAllText(path, $"SDBA1\n{id:N}\n{digest}\n", Encoding.ASCII);
-                using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read))
-                    file.Flush(flushToDisk: true);
-                DirectoryFsync.FlushRequired(Path.GetDirectoryName(path)!);
-                return ReceiptDecision.Acknowledged;
-            }
+            finally { ExitBatchWriteAdmission(); }
         }
         finally { gate.Release(); }
     }
 
-    /// <summary>在已确认且达到保留期后，将活动回执原子转换为不可重写的过期身份。</summary>
+    private ReceiptDecision MaintainReceipt(Guid id, Func<ReceiptDecision> action, CancellationToken token)
+    {
+        var gate = Gate(id);
+        if (!gate.Wait(TimeSpan.FromSeconds(5), token))
+            throw new TimeoutException("等待回执维护超时。");
+        try
+        {
+            EnterBatchWriteAdmission();
+            try
+            {
+                lock (_receiptMaintenanceSync)
+                {
+                    token.ThrowIfCancellationRequested();
+                    return action();
+                }
+            }
+            finally { ExitBatchWriteAdmission(); }
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>将摘要确认时间与已知逐点结果写入同一份带校验和的记录。重复确认不重置保留期。</summary>
+    public ReceiptDecision AcknowledgeReceipt(Guid id, string measurement, string digest, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(measurement);
+        ArgumentNullException.ThrowIfNull(digest);
+        if (digest.Length != 64 || !digest.All(char.IsAsciiHexDigit))
+            throw new ArgumentException("需要 SHA-256 摘要。", nameof(digest));
+        return MaintainReceipt(id, () =>
+        {
+            var receipt = ReadReceipt(id, cancellationToken);
+            if (receipt is null)
+                return ReceiptDecision.Missing;
+            if (receipt.TargetHash != MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement))
+                || !string.Equals(receipt.PayloadSha256, digest, StringComparison.OrdinalIgnoreCase))
+            {
+                MarkConflict(receipt);
+                return ReceiptDecision.Conflict;
+            }
+            if (receipt.Expired)
+                return ReceiptDecision.Expired;
+            if (receipt.Conflict)
+                return ReceiptDecision.Conflict;
+            if (receipt.States.Contains(MeasurementReceipt.Unknown))
+                return ReceiptDecision.NotEligible;
+            if (receipt.AcknowledgedAt != 0)
+                return ReceiptDecision.AlreadyAcknowledged;
+            PublishReceipt(receipt with { AcknowledgedAt = ReceiptUtcNow().UtcTicks }, receipt, cancellationToken);
+            return ReceiptDecision.Acknowledged;
+        }, cancellationToken);
+    }
+
+    /// <summary>仅归档已明确确认、无冲突且保留期已满的批次。先同步不可重写身份再删除原件。</summary>
     public ReceiptDecision ExpireReceipt(Guid id, TimeSpan retention, bool apply, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.Zero);
-        cancellationToken.ThrowIfCancellationRequested();
-        var gate = _receiptLocks[id.GetHashCode() & (_receiptLocks.Length - 1)];
-        gate.Wait(cancellationToken);
-        try
+        return MaintainReceipt(id, () =>
         {
-            lock (_receiptMaintenanceSync)
-            {
-                string path = MeasurementReceipt.PathFor(RootDirectory, id);
-                var receipt = ReadReceipt(id);
-                if (receipt is null)
-                    return MeasurementReceipt.LoadExpired(MeasurementReceipt.ExpiredPathFor(RootDirectory, id), id) is not null
-                        ? ReceiptDecision.Expired : ReceiptDecision.Missing;
-                string ack = path + ".ack";
-                var receiptTime = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
-                if (!File.Exists(ack) || ReceiptUtcNow() - receiptTime < retention)
-                    return ReceiptDecision.NotEligible;
-                if (!apply)
-                    return ReceiptDecision.Acknowledged;
-                new MeasurementReceipt(id, receipt.TargetHash, receipt.PayloadSha256, string.Empty, Expired: true)
-                    .PublishExpired(MeasurementReceipt.ExpiredPathFor(RootDirectory, id));
-                File.Delete(path);
-                File.Delete(ack);
-                DirectoryFsync.FlushRequired(Path.GetDirectoryName(path)!);
+            string path = MeasurementReceipt.PathFor(RootDirectory, id);
+            var identity = ReadReceipt(id, cancellationToken);
+            if (identity is null)
+                return ReceiptDecision.Missing;
+            // 归档发布后若原件删除失败，重复执行时仍要重新校验原件和归档。
+            var receipt = identity.Expired ? MeasurementReceipt.Load(path, id) : identity;
+            if (receipt is null)
                 return ReceiptDecision.Expired;
+            if (receipt.Conflict || receipt.States.Contains(MeasurementReceipt.Unknown) || receipt.AcknowledgedAt == 0
+                || ReceiptUtcNow().UtcTicks - receipt.AcknowledgedAt < retention.Ticks)
+                return ReceiptDecision.NotEligible;
+            if (!apply)
+                return ReceiptDecision.Eligible;
+            try
+            {
+                long growth = MeasurementReceiptArchive.Add(RootDirectory, receipt, cancellationToken);
+                File.Delete(path);
+                DirectoryFsync.FlushRequired(Path.GetDirectoryName(path)!);
+                if (_receiptCapacity is { } current)
+                    _receiptCapacity = current with
+                    {
+                        Bytes = current.Bytes + growth - receipt.Length,
+                        LiveBatches = current.LiveBatches - 1,
+                        ExpiredBatches = current.ExpiredBatches + (growth == 0 ? 0 : 1),
+                    };
             }
-        }
-        finally { gate.Release(); }
+            catch
+            {
+                _receiptCapacity = null;
+                throw;
+            }
+            return ReceiptDecision.Expired;
+        }, cancellationToken);
     }
 
-    /// <summary>按固定批次数和扫描预算清理已确认的过期批次，未知批次永不删除。</summary>
+    private IEnumerable<FileInfo> ReceiptFiles(CancellationToken token)
+    {
+        var directory = new DirectoryInfo(Path.Combine(RootDirectory, MeasurementReceipt.DirectoryName));
+        try
+        {
+            if ((File.GetAttributes(directory.FullName) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("回执目录不能为重解析点。");
+        }
+        catch (DirectoryNotFoundException) { yield break; }
+        catch (FileNotFoundException) { yield break; }
+        foreach (var bucket in directory.EnumerateFileSystemInfos())
+        {
+            token.ThrowIfCancellationRequested();
+            if (bucket is not DirectoryInfo shard || bucket.Name.Length != 2 || !bucket.Name.All(char.IsAsciiHexDigit)
+                || (bucket.Attributes & FileAttributes.ReparsePoint) != 0 || bucket.Name != bucket.Name.ToLowerInvariant())
+                throw new InvalidDataException("回执目录分桶无效。");
+            foreach (var entry in shard.EnumerateFileSystemInfos())
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry is not FileInfo file || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("回执目录包含非普通文件。");
+                yield return file;
+            }
+        }
+    }
+
+    /// <summary>在单次扫描预算和 30 秒期限内，最多处理 1024 个已对账批次。未扫描的文件保留。</summary>
     public int PruneAcknowledgedReceipts(TimeSpan retention, int maxBatches, CancellationToken cancellationToken = default)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfNegative(maxBatches);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxBatches, 1024);
         if (maxBatches == 0)
             return 0;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
         int done = 0;
-        string directory = Path.Combine(RootDirectory, MeasurementReceipt.DirectoryName);
-        if (!Directory.Exists(directory))
-            return 0;
-        int scanned = 0;
-        foreach (string path in Directory.EnumerateFiles(directory, "*.receipt", SearchOption.AllDirectories))
+        foreach (var file in ReceiptFiles(deadline.Token).Take(_options.ReceiptPolicy.MaxScanEntries))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (done >= maxBatches)
-                break;
-            if (++scanned > _options.ReceiptPolicy.MaxScanEntries)
-                break;
-            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out Guid id))
+            if (file.Extension != ".receipt" || !Guid.TryParseExact(Path.GetFileNameWithoutExtension(file.Name), "N", out Guid id)
+                || id == Guid.Empty || file.FullName != Path.GetFullPath(MeasurementReceipt.PathFor(RootDirectory, id)))
                 continue;
-            if (ExpireReceipt(id, retention, apply: true, cancellationToken) == ReceiptDecision.Expired)
-                done++;
+            if (ExpireReceipt(id, retention, true, deadline.Token) == ReceiptDecision.Expired && ++done >= maxBatches)
+                break;
         }
         return done;
     }
 
-    /// <summary>读取回执存储容量快照。扫描达到预算时 Complete 为 false。</summary>
-    public ReceiptCapacitySnapshot GetReceiptCapacity(int maxEntries = 100_000)
+    /// <summary>强制有界重计容量。未扫描完成时返回下界，不能用于批准新批次。</summary>
+    public ReceiptCapacitySnapshot GetReceiptCapacity(int maxEntries = 1_000_000, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxEntries, 1);
-        string directory = Path.Combine(RootDirectory, MeasurementReceipt.DirectoryName);
-        if (!Directory.Exists(directory))
-            return new(0, 0, 0, true);
-        long bytes = 0; int live = 0; int expired = 0; int seen = 0;
-        foreach (string path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        lock (_shutdownSync)
         {
-            if (++seen > maxEntries)
-                return new(bytes, live, expired, false);
-            bytes += new FileInfo(path).Length;
-            if (path.EndsWith(MeasurementReceipt.ExpiredSuffix, StringComparison.OrdinalIgnoreCase)) expired++; else if (path.EndsWith(".receipt", StringComparison.OrdinalIgnoreCase)) live++;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            lock (_receiptMaintenanceSync)
+            {
+                _receiptCapacity = null;
+                var result = ScanCapacity(Math.Min(maxEntries, _options.ReceiptPolicy.MaxScanEntries), cancellationToken);
+                if (result.Complete)
+                    _receiptCapacity = result;
+                return result;
+            }
+        }
+    }
+
+    internal MeasurementReceiptPolicy ReceiptLimits => _options.ReceiptPolicy;
+
+    private ReceiptCapacitySnapshot ScanCapacity(int maxEntries, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        long bytes = 0;
+        int live = 0, expired = 0, scanned = 0;
+        try
+        {
+            foreach (var file in ReceiptFiles(deadline.Token).Take(maxEntries + 1))
+            {
+                if (++scanned > maxEntries)
+                    return new(bytes, live, expired, false);
+                bytes = checked(bytes + file.Length);
+                if (file.Extension == ".receipt")
+                    live++;
+                else if (file.Extension == MeasurementReceipt.ExpiredSuffix)
+                {
+                    string relative = Path.GetRelativePath(RootDirectory, file.FullName).Replace('\\', '/');
+                    if (file.Name.Length == 12)
+                        expired += MeasurementReceiptArchive.Validate(file.FullName, relative, deadline.Token);
+                    else
+                    {
+                        MeasurementReceipt.ValidateBackupFile(file.FullName, relative);
+                        expired++;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return new(bytes, live, expired, false);
         }
         return new(bytes, live, expired, true);
     }

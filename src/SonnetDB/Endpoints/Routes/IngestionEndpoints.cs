@@ -23,7 +23,11 @@ internal static partial class SonnetDbEndpoints
         var registry = app.Services.GetRequiredService<TsdbRegistry>();
         var grants = app.Services.GetRequiredService<GrantsStore>();
         var metrics = app.Services.GetRequiredService<ServerMetrics>();
-        var admission = new ReceiptAdmission(app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ServerOptions>>().Value);
+        var options = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ServerOptions>>().Value;
+        var admission = new ReceiptAdmission(options);
+        int retention = options.MeasurementReceiptRetentionHours;
+        ArgumentOutOfRangeException.ThrowIfNegative(retention);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(retention, 87_600);
 
         app.MapGet("/v1/db/{db}/json/receipts/capacity", async (HttpContext ctx, string db) =>
         {
@@ -32,7 +36,17 @@ internal static partial class SonnetDbEndpoints
             var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
             if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Admin).ConfigureAwait(false))
                 return;
-            await MeasurementReceiptHandler.HandleCapacityAsync(ctx, tsdb).ConfigureAwait(false);
+            await MeasurementReceiptHandler.HandleCapacityAsync(ctx, tsdb, admission, retention).ConfigureAwait(false);
+        });
+
+        app.MapPost("/v1/db/{db}/json/receipts/cleanup", async (HttpContext ctx, string db) =>
+        {
+            if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
+                return;
+            var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
+            if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Admin).ConfigureAwait(false))
+                return;
+            await MeasurementReceiptHandler.HandleCleanupAsync(ctx, tsdb, retention).ConfigureAwait(false);
         });
 
         app.MapPost("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}/ack", async
