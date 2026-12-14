@@ -94,7 +94,9 @@ internal sealed class KvSstWriter : IDisposable
         _tempPath = _path + ".tmp";
         if (File.Exists(_path))
             throw new IOException($"KV-LSM SST '{_path}' already exists.");
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        string directory = Path.GetDirectoryName(_path)!;
+        Directory.CreateDirectory(directory);
+        _options.OutputBudget?.BeforeCreate(directory);
         _stream = new FileStream(_tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024);
         _dataBlock = new KvSstBlockBuilder(_options.RestartInterval);
     }

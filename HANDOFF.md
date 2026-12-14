@@ -1,3 +1,10 @@
+## 2026-12-14（Asia/Shanghai）上一阶段推送与预编码、磁盘保护、恢复预检
+
+- 34 个文件按授权提交为 4b12c0ac321ffaaf9d78f4a08ae8d5a7cf1fed44，本地 main、origin/main 和 GitHub main 读回一致。提交前完整 restore、规定 format 与暂存差异检查 PASS，保留加载警告。按片段排除稀疏投影和复合主键查询，两个子模块及 parity-results 未变。GitHub Docker、Docs、Code Quality 成功。[CI](https://github.com/IoTSharp/SonnetDB/actions/runs/49253931507) 与 [CodeQL](https://github.com/IoTSharp/SonnetDB/actions/runs/49253931666) 受 Identity 10.0.15 NU1902/NU1903 阻断。[工作台](https://github.com/IoTSharp/SonnetDB/actions/runs/49253931541) 三个作业失败，其中 VS Code HTTP 打包缺 vue-tsc，另两项原因未确认。
+- 推送后继续本地编码。符合条件的共享 LSM INSERT 可锁外预编码主行，复核在线索引及批次后复用。后台合并新增 MinBackgroundCompactionFreeBytes，默认关闭，监测目标卷并限次退避。时序启动先预检整批标记和待清理段身份，再按原有协议执行。最终发布仍走共享日志，磁盘余量检查无法预留第三方写入的空间，预检不提供跨文件执行回滚。继续处理独立表发布、低空间持续积压与多段原子提交。未再次暂存、推送、部署或迁移。
+- Release 存储首轮 138 项通过。扩大回归的 50 秒无进展看门狗中断了 10 万行检查点用例，原批 UNKNOWN。原用例单项期限为 3 分钟，按同一构建拆分后 Core 272/272、检查点 4/4（245 秒外层，耗时约 209 秒）、Server 119/119，按 testId 去重 395。证据见 artifacts/phase4-01a272a2-2919/ 的 core-final、core-2、checkpoint-1 和 server-final。Server 默认构建零警告，21 个 C# 文件格式与 diff 检查 PASS，format 有工作区加载警告。未跑完整测试、Unix 实机、独立挂载卷、正式性能、NativeAOT 或现场。
+- Cordonix 回收任务进程树。拆分 Core 与检查点 PID 46408、8852，构建与格式 PID 48488、67724。核实归属后将专用临时目录、超时测试残余目录与转储移入回收站，保留原 TRX。进程查询无匹配，有不可访问项。
+
 ## 2026-12-14（Asia/Shanghai）两轮引擎改动推送与下一阶段
 
 - 42 文件按授权提交为 29192af382f1fdd9f92599b9f87a9ed4a852e91d，本地 main、origin/main 和 GitHub main 独立读回一致。完整 restore、规定 format、暂存 diff 检查 PASS，format 有工作区加载警告。分段排除其他会话的稀疏投影、复合主键点查及两个子模块，parity-results 未更改。GitHub Docker、Docs、Code Quality PASS。[CI](https://github.com/IoTSharp/SonnetDB/actions/runs/49245309248) 与 [CodeQL](https://github.com/IoTSharp/SonnetDB/actions/runs/49245309289) 因 Identity 10.0.15 NU1902/NU1903 失败。[管理工作台](https://github.com/IoTSharp/SonnetDB/actions/runs/49245309150) 三个作业失败，其中 VS Code HTTP 打包缺 vue-tsc，其余根因未确认。

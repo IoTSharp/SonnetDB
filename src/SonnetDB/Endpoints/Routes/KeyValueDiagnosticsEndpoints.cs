@@ -47,6 +47,7 @@ internal static partial class SonnetDbEndpoints
                 diagnostics.HotKeys.Select(static key => new KvHotKeyResponse(key.Key, key.Reads)).ToArray())
             {
                 BackgroundCompactionOutputRejections = diagnostics.BackgroundCompactionOutputRejections,
+                BackgroundCompactionSpaceRejections = diagnostics.BackgroundCompactionSpaceRejections,
                 SharedCompactionReservedBytes = includeSharedPool ? diagnostics.SharedCompactionReservedBytes : null,
                 SharedCompactionWaiters = includeSharedPool ? diagnostics.SharedCompactionWaiters : null,
                 SharedCompactionDeferrals = diagnostics.SharedCompactionDeferrals,

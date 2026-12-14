@@ -8,6 +8,25 @@ namespace SonnetDB.Tests;
 
 public sealed class ServerOptionsTests
 {
+    /// <summary>保留空间、单作业与共享池三个额度独立，零值保持旧行为，负数在启动时拒绝。</summary>
+    [Fact]
+    public void Bind_BackgroundCompactionFreeSpace_PreservesIndependentLimits()
+    {
+        const string prefix = "SonnetDBServer:Kv:";
+        const string minimum = prefix + "MinBackgroundCompactionFreeBytes";
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.Equal(0L, ServerOptionsBinder.Bind(config).Kv.MinBackgroundCompactionFreeBytes);
+        config[minimum] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[minimum] = "4294967296";
+        config[prefix + "MaxBackgroundCompactionOutputBytes"] = "33554432";
+        config[prefix + "MaxSharedBackgroundCompactionOutputBytes"] = "268435456";
+        var core = SonnetDbServiceRegistration.CreateKvOptions(ServerOptionsBinder.Bind(config).Kv);
+        Assert.Equal(4_294_967_296L, core.MinBackgroundCompactionFreeBytes);
+        Assert.Equal(33_554_432L, core.MaxBackgroundCompactionOutputBytes);
+        Assert.Equal(268_435_456L, core.MaxSharedBackgroundCompactionOutputBytes);
+    }
+
     /// <summary>时间窗口和跨引擎合并预算默认关闭，拒绝负数，独立保留长整型配置。</summary>
     [Fact]
     public void Bind_BlockWindowsAndSharedOutput_ValidateIndependentLimits()

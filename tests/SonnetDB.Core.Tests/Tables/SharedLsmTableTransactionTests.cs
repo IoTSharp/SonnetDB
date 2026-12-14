@@ -13,6 +13,105 @@ public sealed class SharedLsmTableTransactionTests(Xunit.Abstractions.ITestOutpu
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sndb-shared-txn-" + Guid.NewGuid().ToString("N"));
 
+    /// <summary>锁外编码的新增行在原提交锁内复核，只发布一次 WAL，重开保留行数和内容。</summary>
+    [Fact]
+    public void InsertEncoding_ReusesRowsOnlyAfterLockRecheckAndReopens()
+    {
+        using (var db = Open())
+        {
+            CreateTables(db);
+            var table = db.Tables.Open("b");
+            var engine = table.SharedStore!.Engine;
+            long before = engine.LastSequence;
+            var stages = new List<bool>();
+            table.InsertEncodingTestHook = reused =>
+            {
+                stages.Add(reused);
+                Assert.Equal(reused, Monitor.IsEntered(table.SynchronizationRoot));
+                Assert.Equal(reused, db.Tables.RowLocks.Inspect().Held > 0);
+            };
+            var result = Assert.IsType<InsertExecutionResult>(SqlExecutor.Execute(db,
+                "INSERT INTO b(id,code) VALUES(1,'before'),(2,'after') RETURNING id,code"));
+            Assert.Equal([false, true], stages);
+            Assert.Equal(2, result.RowsInserted);
+            Assert.Equal(before + 1, engine.LastSequence);
+            Assert.Equal([new object?[] { 1L, "before" }, new object?[] { 2L, "after" }], result.Returning!.Rows);
+            Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+        }
+        using var reopened = Open();
+        Assert.Equal(2, reopened.Tables.Open("b").RowCount);
+        Assert.Equal("after", Scalar(reopened, "SELECT code FROM b WHERE id=2"));
+    }
+
+    /// <summary>主行完成编码后同表有新提交，丢弃旧批次并在原逻辑中重新检查。</summary>
+    [Fact]
+    public void InsertEncoding_ConcurrentWriteDiscardsEarlierEncoding()
+    {
+        using var db = Open();
+        CreateTables(db);
+        var table = db.Tables.Open("b");
+        var stages = new List<bool>();
+        table.InsertEncodingTestHook = stages.Add;
+        table.InsertBatchPreparedTestHook = () => table.Insert([2L, "direct"]);
+        SqlExecutor.Execute(db, "INSERT INTO b(id,code) VALUES(1,'sql')");
+        Assert.Equal([false], stages);
+        Assert.Equal(2, table.RowCount);
+        Assert.Equal("direct", Scalar(db, "SELECT code FROM b WHERE id=2"));
+        Assert.Equal("sql", Scalar(db, "SELECT code FROM b WHERE id=1"));
+    }
+
+    /// <summary>编码后启动 ONLINE 构建，已扫描范围内的新行仍须同步写入未发布的索引。</summary>
+    [Fact]
+    public void InsertEncoding_OnlineIndexStartsBeforePublishAndMaintainsEarlierKeys()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var db = Open();
+        CreateTables(db);
+        var table = db.Tables.Open("b");
+        SqlExecutor.Execute(db, """
+            INSERT INTO b(id,code) VALUES
+                (11,'a'),(12,'a'),(13,'a'),(14,'a'),(15,'a'),(16,'a'),(17,'a'),(18,'a'),
+                (19,'a'),(20,'a'),(21,'a'),(22,'a'),(23,'a'),(24,'a'),(25,'a'),(26,'a'),(27,'a')
+            """);
+        var definition = new TableIndexDefinition("ix_new_code", ["code"], IsUnique: false);
+        var stages = new List<bool>();
+        table.InsertEncodingTestHook = stages.Add;
+        table.InsertBatchPreparedTestHook = () =>
+        {
+            table.InsertBatchPreparedTestHook = null;
+            var progress = db.Tables.CreateIndexOnline("b", definition, deadline.Token, maximumPages: 1);
+            Assert.False(progress.Completed);
+            Assert.Equal(16, progress.RowsProcessed);
+        };
+        SqlExecutor.Execute(db, "INSERT INTO b(id,code) VALUES(1,'first')");
+        SqlExecutor.Execute(db, "INSERT INTO b(id,code) VALUES(2,'second')");
+        Assert.Equal([false], stages);
+        Assert.True(db.Tables.CreateIndexOnline("b", definition, deadline.Token, maximumPages: 2).Completed);
+        var index = table.Schema.TryGetIndex("ix_new_code")!;
+        Assert.Equal(1L, Assert.Single(table.GetByIndex(index, ["first"])).Values[0]);
+        Assert.Equal(2L, Assert.Single(table.GetByIndex(index, ["second"])).Values[0]);
+    }
+
+    /// <summary>编码阶段失败尚未发布 WAL，不保留行锁，清除失败原因后可重新写入。</summary>
+    [Fact]
+    public void InsertEncoding_FailureBeforePublicationPreservesRetry()
+    {
+        using var db = Open();
+        CreateTables(db);
+        var table = db.Tables.Open("b");
+        var engine = table.SharedStore!.Engine;
+        long before = engine.LastSequence;
+        table.InsertEncodingTestHook = _ => throw new IOException("encoding interrupted");
+        const string sql = "INSERT INTO b(id,code) VALUES(1,'retry')";
+        Assert.Throws<IOException>(() => SqlExecutor.Execute(db, sql));
+        Assert.Equal(before, engine.LastSequence);
+        Assert.Equal((0, 0, 0), db.Tables.RowLocks.Inspect());
+        Assert.Equal(0, table.RowCount);
+        table.InsertEncodingTestHook = null;
+        SqlExecutor.Execute(db, sql);
+        Assert.Equal("retry", Scalar(db, "SELECT code FROM b WHERE id=1"));
+    }
+
     [Fact]
     public void TwoTables_CommitOneWalRecordAndOneSync_WithIndexesAndReopen()
     {

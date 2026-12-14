@@ -33,6 +33,9 @@ public sealed record KvDiagnostics(
     /// <summary>本次打开后因后台合并输出超限而放弃的作业次数。共享 LSM 的计数属于整个实例。</summary>
     public long BackgroundCompactionOutputRejections { get; init; }
 
+    /// <summary>本次打开后因 SST 所在文件系统可用空间不足而中止的后台合并次数，含重试。</summary>
+    public long BackgroundCompactionSpaceRejections { get; init; }
+
     /// <summary>同一共享池内的后台合并作业已预留的总字节数。</summary>
     public long SharedCompactionReservedBytes { get; init; }
 

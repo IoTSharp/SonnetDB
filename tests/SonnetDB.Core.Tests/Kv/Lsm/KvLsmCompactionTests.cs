@@ -14,6 +14,147 @@ public sealed class KvLsmCompactionTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch { }
     }
 
+    /// <summary>使用临时路径核对本机文件系统查询，目录可含非 ASCII 字符。</summary>
+    [Fact]
+    public void CompactionFreeSpace_UsesActualDirectoryAndReportsMissingPath()
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(_root, "独立卷", "sst")).FullName;
+        Assert.True(KvSstFreeSpace.GetAvailableBytes(directory) >= 0);
+        Assert.ThrowsAny<IOException>(() => KvSstFreeSpace.GetAvailableBytes(Path.Combine(directory, "missing")));
+    }
+
+    /// <summary>尚未刷出的内容仍扣减额度，正好用到保留线合法，超出一个字节就拒绝。</summary>
+    [Fact]
+    public void CompactionFreeSpace_ChargesBufferedWritesAndChecksFreshReadings()
+    {
+        var options = SmallOptions(background: true);
+        Assert.Throws<ArgumentOutOfRangeException>(() => (options with { MinBackgroundCompactionFreeBytes = -1 }).Validate());
+        long free = 110;
+        var budget = new KvCompactionOutputBudget(0, 100, _ => free);
+        budget.BeforeCreate(_root);
+        budget.Reserve(7);
+        budget.Reserve(3);
+        Assert.Throws<InvalidOperationException>(() => budget.Reserve(1));
+        Assert.True(budget.SpaceRejected);
+        var changing = new KvCompactionOutputBudget(0, 100, _ => free);
+        changing.BeforeCreate(_root);
+        changing.Reserve(1);
+        free = 101;
+        Assert.Throws<InvalidOperationException>(() => changing.Reserve(2));
+        var disabled = new KvCompactionOutputBudget(10, 0, _ => throw new IOException());
+        disabled.BeforeCreate(_root);
+        disabled.Reserve(10);
+    }
+
+    /// <summary>首次拒绝不创建输出，空间恢复后同一输入可以通过延迟调度自行完成。</summary>
+    [Fact]
+    public void CompactionFreeSpace_RetriesAfterLowSpaceWithoutNewWrites()
+    {
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        using var published = new ManualResetEventSlim();
+        string? target = null;
+        int probes = 0;
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+            MinBackgroundCompactionFreeBytes = 8192,
+            CompactionAvailableBytesTestHook = directory =>
+            {
+                target = directory;
+                return Interlocked.Increment(ref probes) == 1 ? 8191 : long.MaxValue;
+            },
+            TestHook = phase =>
+            {
+                if (phase == KvLsmEnginePhase.CompactionAfterManifestCommit)
+                    published.Set();
+            },
+        };
+        using var engine = KvLsmEngine.Open(_root, options);
+        engine.Apply([Put("a", "old")]);
+        engine.Flush();
+        engine.Apply([Put("a", "new")]);
+        engine.Flush();
+        Assert.True(published.Wait(TimeSpan.FromSeconds(8)));
+        DrainScheduler(scheduler);
+        Assert.Equal(KvLsmPaths.SstDirectory(_root), target);
+        Assert.Equal(1, engine.BackgroundCompactionSpaceRejections);
+        Assert.Equal(0, engine.BackgroundCompactionOutputRejections);
+        Assert.Equal(1, engine.GetStats().CompactionCount);
+        Assert.False(engine.IsFaulted);
+        Assert.Equal("new", Text(engine.Get("a"u8)!.Value));
+    }
+
+    /// <summary>首个输出文件改名后，第二个输出写入时可用空间骤降；本作业全部输出回收。</summary>
+    [Fact]
+    public void CompactionFreeSpace_MidJobRejectionPreservesInputsAndReturnsPool()
+    {
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        var pool = new KvSharedCompactionOutputPool(64 * 1024);
+        int renamed = 0;
+        int secondaryProbes = 0;
+        var options = SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            SharedCompactionPool = pool,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2, TargetFileSizeBytes = 1024 },
+            MinBackgroundCompactionFreeBytes = 1024,
+            CompactionAvailableBytesTestHook = _ => Volatile.Read(ref renamed) >= 3
+                && Interlocked.Increment(ref secondaryProbes) > 2 ? 1024 : long.MaxValue,
+            SstWriterOptions = new KvSstWriterOptions
+            {
+                BlockSize = 1024,
+                IoTestHook = (phase, _, _, _) =>
+                {
+                    if (phase == KvMigrationIoPhase.AfterReplace)
+                        Interlocked.Increment(ref renamed);
+                },
+            },
+        };
+        string value = new('v', 4096);
+        using var engine = KvLsmEngine.Open(_root, options);
+        engine.Apply([Put("a", value)]);
+        engine.Flush();
+        engine.Apply([Put("b", value)]);
+        engine.Flush();
+        DrainScheduler(scheduler);
+        Assert.Equal(3, Volatile.Read(ref renamed));
+        Assert.Equal(2, SstFiles().Length);
+        Assert.Empty(Directory.GetFiles(KvLsmPaths.SstDirectory(_root), "*.tmp"));
+        Assert.Equal(0, pool.ReservedBytes);
+        Assert.True(engine.BackgroundCompactionSpaceRejections >= 1);
+        Assert.Equal(0, engine.GetStats().CompactionCount);
+        Assert.Equal(value, Text(engine.Get("a"u8)!.Value));
+        Assert.Equal(value, Text(engine.Get("b"u8)!.Value));
+        engine.Apply([Put("c", "still writable")]);
+        Assert.False(engine.IsFaulted);
+    }
+
+    /// <summary>无法探测磁盘时保留真实 I/O 故障，不转换为可重试的余额不足。</summary>
+    [Fact]
+    public void CompactionFreeSpace_ProbeFailureRetainsOriginalFault()
+    {
+        using (var initial = KvLsmEngine.Open(_root, SmallOptions(background: false)))
+        {
+            initial.Apply([Put("a", "v1")]);
+            initial.Flush();
+            initial.Apply([Put("a", "v2")]);
+            initial.Flush();
+        }
+        using var scheduler = new KvLsmBackgroundScheduler(1, 1);
+        var error = new IOException("space probe unavailable");
+        using var engine = KvLsmEngine.Open(_root, SmallOptions(background: true) with
+        {
+            Scheduler = scheduler,
+            MinBackgroundCompactionFreeBytes = long.MaxValue,
+            CompactionAvailableBytesTestHook = _ => throw error,
+            Compaction = new KvCompactionOptions { Level0CompactionTrigger = 2 },
+        });
+        DrainScheduler(scheduler);
+        Assert.Same(error, engine.Fault);
+        Assert.Equal(0, engine.BackgroundCompactionSpaceRejections);
+    }
+
     /// <summary>同一组配置的副本复用额度，独立配置按值相等且各自隔离。</summary>
     [Fact]
     public void SharedCompaction_OptionsPreserveValueEqualityAndPoolOwnership()

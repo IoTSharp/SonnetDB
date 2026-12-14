@@ -125,6 +125,7 @@ internal sealed class KvLsmKeyspaceBackend : IDisposable
             Scheduler = KvLsmBackgroundScheduler.Shared,
             CompactionPauseReason = new KvLsmCompactionThrottle(options).GetReason,
             MaxBackgroundCompactionOutputBytes = options.MaxBackgroundCompactionOutputBytes,
+            MinBackgroundCompactionFreeBytes = options.MinBackgroundCompactionFreeBytes,
             SharedCompactionPool = options.SharedCompactionPool,
         };
 

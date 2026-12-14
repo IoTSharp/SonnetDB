@@ -1190,6 +1190,118 @@ public sealed class TsdbCrashRecoveryTests : IDisposable
         Assert.Single(WalSegmentLayout.Enumerate(walDirectory));
     }
 
+    /// <summary>后续标记损坏或其要求的 WAL 不完整时，前面已通过校验的候选段和标记仍需保留。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reopen_PublicationBatchPreservesFirstOrphanWhenLaterMarkerFails(bool corruptMarker)
+    {
+        var state = CreatePendingFlushPublicationForWalCoverage();
+        var firstSegment = File.ReadAllBytes(state.SegmentPath);
+        var firstMarker = File.ReadAllBytes(state.PublicationPath);
+        string secondPath = WalSegmentLayout.FlushPublicationPath(TsdbPaths.WalDir(_tempDir), 2L);
+        if (corruptMarker)
+            File.WriteAllBytes(secondPath, [1, 2, 3]);
+        else
+            FlushPublicationFile.SavePending(secondPath, 2L, state.CheckpointLsn + 100L);
+        var secondMarker = File.ReadAllBytes(secondPath);
+
+        Assert.Throws<InvalidDataException>(() => Tsdb.Open(MakeOptions()));
+        Assert.Equal(firstSegment, File.ReadAllBytes(state.SegmentPath));
+        Assert.Equal(firstMarker, File.ReadAllBytes(state.PublicationPath));
+        Assert.Equal(secondMarker, File.ReadAllBytes(secondPath));
+    }
+
+    /// <summary>即使第一份标记已经由 checkpoint 覆盖，也须等所有标记通过后才可提升或清除。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reopen_PublicationBatchDefersCommittedCleanupAndPendingPromotion(bool committed)
+    {
+        using (var db = Tsdb.Open(MakeOptions()))
+        {
+            db.Write(MakePoint("cpu", 1000L, "srv1", 1));
+            db.FlushNow();
+        }
+        var checkpoint = LoadCheckpointRequired(_tempDir);
+        string wal = TsdbPaths.WalDir(_tempDir);
+        string firstPath = WalSegmentLayout.FlushPublicationPath(wal, checkpoint.SegmentId);
+        var first = FlushPublicationFile.SavePending(firstPath, checkpoint.SegmentId, checkpoint.CheckpointLsn);
+        if (committed)
+            FlushPublicationFile.MarkCommittedRequired(firstPath, first);
+        var before = File.ReadAllBytes(firstPath);
+        string secondPath = WalSegmentLayout.FlushPublicationPath(wal, checkpoint.SegmentId + 1);
+        File.WriteAllBytes(secondPath, [1, 2, 3]);
+
+        Assert.Throws<InvalidDataException>(() => Tsdb.Open(MakeOptions()));
+        Assert.Equal(before, File.ReadAllBytes(firstPath));
+        Assert.True(File.Exists(secondPath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reopen_PublicationBatchRejectsPendingSegmentClaimedByReplacement(bool asSource)
+    {
+        var state = CreatePendingFlushPublicationForWalCoverage();
+        SegmentReplacementManifest.RecordPendingReplacement(_tempDir, asSource ? 2L : 1L, [asSource ? 1L : 2L]);
+        var before = File.ReadAllBytes(state.SegmentPath);
+        var marker = File.ReadAllBytes(state.PublicationPath);
+        var error = Assert.Throws<InvalidDataException>(() => Tsdb.Open(MakeOptions()));
+        Assert.Contains("replacement manifest", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(state.SegmentPath));
+        Assert.Equal(marker, File.ReadAllBytes(state.PublicationPath));
+    }
+
+    [Fact]
+    public void Reopen_PublicationBatchRejectsAmbiguousLegacyAndCurrentSegment()
+    {
+        var state = CreatePendingFlushPublicationForWalCoverage();
+        string legacyPath = TsdbPaths.LegacySegmentPath(_tempDir, 1L);
+        File.Copy(state.SegmentPath, legacyPath);
+        var before = File.ReadAllBytes(state.SegmentPath);
+        var error = Assert.Throws<InvalidDataException>(() => Tsdb.Open(MakeOptions()));
+        Assert.Contains("multiple candidate files", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(state.SegmentPath));
+        Assert.Equal(before, File.ReadAllBytes(legacyPath));
+        Assert.True(File.Exists(state.PublicationPath));
+    }
+
+    [Fact]
+    public void Reopen_PublicationBatchRejectsSegmentHeaderMismatchBeforeDeleting()
+    {
+        var state = CreatePendingFlushPublicationForWalCoverage();
+        var other = new MemTable();
+        other.Append(1UL, 1234L, "v", FieldValue.FromDouble(2), 1);
+        new SegmentWriter().WriteFrom(other, 2L, state.SegmentPath);
+        var before = File.ReadAllBytes(state.SegmentPath);
+        var error = Assert.Throws<InvalidDataException>(() => Tsdb.Open(MakeOptions()));
+        Assert.Contains("conflicting header", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(state.SegmentPath));
+        Assert.True(File.Exists(state.PublicationPath));
+    }
+
+    [Fact]
+    public void Reopen_PublicationBatchCannotDeleteOlderCheckpointSegmentClaimedByLaterLsn()
+    {
+        var db = Tsdb.Open(MakeOptions());
+        db.Write(MakePoint("cpu", 1000L, "srv1", 1));
+        db.FlushNow();
+        var checkpoint = LoadCheckpointRequired(_tempDir);
+        db.Write(MakePoint("cpu", 2000L, "srv1", 2));
+        long laterLsn = db.MemTable.LastLsn;
+        db.CrashSimulationCloseWal();
+        Assert.True(laterLsn > checkpoint.CheckpointLsn);
+        string path = TsdbPaths.SegmentPath(_tempDir, checkpoint.SegmentId);
+        string marker = WalSegmentLayout.FlushPublicationPath(TsdbPaths.WalDir(_tempDir), checkpoint.SegmentId);
+        FlushPublicationFile.SavePending(marker, checkpoint.SegmentId, laterLsn);
+        var before = File.ReadAllBytes(path);
+
+        Assert.Throws<InvalidDataException>(() => Tsdb.Open(MakeOptions()));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.True(File.Exists(marker));
+    }
+
     [Fact]
     public void Reopen_CorruptFinalPublicationMarker_FailsClosed()
     {

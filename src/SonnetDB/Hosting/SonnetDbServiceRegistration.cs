@@ -306,6 +306,7 @@ internal static class SonnetDbServiceRegistration
             MaxInFlightSstReadBytes = options.MaxInFlightSstReadBytes,
             MaxBackgroundCompactionOutputBytes = options.MaxBackgroundCompactionOutputBytes,
             MaxSharedBackgroundCompactionOutputBytes = options.MaxSharedBackgroundCompactionOutputBytes,
+            MinBackgroundCompactionFreeBytes = options.MinBackgroundCompactionFreeBytes,
             MaxQueuedStateReads = options.MaxQueuedStateReads,
             StateReadWaitTimeoutMilliseconds = options.StateReadWaitTimeoutMilliseconds,
             IndexRebuildMaxWalBytes = options.IndexRebuildMaxWalBytes,

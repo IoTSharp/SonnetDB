@@ -197,6 +197,7 @@ internal static class ServerOptionsBinder
         ArgumentOutOfRangeException.ThrowIfNegative(options.Kv.MaxInFlightSstReadBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(options.Kv.MaxBackgroundCompactionOutputBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(options.Kv.MaxSharedBackgroundCompactionOutputBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.Kv.MinBackgroundCompactionFreeBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(options.TimeSeriesBlockWindowWidth);
         options.Kv.MaxQueuedStateReads = Math.Clamp(
             options.Kv.MaxQueuedStateReads,

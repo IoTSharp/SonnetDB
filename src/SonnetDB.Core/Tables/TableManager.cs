@@ -1448,7 +1448,9 @@ public sealed partial class TableManager : IDisposable
                 KvLsmStore? sharedStore = prepared.Values.First().Store.SharedStore;
                 if (sharedStore is not null && prepared.Values.All(entry => ReferenceEquals(entry.Store.SharedStore, sharedStore)))
                 {
-                    var batches = prepared.Values.Select(static entry => entry.Store.PrepareSharedBatch(entry.Batch)).ToArray();
+                    var batches = insert is not null && prepared.Count == 1
+                        ? new[] { insert.Store.PrepareSharedInsertLocked(prepared[insert.Schema.ObjectName].Batch, insert) }
+                        : prepared.Values.Select(static entry => entry.Store.PrepareSharedBatch(entry.Batch)).ToArray();
                     bool multiple = prepared.Values.Count(static entry => entry.Batch.AffectedRows > 0) > 1;
                     // Shared commits have no intermediate per-table durable state. These pre-commit
                     // boundaries remain useful for cancellation/failure tests before the single WAL append.

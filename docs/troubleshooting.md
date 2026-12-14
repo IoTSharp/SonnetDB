@@ -64,6 +64,12 @@ REST SQL、Frame 查询与写入、REST 和 Frame 存储过程统一先取得 SQ
 
 KV 诊断中的 `sharedCompactionDeferrals` 表示本引擎因额度不足进入等待的累计次数。服务器管理员还可查看 `sharedCompactionReservedBytes` 和 `sharedCompactionWaiters`。预留量与实际写出的字节数分别计算。
 
+### 后台合并保留磁盘余量
+
+`SonnetDBServer:Kv:MinBackgroundCompactionFreeBytes` 的单位为字节，环境变量为 `SONNETDB_SonnetDBServer__Kv__MinBackgroundCompactionFreeBytes`。默认 0 关闭，负值拒绝启动。启用后，后台合并创建和写入 SST 前检查目标目录所在文件系统对当前用户的可用空间。同一作业会累计扣减已写出的字节，以覆盖未刷盘的数据。其他进程仍可能在检查后占用空间。
+
+空间不足时，放弃未发布输出，保留原输入并归还共享额度。相同版本按 1、2、4 秒退避，持续不足时等待新版本或重开。诊断字段 `backgroundCompactionSpaceRejections` 记录因余量不足放弃的作业次数。若持续增加，应先检查目标卷、配额和 L0 积压。查询磁盘空间或实际 I/O 失败仍按存储故障处理。普通刷盘、WAL 和手动合并不受此设置保护。
+
 ## SQL 内部资源预算
 
 `SqlHttpAdmission` 控制进入数据库的 HTTP/Frame SQL 请求数；`SqlExecution` 控制每个数据库实例内部的阻塞算子内存和查询内部 worker。两者不是同一个并发旋钮，不能通过无限增加内部 worker 代替请求排队治理。

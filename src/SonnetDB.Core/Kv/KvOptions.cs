@@ -104,6 +104,9 @@ public sealed record KvOptions
     /// </summary>
     public long MaxBackgroundCompactionOutputBytes { get; init; }
 
+    /// <summary>后台合并写入 SST 前应保留的目标文件系统可用字节，0 关闭。按作业检查，不包含外部并发写入保证。</summary>
+    public long MinBackgroundCompactionFreeBytes { get; init; }
+
     /// <summary>
     /// 共用本组选项的后台合并作业的临时 SST 输出预留总上限，0 关闭。未指定单作业上限时一次只执行一个输出作业。
     /// 使用 <c>with</c> 且未改变总上限时共享原额度。独立创建的选项各自持有额度。

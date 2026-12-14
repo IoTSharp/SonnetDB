@@ -191,6 +191,9 @@ public sealed class KvStorageOptions
     /// <summary>同一注册表下后台合并作业可同时预留的 SST 输出总字节数。默认 0 关闭。</summary>
     public long MaxSharedBackgroundCompactionOutputBytes { get; set; }
 
+    /// <summary>后台合并写出 SST 时为目标文件系统保留的可用字节数。默认 0 关闭，负数无效。</summary>
+    public long MinBackgroundCompactionFreeBytes { get; set; }
+
     /// <summary>
     /// 同一数据库物理 KV 读等待队列最大长度，默认 64；超出后请求快速失败，避免无界堆积。
     /// </summary>

@@ -741,6 +741,7 @@ public sealed partial class KvKeyspace
                 hotKeys)
             {
                 BackgroundCompactionOutputRejections = _lsm.Engine.BackgroundCompactionOutputRejections,
+                BackgroundCompactionSpaceRejections = _lsm.Engine.BackgroundCompactionSpaceRejections,
                 SharedCompactionReservedBytes = _lsm.Engine.SharedCompactionReservedBytes,
                 SharedCompactionWaiters = _lsm.Engine.SharedCompactionWaiters,
                 SharedCompactionDeferrals = _lsm.Engine.SharedCompactionDeferrals,

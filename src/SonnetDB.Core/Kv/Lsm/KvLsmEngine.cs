@@ -84,6 +84,10 @@ internal sealed record KvLsmEngineOptions
     /// <summary>单个后台作业的累计 SST 输出字节上限，0 表示关闭。</summary>
     internal long MaxBackgroundCompactionOutputBytes { get; init; }
 
+    /// <summary>后台合并的目标文件系统可用字节保留线，0 表示关闭。</summary>
+    internal long MinBackgroundCompactionFreeBytes { get; init; }
+    internal Func<string, long>? CompactionAvailableBytesTestHook { get; init; }
+
     /// <summary>跨引擎协调后台输出的共享额度，未配置时为空。</summary>
     internal KvSharedCompactionOutputPool? SharedCompactionPool { get; init; }
 
@@ -101,6 +105,7 @@ internal sealed record KvLsmEngineOptions
         ArgumentNullException.ThrowIfNull(Compaction);
         Compaction.Validate();
         ArgumentOutOfRangeException.ThrowIfNegative(MaxBackgroundCompactionOutputBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(MinBackgroundCompactionFreeBytes);
         ArgumentOutOfRangeException.ThrowIfLessThan(Level0StopWritesTrigger, Compaction.Level0CompactionTrigger);
         ArgumentNullException.ThrowIfNull(UtcNowTicks);
         ArgumentOutOfRangeException.ThrowIfLessThan(WriteBufferBytes, 64 * 1024);
@@ -185,10 +190,15 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
     private readonly KvSharedCompactionOutputPool.Request? _sharedOutput;
     private long _compactionPauseCount;
     private long _backgroundCompactionOutputRejections;
+    private long _backgroundCompactionSpaceRejections;
+    private WeakReference<KvVersion>? _spaceRetryVersion;
+    private long _spaceRetryAt;
+    private int _spaceRetries;
     private WeakReference<KvVersion>? _deferredCompactionVersion;
 
     internal long CompactionPauseCount => Interlocked.Read(ref _compactionPauseCount);
     internal long BackgroundCompactionOutputRejections => Interlocked.Read(ref _backgroundCompactionOutputRejections);
+    internal long BackgroundCompactionSpaceRejections => Interlocked.Read(ref _backgroundCompactionSpaceRejections);
     internal long SharedCompactionDeferrals => _sharedOutput?.Deferrals ?? 0;
     internal long SharedCompactionReservedBytes => _options.SharedCompactionPool?.ReservedBytes ?? 0;
     internal int SharedCompactionWaiters => _options.SharedCompactionPool?.Waiters ?? 0;
@@ -234,7 +244,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
         _compactionJob = RunScheduledCompaction;
         if (options.BackgroundFlush && options.SharedCompactionPool is { } pool)
             _sharedOutput = new KvSharedCompactionOutputPool.Request(pool, options.MaxBackgroundCompactionOutputBytes, ScheduleCompaction);
-        if (options.BackgroundFlush && options.CompactionPauseReason is not null)
+        if (options.BackgroundFlush && (options.CompactionPauseReason is not null || options.MinBackgroundCompactionFreeBytes > 0))
             _compactionDelay = new Timer(static state => ((KvLsmEngine)state!).ScheduleCompaction(), this, Timeout.Infinite, Timeout.Infinite);
         _writeBufferManager = options.WriteBufferManager;
         _writeBufferManager?.Register(this);
@@ -386,7 +396,8 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                         return;
                     }
                     more = CompactCore(_shutdown.Token, Math.Max(1, _options.MaxCompactionJobsPerTurn),
-                        _sharedOutput?.Bytes ?? _options.MaxBackgroundCompactionOutputBytes, _sharedOutput);
+                        _sharedOutput?.Bytes ?? _options.MaxBackgroundCompactionOutputBytes, _sharedOutput,
+                        _options.MinBackgroundCompactionFreeBytes);
                 }
                 catch
                 {
@@ -1407,7 +1418,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
 
     /// <summary>调用方已持有 compaction 门；执行最多 <paramref name="maxJobs"/> 个作业，返回是否仍有待执行的作业。</summary>
     private bool CompactCore(CancellationToken cancellationToken, int maxJobs, long maxOutputBytes = 0,
-        KvSharedCompactionOutputPool.Request? sharedOutput = null)
+        KvSharedCompactionOutputPool.Request? sharedOutput = null, long minFreeBytes = 0)
     {
         for (int executed = 0; ; executed++)
         {
@@ -1422,7 +1433,9 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                 }
                 version = _versions.AcquireCurrent();
                 // 排队中的重复调度不能重新写出同一版输入。新刷盘或重开会提供新版本。
-                if (maxOutputBytes > 0 && IsCompactionDeferred(version))
+                if ((maxOutputBytes > 0 || minFreeBytes > 0) && IsCompactionDeferred(version))
+                    return false;
+                if (minFreeBytes > 0 && WaitForFreeSpaceRetry(version))
                     return false;
                 KvCompactionJob? job = KvCompactionPicker.Pick(version, _options.Compaction, _compactPointers);
                 if (job is null)
@@ -1435,7 +1448,7 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
                     waiting = true;
                     return false;
                 }
-                if (!RunCompactionJob(job, version, cancellationToken, maxOutputBytes))
+                if (!RunCompactionJob(job, version, cancellationToken, maxOutputBytes, minFreeBytes))
                     return false;
             }
             finally
@@ -1452,10 +1465,28 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
         => _deferredCompactionVersion is { } deferred && deferred.TryGetTarget(out KvVersion? previous)
             && ReferenceEquals(version, previous);
 
-    private bool RunCompactionJob(KvCompactionJob job, KvVersion version, CancellationToken cancellationToken, long maxOutputBytes = 0)
+    private bool WaitForFreeSpaceRetry(KvVersion version)
+    {
+        if (_spaceRetryVersion is null || !_spaceRetryVersion.TryGetTarget(out var previous) || !ReferenceEquals(previous, version))
+        {
+            _spaceRetries = 0;
+            return false;
+        }
+        long remaining = _spaceRetryAt - Environment.TickCount64;
+        if (remaining <= 0)
+            return false;
+        try { _compactionDelay?.Change(remaining, Timeout.Infinite); }
+        catch (ObjectDisposedException) when (Volatile.Read(ref _disposed)) { }
+        return true;
+    }
+
+    private bool RunCompactionJob(KvCompactionJob job, KvVersion version, CancellationToken cancellationToken,
+        long maxOutputBytes = 0, long minFreeBytes = 0)
     {
         long completedOutputBytes;
-        var budget = maxOutputBytes > 0 && !job.IsTrivialMove ? new KvCompactionOutputBudget(maxOutputBytes) : null;
+        var budget = (maxOutputBytes > 0 || minFreeBytes > 0) && !job.IsTrivialMove
+            ? new KvCompactionOutputBudget(maxOutputBytes, minFreeBytes, _options.CompactionAvailableBytesTestHook)
+            : null;
         try
         {
             // compaction 是后台维护：输入块读取走读取预算的维护通道，请求过载不会让 compaction 失败并使 keyspace 只读。
@@ -1478,6 +1509,20 @@ internal sealed partial class KvLsmEngine : IDisposable, IKvWriteBufferClient
         catch (Exception exception) when (ReferenceEquals(exception, budget?.Rejection))
         {
             // 未发布任何输出，输入版本仍可读写。既有 L0 水位及写入背压不因本次拒绝而放宽。
+            if (budget!.SpaceRejected)
+            {
+                Interlocked.Increment(ref _backgroundCompactionSpaceRejections);
+                // 同一版本最多按 1、2、4 秒退避重试三次；等待时释放调度线程及共享额度。
+                if (_spaceRetries < 3)
+                {
+                    _spaceRetryVersion = new WeakReference<KvVersion>(version);
+                    _spaceRetryAt = Environment.TickCount64 + (1000L << _spaceRetries++);
+                    WaitForFreeSpaceRetry(version);
+                }
+                else
+                    _deferredCompactionVersion = new WeakReference<KvVersion>(version);
+                return false;
+            }
             _deferredCompactionVersion = new WeakReference<KvVersion>(version);
             Interlocked.Increment(ref _backgroundCompactionOutputRejections);
             return false;

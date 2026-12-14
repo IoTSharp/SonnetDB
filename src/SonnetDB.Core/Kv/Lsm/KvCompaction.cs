@@ -1,12 +1,43 @@
 namespace SonnetDB.Kv.Lsm;
 
 /// <summary>同一合并作业顺序写入全部 SST 文件，按每次实际要写的字节在写入前扣减。</summary>
-internal sealed class KvCompactionOutputBudget(long limitBytes)
+internal sealed class KvCompactionOutputBudget(long limitBytes, long minFreeBytes = 0,
+    Func<string, long>? availableBytes = null)
 {
-    private long _remaining = limitBytes;
+    private long _remaining = limitBytes > 0 ? limitBytes : long.MaxValue;
+    private long _remainingSpace = long.MaxValue;
+    private string? _directory;
 
     // 只识别本次作业明确产生的超限，保留其他写入、刷盘或清理异常原有的故障语义。
     internal InvalidOperationException? Rejection { get; private set; }
+    internal bool SpaceRejected { get; private set; }
+
+    internal void BeforeCreate(string directory)
+    {
+        if (minFreeBytes == 0)
+            return;
+        _directory = directory;
+        CheckFreeSpace(0);
+    }
+
+    private void CheckFreeSpace(int bytes)
+    {
+        long available = availableBytes is null
+            ? KvSstFreeSpace.GetAvailableBytes(_directory!)
+            : availableBytes(_directory!);
+        if (available < 0)
+            throw new IOException($"SST 目录 '{_directory}' 返回无效的可用空间。");
+
+        // 文件系统可能暂未反映 FileStream 缓冲区内的写入。同一次作业只下调余量，跨输出文件也不重置。
+        _remainingSpace = Math.Min(_remainingSpace, available - minFreeBytes);
+        if (_remainingSpace < bytes || _remainingSpace == 0)
+        {
+            SpaceRejected = true;
+            Rejection = new InvalidOperationException("KV-LSM 后台合并无法保留目标文件系统所需的可用字节。");
+            throw Rejection;
+        }
+        _remainingSpace -= bytes;
+    }
 
     internal void Reserve(int bytes)
     {
@@ -15,6 +46,8 @@ internal sealed class KvCompactionOutputBudget(long limitBytes)
             Rejection = new InvalidOperationException("KV-LSM 后台合并输出超过单次作业的字节上限。");
             throw Rejection;
         }
+        if (minFreeBytes > 0)
+            CheckFreeSpace(bytes);
         _remaining -= bytes;
     }
 }

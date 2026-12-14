@@ -37,6 +37,7 @@ public sealed class KvAtomicHttpContractTests(KvAtomicHttpContractFixture fixtur
         using var document = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token));
         var root = document.RootElement;
         Assert.Equal(0L, root.GetProperty("backgroundCompactionOutputRejections").GetInt64());
+        Assert.Equal(0L, root.GetProperty("backgroundCompactionSpaceRejections").GetInt64());
         Assert.Equal(0L, root.GetProperty("sharedCompactionReservedBytes").GetInt64());
         Assert.Equal(0, root.GetProperty("sharedCompactionWaiters").GetInt32());
         Assert.Equal(0L, root.GetProperty("sharedCompactionDeferrals").GetInt64());
@@ -50,6 +51,7 @@ public sealed class KvAtomicHttpContractTests(KvAtomicHttpContractFixture fixtur
         using var readResult = System.Text.Json.JsonDocument.Parse(await readResponse.Content.ReadAsByteArrayAsync(deadline.Token));
         Assert.False(readResult.RootElement.TryGetProperty("sharedCompactionReservedBytes", out _));
         Assert.False(readResult.RootElement.TryGetProperty("sharedCompactionWaiters", out _));
+        Assert.Equal(0L, readResult.RootElement.GetProperty("backgroundCompactionSpaceRejections").GetInt64());
         Assert.Equal(0L, readResult.RootElement.GetProperty("sharedCompactionDeferrals").GetInt64());
     }
 

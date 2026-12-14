@@ -3417,9 +3417,15 @@ public sealed partial class Tsdb : IDisposable
         SegmentReplacementManifest replacementManifest = SegmentReplacementManifest.LoadForRoot(root);
         long maxWalCheckpointLsn = GetMaximumWalCheckpointLsn(walDirectory, recoveryOptions, cancellationToken);
 
+        // 整批标记、检查点、WAL 和候选文件都验证通过后才允许修改目录。后一个标记损坏时，
+        // 先前的标记和段仍是恢复依据，不能提前清除或提升状态。
+        var actions = new List<(string Path, FlushPublicationState Marker, IReadOnlyList<string>? Orphans)>(publicationPaths.Count);
+        var seen = new HashSet<long>();
         foreach (var (segmentIdFromPath, publicationPath) in publicationPaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!seen.Add(segmentIdFromPath))
+                throw new InvalidDataException($"Duplicate flush publication markers for segment {segmentIdFromPath}.");
             FlushPublicationState publication = FlushPublicationFile.Load(publicationPath);
             if (publication.SegmentId != segmentIdFromPath)
             {
@@ -3432,7 +3438,7 @@ public sealed partial class Tsdb : IDisposable
             {
                 // Committed 表示独立 checkpoint 已在标记提升前成功持久化；后续 checkpoint
                 // 覆盖该单一文件也不影响此结论。清理失败不能把已提交数据降级为失败。
-                FlushPublicationFile.TryClearCommitted(publicationPath);
+                actions.Add((publicationPath, publication, null));
                 continue;
             }
 
@@ -3444,19 +3450,18 @@ public sealed partial class Tsdb : IDisposable
             {
                 // 掉电可能落在 checkpoint 与 marker 状态提升之间。此时段和 checkpoint 已完整
                 // 验证，可以补做状态提升；若提升失败，Open 必须失败而不是误删已提交数据。
-                FlushPublicationFile.MarkCommittedRequired(publicationPath, publication);
-                FlushPublicationFile.TryClearCommitted(publicationPath);
+                actions.Add((publicationPath, publication, null));
                 continue;
             }
 
             bool durableCheckpointCoversPending = durableCheckpoint is { } laterDurable
                 && laterDurable.CheckpointLsn >= publication.CheckpointLsn;
             bool walCheckpointCoversPending = maxWalCheckpointLsn >= publication.CheckpointLsn;
-            if (durableCheckpointCoversPending || walCheckpointCoversPending)
+            if (durableCheckpointCoversPending || walCheckpointCoversPending || durableCheckpoint?.SegmentId == publication.SegmentId)
             {
                 throw new InvalidDataException(
                     $"Pending flush publication for segment {publication.SegmentId} at LSN "
-                    + $"{publication.CheckpointLsn} is followed by a durable or WAL checkpoint. "
+                    + $"{publication.CheckpointLsn} conflicts with a durable or WAL checkpoint. "
                     + "Database open is rejected because the earlier segment cannot be proven committed.");
             }
 
@@ -3472,11 +3477,23 @@ public sealed partial class Tsdb : IDisposable
                 replacementManifest,
                 recoveryOptions,
                 cancellationToken);
-            DeleteUncommittedFlushSegmentRequired(
-                root,
-                publication.SegmentId,
-                segmentTemporarySuffix);
-            FlushPublicationFile.ClearUncommittedRequired(publicationPath);
+            var orphans = VerifyUncommittedFlushArtifacts(root, publication.SegmentId, segmentTemporarySuffix,
+                replacementManifest, readerOptions, cancellationToken);
+            actions.Add((publicationPath, publication, orphans));
+        }
+
+        foreach (var (path, marker, orphans) in actions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (orphans is not null)
+            {
+                DeleteUncommittedFlushSegmentRequired(marker.SegmentId, orphans);
+                FlushPublicationFile.ClearUncommittedRequired(path);
+                continue;
+            }
+            if (marker.Status != FlushPublicationStatus.Committed)
+                FlushPublicationFile.MarkCommittedRequired(path, marker);
+            FlushPublicationFile.TryClearCommitted(path);
         }
     }
 
@@ -3624,24 +3641,51 @@ public sealed partial class Tsdb : IDisposable
         return maximum;
     }
 
-    private static void DeleteUncommittedFlushSegmentRequired(
+    private static IReadOnlyList<string> VerifyUncommittedFlushArtifacts(
         string root,
         long segmentId,
-        string segmentTemporarySuffix)
+        string segmentTemporarySuffix,
+        SegmentReplacementManifest replacementManifest,
+        SegmentReaderOptions? readerOptions,
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(segmentTemporarySuffix);
-
-        var changedDirectories = new HashSet<string>(
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var record in replacementManifest.Records)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (record.ReplacementSegmentId == segmentId || record.SourceSegmentIds.Contains(segmentId))
+                throw new InvalidDataException($"Pending flush segment {segmentId} is referenced by the segment replacement manifest.");
+        }
 
         var artifactPaths = new HashSet<string>(
             TsdbPaths.SegmentArtifactPaths(root, segmentId),
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        // 完整段只有在原子 rename 后才会出现在正式路径。临时文件可以是尚未写完的片段。
+        bool found = false;
+        foreach (string path in artifactPaths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!path.EndsWith(SegmentWriter.FileExtension, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                continue;
+            if (found)
+                throw new InvalidDataException($"Pending flush segment {segmentId} has multiple candidate files.");
+            using var reader = SegmentReader.Open(path, readerOptions);
+            if (reader.Header.SegmentId != segmentId)
+                throw new InvalidDataException($"Pending flush segment {segmentId} has a conflicting header for segment {reader.Header.SegmentId}.");
+            found = true;
+        }
+
         if (segmentTemporarySuffix.Length > 0)
         {
             foreach (string artifactPath in artifactPaths.ToArray())
                 artifactPaths.Add(artifactPath + segmentTemporarySuffix);
         }
+        return artifactPaths.ToArray();
+    }
+
+    private static void DeleteUncommittedFlushSegmentRequired(long segmentId, IReadOnlyList<string> artifactPaths)
+    {
+        var changedDirectories = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         foreach (string artifactPath in artifactPaths)
         {
