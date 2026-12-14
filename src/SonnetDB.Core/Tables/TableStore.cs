@@ -845,20 +845,23 @@ public sealed partial class TableStore : IDisposable
     /// <summary>
     /// 在同一个稳定读快照内按已编码主键批量读取，保持输入键顺序并跳过未命中项。
     /// </summary>
-    /// <param name="primaryKeys">已完成类型转换、物理编码和去重的主键。</param>
+    /// <param name="plannedSchema">物理主键编码使用的表结构，必须与读取快照一致。</param>
+    /// <param name="primaryKeys">已完成类型转换、物理编码和去重的完整主键。</param>
     /// <param name="limit">最多返回的有效行数；为空表示读取全部命中。</param>
     /// <returns>按输入键顺序排列的命中行。</returns>
     internal IReadOnlyList<TableRow> GetByEncodedPrimaryKeys(
+        TableSchema plannedSchema,
         IReadOnlyList<byte[]> primaryKeys,
         int? limit = null)
     {
+        ArgumentNullException.ThrowIfNull(plannedSchema);
         ArgumentNullException.ThrowIfNull(primaryKeys);
         Interlocked.Increment(ref _multiGetCount);
 
         using TableReadSnapshot tableSnapshot = AcquireTableReadSnapshot();
         TableSchema schema = tableSnapshot.Schema;
-        if (schema.PrimaryKey.Count != 1)
-            throw new InvalidOperationException("批量主键点读仅支持单列主键。");
+        if (schema.PrimaryKey.Count == 0 || !ReferenceEquals(schema, plannedSchema))
+            throw new InvalidOperationException("批量主键点读要求存在主键且表结构与规划时一致。");
 
         int take = limit ?? int.MaxValue;
         if (primaryKeys.Count == 0 || take <= 0)

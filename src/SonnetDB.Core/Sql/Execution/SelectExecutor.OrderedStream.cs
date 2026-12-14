@@ -172,7 +172,8 @@ internal static partial class SelectExecutor
             .Select(static projection => projection.Column!.Name)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        return fields.Length > 0 ? fields : [schema.FieldColumns.First().Name];
+        // 仅投影时间、标签或常量时，每个字段都可能独自贡献一个时刻。快照与归并须覆盖同一组字段。
+        return fields.Length > 0 ? fields : schema.FieldColumns.Select(static column => column.Name).ToArray();
     }
 
     private static SelectColumnInfo DescribeRawProjection(Projection projection)

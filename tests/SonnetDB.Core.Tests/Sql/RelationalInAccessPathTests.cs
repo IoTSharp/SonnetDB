@@ -13,6 +13,95 @@ public sealed class RelationalInAccessPathTests : IDisposable
         Path.GetTempPath(),
         $"sndb-relational-in-{Guid.NewGuid():N}");
 
+    /// <summary>绑定所有主键前缀后，仅取当前设备的候选行，其他设备的同名属性不参与排序和分页。</summary>
+    [Fact]
+    public void CompositePrimaryKey_TrailingInReadsOnlyRequestedTenantAndDevice()
+    {
+        using var db = Tsdb.Open(Options());
+        SqlExecutor.Execute(db, """
+            CREATE TABLE readings (category INT, device STRING, attr STRING, score INT,
+                PRIMARY KEY (category, device, attr))
+            """);
+        SqlExecutor.Execute(db, "CREATE INDEX ix_by_device ON readings (category, device)");
+        SqlExecutor.Execute(db, "CREATE INDEX ix_by_attr ON readings (category, attr, device)");
+        SqlExecutor.Execute(db, """
+            INSERT INTO readings (category, device, attr, score) VALUES
+                (1,'a','x',3), (1,'a','y',2), (1,'a','z',1), (1,'a','other',10),
+                (1,'b','x',7), (1,'b','y',6), (1,'c','x',5), (2,'a','x',4)
+            """);
+        var store = db.Tables.Open("readings");
+        long scans = store.FullScanCount;
+        long lookups = store.PrimaryKeyLookupCount;
+        long batches = store.MultiGetCount;
+        var metrics = new SqlExecutionMetrics();
+        const string query = """
+            SELECT attr, score FROM readings
+            WHERE attr IN ('y', 'x', NULL, 'x', 'missing', 'z') AND 'a' = device AND category = 1 AND score >= 2
+            ORDER BY score DESC LIMIT 1 OFFSET 1
+            """;
+        var result = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(
+            db, null, query, null, null, new SqlExecutionOptions { Metrics = metrics }));
+        Assert.Equal(new object?[] { "y", 2L }, Assert.Single(result.Rows));
+        Assert.Equal(3, metrics.Complete().CandidateRows);
+        Assert.Equal(scans, store.FullScanCount);
+        Assert.Equal(batches + 1, store.MultiGetCount);
+        Assert.Equal(lookups + 4, store.PrimaryKeyLookupCount);
+        var explain = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, "EXPLAIN " + query));
+        Assert.Contains(explain.Rows, row => Equals(row[0], "access_path") && Equals(row[1], "primary_key_in"));
+    }
+
+    /// <summary>缺少任意前缀、前缀冲突或 NOT IN 时不能误用完整主键点查。</summary>
+    [Fact]
+    public void CompositePrimaryKey_IncompletePrefixAndNullsKeepSqlSemantics()
+    {
+        using var db = Tsdb.Open(Options());
+        SqlExecutor.Execute(db, """
+            CREATE TABLE sparse_keys (region INT, device STRING, attr STRING, score INT,
+                PRIMARY KEY (region, device, attr))
+            """);
+        SqlExecutor.Execute(db, """
+            INSERT INTO sparse_keys (region, device, attr, score) VALUES
+                (1,'a','x',1), (1,'b','x',2), (2,'a','x',3), (1,'a','y',4)
+            """);
+        var store = db.Tables.Open("sparse_keys");
+        long batches = store.MultiGetCount;
+        long[] Scores(string predicate)
+            => Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(
+                db, "SELECT score FROM sparse_keys WHERE " + predicate + " ORDER BY score")).Rows
+                .Select(row => Assert.IsType<long>(row[0])).ToArray();
+
+        Assert.Equal([1L, 2L], Scores("region = 1 AND attr IN ('x', NULL)"));
+        Assert.Equal([1L, 3L], Scores("device = 'a' AND attr IN ('x')"));
+        Assert.Equal([4L], Scores("region = 1 AND device = 'a' AND attr NOT IN ('x')"));
+        Assert.Empty(Scores("region = 1 AND device = 'a' AND attr NOT IN ('x', NULL)"));
+        Assert.Empty(Scores("region = 1 AND device = NULL AND attr IN ('x')"));
+        Assert.Empty(Scores("region = 1 AND device = 'a' AND device = 'b' AND attr IN ('x')"));
+        Assert.Equal(batches, store.MultiGetCount);
+        Assert.Empty(Scores("region = 1 AND device = 'a' AND attr IN (NULL, NULL)"));
+        Assert.Equal([1L, 4L], Scores("region = 1 AND device = 'a' AND attr IN ('y', 'x', 'x', NULL)"));
+    }
+
+    /// <summary>完整匹配可为 EXISTS 提前结束，有额外谓词时仍需核验后续主键。</summary>
+    [Fact]
+    public void CompositePrimaryKey_ExistsStopsOnlyAfterResidualMatch()
+    {
+        using var db = Tsdb.Open(Options());
+        SqlExecutor.Execute(db, "CREATE TABLE entries (tenant INT, item STRING, score INT, PRIMARY KEY (tenant, item))");
+        SqlExecutor.Execute(db, "INSERT INTO entries (tenant, item, score) VALUES (1,'x',1), (1,'y',2), (2,'x',3)");
+        var metrics = new RelationalSelectExecutionMetrics();
+        var statement = Assert.IsType<SonnetDB.Sql.Ast.SelectStatement>(SqlParser.Parse("""
+            SELECT EXISTS (SELECT 1 FROM entries WHERE tenant = 1 AND item IN ('missing', 'x', 'y'))
+            """));
+        var result = RelationalSelectExecutor.Execute(db, statement, metrics);
+        Assert.True(Assert.IsType<bool>(Assert.Single(Assert.Single(result.Rows))));
+        Assert.Equal("primary_key_in", metrics.LastExistsAccessPath);
+        Assert.Equal(1, metrics.ExistsRowsExamined);
+        var filtered = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, """
+            SELECT EXISTS (SELECT 1 FROM entries WHERE tenant = 1 AND item IN ('x', 'y') AND score = 2)
+            """));
+        Assert.True(Assert.IsType<bool>(Assert.Single(Assert.Single(filtered.Rows))));
+    }
+
     /// <summary>非相关主键 IN 子查询应去重后执行一次 MultiGet，且不扫描外表。</summary>
     [Fact]
     public void InSubquery_PrimaryKey_UsesDeduplicatedSingleSnapshotMultiGet()
