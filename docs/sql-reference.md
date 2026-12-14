@@ -1441,7 +1441,7 @@ SELECT 1 AS ok FROM cpu LIMIT 1
 当前行为：
 
 - `SELECT *` 会展开为 `time + 所有 tag 列 + 所有 field 列`。
-- 当查询只读取 `time`、TAG 或常量，且过滤、排序和表达式均不依赖 FIELD 时，时间轴与 `count(*)` 一致。每个 series 合并所有可见 FIELD 的时间戳，同一时刻只出一行。不同 series 在同一时刻各自出行。排序和分页作用于合并后的行。
+- 当查询只读取 `time`、TAG 或常量，且过滤、排序和表达式均不依赖 FIELD 时，每个 series 合并所有可见 FIELD 的时间戳，同一时刻只出一行。不同 series 在同一时刻各自出行。排序和分页作用于合并后的行。单字段 measurement 使用 KeepAll 并保留同一时刻的重复点时，`count(*)` 快路径可能按物理点数计数。
 - 例如同一 series 在 100 毫秒仅写入 `usage`，在 200 毫秒仅写入 `temp`。`SELECT time FROM cpu` 会返回两个时刻，`SELECT time, usage FROM cpu` 仍只返回 100 毫秒。仅查时间时需读取各字段的时间轴，宽表查询建议限定时间范围和标签。
 - 支持字面量投影（如 `SELECT 1 ... LIMIT 1`），会按匹配到的时间轴返回常量列。
 - 当某个时间点缺少某个 field 时，结果列会返回 `NULL`。

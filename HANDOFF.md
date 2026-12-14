@@ -1,3 +1,10 @@
+## 2026-12-14（Asia/Shanghai）IoTSharp 两项查询交付已集成
+
+- SonnetDB 主线是本次唯一集成方。以 `4b12c0ac321ffaaf9d78f4a08ae8d5a7cf1fed44` 为共同基线。引擎改动独立提交 `b97cfcf1e79ecba3a16198432da178030e4e5c31`，交付分支 `origin/codex/iotsharp-sparse-time-and-pk-in-194` 的原始提交为 `b52293ccef72ebafb6a0c68fac78cd277944d098`。核对 10 个交付文件，8 个源码、测试及 SQL 文档与共享区一致，另两份日志按段对账。保留交付提交作为第二父提交，单次合并得到 `2b2570fed1b2582324742ff7b08aa8febd8e5adf`。该提交是两项查询和本轮引擎代码的联合验证版本，源码树 `ac24c175f68978a9738107485c39531b53846b67`。下文的待合并记录为历史状态。
+- Release 定向回归。交付方同筛选的 12 类查询测试 426/426，Core 写入、恢复等 341/341，Server 与 ADO 135/135，EF 与远程查询 4/4。按 TRX testId 去重共 906 个通过。回执在 `artifacts/integration-01a272a2-4b12/` 的 query、core-joint、remote 和 ef1 目录。随本条新增 `SonnetDbIoTSharpQueryTests`，在本机 Kestrel REST 和 HTTP/2 Frame 上执行 EF 生成的设备属性查询和同一命令的 EXPLAIN，核对 primary_key_in、重复键、租户与设备隔离，并用 ADO 验证 1 毫秒稀疏窗口。该测试使用合成数据，未在内网 194 或实际 IoTSharp 应用上执行。
+- 后续由 SonnetDB 负责批写逐项回执、MQ 恢复、实时与补算隔离、多字段最新值及资源预算。宽表多字段读取峰值、集中重复点时取消与单字段 KEEP_ALL 计数边界保留为独立项。IoTSharp 侧继续应用层工作。没有发布包、部署、迁移或修改业务数据。
+- 两个既有子模块改动保留。引擎和合并提交前完整 restore 与规定 format 通过，format 报工作区加载警告。Cordonix 回收受管进程，查询、EF、远程测试 PID 分别为 30876、38644、29344。专用临时目录 `.publishing/tmp/integration-01a272a2-4b12/` 仅存本轮脚本及核对补丁，推送核对结束后清理。
+
 ## 2026-12-14（Asia/Shanghai）上一阶段推送与预编码、磁盘保护、恢复预检
 
 - 34 个文件按授权提交为 4b12c0ac321ffaaf9d78f4a08ae8d5a7cf1fed44，本地 main、origin/main 和 GitHub main 读回一致。提交前完整 restore、规定 format 与暂存差异检查 PASS，保留加载警告。按片段排除稀疏投影和复合主键查询，两个子模块及 parity-results 未变。GitHub Docker、Docs、Code Quality 成功。[CI](https://github.com/IoTSharp/SonnetDB/actions/runs/49253931507) 与 [CodeQL](https://github.com/IoTSharp/SonnetDB/actions/runs/49253931666) 受 Identity 10.0.15 NU1902/NU1903 阻断。[工作台](https://github.com/IoTSharp/SonnetDB/actions/runs/49253931541) 三个作业失败，其中 VS Code HTTP 打包缺 vue-tsc，另两项原因未确认。

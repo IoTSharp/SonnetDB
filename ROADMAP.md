@@ -65,6 +65,20 @@ G0～G14 用来对照模型和能力归属。M42～M51 与专题编号保持原�
 
 空 TAG、JSON 跳过坏点和 Workbench Preview 预算已有定向回归。#440 已交付受支持的普通 SQL 完整结果排序。现场重启与 OOM 因果由 ENV-05 按实际日志核实。[GH-Issue #438](https://github.com/IoTSharp/SonnetDB/issues/438) · [GH-Issue #440](https://github.com/IoTSharp/SonnetDB/issues/440)
 
+## IoTSharp 数据库协作
+
+✅ [查询合并版本](https://github.com/IoTSharp/SonnetDB/commit/2b2570fed1b2582324742ff7b08aa8febd8e5adf) 已接入稀疏时序的 time / TAG 时间轴和复合主键等值前缀加末列 IN 点查。[远程回归](tests/SonnetDB.EntityFrameworkCore.Tests/SonnetDbIoTSharpQueryTests.cs) 覆盖 EF 生成的查询计划、租户和设备隔离、单毫秒稀疏投影。
+
+后续数据库工作统一在 SonnetDB 分配，IoTSharp 维护应用侧调用。以下条目沿用既有工作包，按增量实施。
+
+| 归属 | 待交付范围 |
+| --- | --- |
+| G2 / G4 | 批写逐项回执，明确已确认、失败与未知结果及原批次对账 |
+| G8 | MQ 恢复与回放，核对 ACK、重复投递和未确认消息 |
+| G2 / G10 | 实时和补算任务的并发、排队、取消与资源隔离 |
+| G4 | 多字段最新值的稀疏语义、时间戳及并列规则 |
+| G2 / G4 | 宽表读取预算、取消响应及同毫秒重复点的计数边界 |
+
 ## 已完成切片与必须保留的缺口
 
 | 范围 | 已核实且不重做 | 尚未完成 |
