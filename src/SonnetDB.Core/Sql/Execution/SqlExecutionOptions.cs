@@ -15,6 +15,13 @@ public sealed record SqlExecutionOptions
     /// </summary>
     public bool StreamResults { get; init; }
 
+    /// <summary>
+    /// 实验性选项，允许单字段时序窗口直接从有序点流更新状态。默认关闭。
+    /// 仅影响嵌入式 SQL 的输入处理，结果仍按原有方式物化。混合读写需先评估写入尾延迟。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool EnableSingleFieldWindowStreaming { get; init; }
+
     /// <summary>当前逻辑连接拥有的临时关系对象会话；内部过程调用沿用同一个实例。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public SqlSessionContext? SessionContext { get; init; }

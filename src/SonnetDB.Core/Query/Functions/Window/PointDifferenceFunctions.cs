@@ -38,8 +38,7 @@ internal sealed class DeltaFunction : IWindowFunction
 }
 
 /// <summary>
-/// <c>increase</c>：行级版本输出 <c>max(0, current - previous)</c>，用于计数器场景下
-/// 抑制 reset 引起的负差。
+/// <c>increase</c>：相邻有效值的增量，负差输出 null。
 /// </summary>
 internal sealed class IncreaseFunction : IWindowFunction
 {
@@ -102,8 +101,7 @@ internal sealed class RateFunction : IWindowFunction
 }
 
 /// <summary>
-/// <c>irate(field [, unit])</c>：行级窗口里与 <see cref="DerivativeFunction"/> 等价
-/// （PromQL 的 irate 在区间内只取最后两点，行级语义本就是相邻两点差）。
+/// <c>irate(field [, unit])</c>：与 <see cref="RateFunction"/> 一样，按相邻有效点计算，负差输出 null。
 /// </summary>
 internal sealed class IrateFunction : IWindowFunction
 {
@@ -118,103 +116,77 @@ internal sealed class IrateFunction : IWindowFunction
     }
 }
 
-/// <summary>共享的差分求值器。</summary>
-internal sealed class DifferenceEvaluator : IWindowEvaluator
+/// <summary>相邻有效值的差分。缺失字段不打断差分链。</summary>
+internal sealed class DifferenceEvaluator(string fieldName, double scale, bool nonNegative) : IWindowStreamingEvaluator
 {
-    private readonly double _scale;
-    private readonly bool _nonNegative;
+    public string FieldName => fieldName;
 
-    public DifferenceEvaluator(string fieldName, double scale, bool nonNegative)
-    {
-        FieldName = fieldName;
-        _scale = scale;
-        _nonNegative = nonNegative;
-    }
-
-    public string FieldName { get; }
+    public IWindowState CreateState() => new DifferenceState(scale, nonNegative);
 
     public object?[] Compute(long[] timestamps, FieldValue?[] values)
     {
         var output = new object?[timestamps.Length];
-        double? prev = null;
+        var state = new DifferenceState(scale, nonNegative);
         for (int i = 0; i < timestamps.Length; i++)
-        {
-            if (!WindowFunctionBinder.TryToDouble(values[i], out var cur))
-            {
-                output[i] = null;
-                // 不更新 prev：缺失值不参与差分链
-                continue;
-            }
-
-            if (prev is { } p)
-            {
-                double diff = (cur - p) * _scale;
-                if (_nonNegative && diff < 0)
-                    output[i] = null;
-                else
-                    output[i] = diff;
-            }
-            else
-            {
-                output[i] = null;
-            }
-            prev = cur;
-        }
+            output[i] = state.Update(timestamps[i], values[i]).ToObject();
         return output;
+    }
+
+    private struct DifferenceState(double scale, bool nonNegative) : IWindowState
+    {
+        private double? _previous;
+
+        public WindowStateOutput Update(long timestamp, FieldValue? value)
+        {
+            if (!WindowFunctionBinder.TryToDouble(value, out var current))
+                return WindowStateOutput.Null();
+
+            var previous = _previous;
+            _previous = current;
+            if (!previous.HasValue)
+                return WindowStateOutput.Null();
+
+            double diff = (current - previous.Value) * scale;
+            return nonNegative && diff < 0 ? WindowStateOutput.Null() : WindowStateOutput.FromDouble(diff);
+        }
     }
 }
 
-/// <summary>带时间归一化的差分求值器（derivative / rate / non_negative_derivative）。</summary>
-internal sealed class DerivativeEvaluator : IWindowEvaluator
+/// <summary>按相邻有效值的时间间隔归一化，下降或同戳仍更新下一点的基准。</summary>
+internal sealed class DerivativeEvaluator(string fieldName, long unitMs, bool nonNegative) : IWindowStreamingEvaluator
 {
-    private readonly long _unitMs;
-    private readonly bool _nonNegative;
+    public string FieldName => fieldName;
 
-    public DerivativeEvaluator(string fieldName, long unitMs, bool nonNegative)
-    {
-        FieldName = fieldName;
-        _unitMs = unitMs;
-        _nonNegative = nonNegative;
-    }
-
-    public string FieldName { get; }
+    public IWindowState CreateState() => new DerivativeState(unitMs, nonNegative);
 
     public object?[] Compute(long[] timestamps, FieldValue?[] values)
     {
         var output = new object?[timestamps.Length];
-        double? prev = null;
-        long prevTs = 0;
+        var state = new DerivativeState(unitMs, nonNegative);
         for (int i = 0; i < timestamps.Length; i++)
-        {
-            if (!WindowFunctionBinder.TryToDouble(values[i], out var cur))
-            {
-                output[i] = null;
-                continue;
-            }
-
-            if (prev is { } p)
-            {
-                long dtMs = timestamps[i] - prevTs;
-                if (dtMs <= 0)
-                {
-                    output[i] = null;
-                }
-                else
-                {
-                    double rate = (cur - p) * _unitMs / dtMs;
-                    if (_nonNegative && rate < 0)
-                        output[i] = null;
-                    else
-                        output[i] = rate;
-                }
-            }
-            else
-            {
-                output[i] = null;
-            }
-            prev = cur;
-            prevTs = timestamps[i];
-        }
+            output[i] = state.Update(timestamps[i], values[i]).ToObject();
         return output;
+    }
+
+    private struct DerivativeState(long unitMs, bool nonNegative) : IWindowState
+    {
+        private double? _previous;
+        private long _previousTimestamp;
+
+        public WindowStateOutput Update(long timestamp, FieldValue? value)
+        {
+            if (!WindowFunctionBinder.TryToDouble(value, out var current))
+                return WindowStateOutput.Null();
+
+            var previous = _previous;
+            long elapsed = timestamp - _previousTimestamp;
+            _previous = current;
+            _previousTimestamp = timestamp;
+            if (!previous.HasValue || elapsed <= 0)
+                return WindowStateOutput.Null();
+
+            double rate = (current - previous.Value) * unitMs / elapsed;
+            return nonNegative && rate < 0 ? WindowStateOutput.Null() : WindowStateOutput.FromDouble(rate);
+        }
     }
 }

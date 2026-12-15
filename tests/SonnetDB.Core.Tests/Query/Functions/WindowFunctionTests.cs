@@ -93,6 +93,24 @@ public sealed class WindowFunctionTests
         Assert.Equal(30.0, (double)result[2]!);
     }
 
+    /// <summary>空值跳过，负差与同戳参与下一行基准，两个独立状态不串值。</summary>
+    [Fact]
+    public void PointDifferences_StreamingPreservesMissingAndResetSemantics()
+    {
+        var timestamps = T(0, 500, 1000, 1000, 2000, 4000);
+        var values = D(5, null, 9, 10, 2, 8);
+        var difference = new DifferenceEvaluator("x", scale: 2, nonNegative: false);
+        var rate = new DerivativeEvaluator("x", unitMs: 1000, nonNegative: true);
+        Assert.Equal(new object?[] { null, null, 8d, 2d, -16d, 12d }, difference.Compute(timestamps, values));
+        Assert.Equal(new object?[] { null, null, 4d, null, null, 3d }, rate.Compute(timestamps, values));
+        AssertStreamingMatchesCompatibility(difference, timestamps, values);
+        AssertStreamingMatchesCompatibility(rate, timestamps, values);
+        var state = rate.CreateState();
+        Assert.False(state.Update(0, values[0]).HasValue);
+        Assert.False(rate.CreateState().Update(1000, values[2]).HasValue);
+        Assert.Equal(4d, state.Update(1000, values[2]).DoubleValue);
+    }
+
     // ── cumulative_sum / integral ────────────────────────────────────────
 
     [Fact]

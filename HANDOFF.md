@@ -5,6 +5,14 @@
 - `artifacts/mq-01a275de/` 中 mq-before 五个反例 FAIL，mq-repaired 同组 5/5 PASS。最终 Release 定向 mq-core-final 193/193、mq-server-final 53/53 PASS。中间回归与最终有重叠。21 个 C# 文件定向 format 首轮快照测试换行 FAIL，修正后 PASS，有工作区加载警告。非完整 CI。Cordonix 受管 dotnet PID 4868、54404、64344、63948、12344、15976、63636、58004、57976、60012 已回收，保留 TRX。无独占服务或临时脚本。
 - GitHub 只读查询直连失败，代理读回告警 86/87，均指向 VS Code 开发依赖 minimatch。本地覆盖版本改为 11.0.8，同步传递依赖，npm 离线锁树核对 PASS。未安装、打包或确认远端告警关闭。[独立验证里程碑](docs/roadmap-environment-validation.md#validation-backlog) 集中安排真实存量、长稳、满盘、掉电、固定硬件、NativeAOT 和包消费验收。5.3.0 仍为候选。
 
+## 2026-12-15（Asia/Shanghai）main 单字段窗口与混合负载
+
+- 开发基线 `d9cf142c88f67ecd3f9a7fdcd8f7ceae2bd1e72b`。用户随后授权将窗口执行器、回归测试、基准和文档提交并推送到 GitHub main。提交前已核对本地与远端均为 `b0865edc`，并行 MQ 等改动已独立提交。保留两处子模块差异。提交前按规定执行全解决方案还原及格式检查，受管进程由 Cordonix 回收。未发布、部署或修改业务数据。
+- 嵌入式 SQL 新增实验选项 `EnableSingleFieldWindowStreaming`，默认关闭。单字段点流按序列推进，复用原有可见性和计量，避免为窗口建立完整时间戳集合与字段查找表。差分和速率保留原负差和缺值行为，结果仍物化。见[基准与复测](docs/benchmarks/window-workload.md)。
+- 验证目录 `artifacts/window-01a278bf/`。初次旧引擎 25/27，修正新增测试对 irate 负差和预取消异常包装的预期后 27/27。首次独立基准缺 Protocol、Hashing，补齐本地构建依赖后通过。最终 Release Core 368/368、Server 90/90 PASS，见 wide、server 下 TRX。基准构建零警告和错误，七个 C# 文件定向 format PASS，有工作区加载警告。非完整 CI。基准、试跑及失败的命令回执见 local-runs.json。
+- 同构建 16 进程各 48 轮，摘要及候选、读取量一致。热缓存多窗口线程分配约 5.49 MB → 2.03 MB。写入尾延迟 FAIL，关闭解码缓存连续写 P95 约 1.38 ms → 2.93 ms。默认路径全局无回退 UNKNOWN。下一步分离 GC、租约和锁等待，在固定环境复验多读者、写入和后台维护。固定硬件、长稳、生产、NativeAOT 均 NOT_RUN。
+- 受管 dotnet 进程树均已回收，最终测试 PID 62808、58196，基准构建 35140，格式 17684。进程快照有不可访问项，未终止共享进程。基准临时库、核对过哈希的 reference 副本及空目录已清理。保留 TRX 和运行收据。
+
 ## 2026-12-15（Asia/Shanghai）main 满额确认与清理边界
 
 - 已独立核对 GitHub main 和本地基线 `d434f75d25ced432627ae52d250aee34ed80a711`。修复容量不足时 ACK 被拒导致无法清理的问题。新 ID 仍受限，已知批次可以确认并记入新增字节。Server 使用宿主时钟，Kestrel 覆盖到期预览、执行和再次执行。旧两处子模块保持原状。

@@ -1,6 +1,12 @@
 ﻿using BenchmarkDotNet.Running;
 using SonnetDB.Benchmarks.Benchmarks;
 
+if (args is ["--window-workload", ..])
+{
+    await WindowWorkloadProbe.RunAsync(args);
+    return;
+}
+
 if (args is ["--receipt-load", ..])
 {
     Environment.ExitCode = await ReceiptLoadProbe.RunAsync(args);

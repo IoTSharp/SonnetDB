@@ -13,6 +13,10 @@
 - [批写回执](docs/iotsharp-receipts-and-latest.md) 增加管理员只读核对和按库补算新点限速，限速默认关闭。Server 可配置 MQ 同步、去重窗口和死信阈值。
 - VS Code 扩展开发依赖 `minimatch` 更新到 11.0.8，相应传递依赖更新到 1.1.0。该版本声明 Node.js 20 或 22 及以上。
 
+### 单字段时序窗口
+
+- 嵌入式 SQL 可通过 `SqlExecutionOptions.EnableSingleFieldWindowStreaming` 实验性启用单字段窗口逐点处理，减少输入端的时间戳集合、字段查找表和差分中间数组。默认关闭，返回结果仍物化。新增[窗口与混合读写对照](docs/benchmarks/window-workload.md)，本机观测到并发写入 P95 上升。
+
 ### 时序批写回执、稀疏读取和存储写入
 
 - 修复回执字节额度用尽或容量扫描不完整时无法确认已有批次的问题。新批次仍受容量限制，首次确认或冲突标记的额外 21 字节计入后续容量。

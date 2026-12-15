@@ -6,6 +6,7 @@ using SonnetDB.Model;
 using SonnetDB.Query;
 using SonnetDB.Query.Functions;
 using SonnetDB.Query.Functions.Forecasting;
+using SonnetDB.Query.Functions.Window;
 using SonnetDB.Sql.Ast;
 using SonnetDB.Storage.Format;
 
@@ -1383,18 +1384,16 @@ internal static partial class SelectExecutor
     {
         // 预先为每个窗口投影构造 evaluator（只构造一次：参数校验在此完成）。
         var windowEvaluators = new IWindowEvaluator?[projections.Count];
+        bool hasWindow = false;
         for (int i = 0; i < projections.Count; i++)
         {
             if (projections[i].Kind == ProjectionKind.Window)
             {
+                hasWindow = true;
                 windowEvaluators[i] = projections[i].WindowFunction!.CreateEvaluator(
                     projections[i].Function!, schema);
             }
         }
-        bool useStreamingWindowPath = CanUseStreamingWindowPath(windowEvaluators);
-        // 有残差谓词时强制走物化路径：残差会跳过部分时间戳，流式窗口状态按 ts 连续推进会被破坏（#217）。
-        if (where.Residual is not null)
-            useStreamingWindowPath = false;
         string? parallelFallbackReason = ContainsUserDefinedFunction(projections, where.Residual)
             ? "user_defined_function"
             : null;
@@ -1420,9 +1419,26 @@ internal static partial class SelectExecutor
         if (fieldCols.Count == 0 && schema.FieldColumns.Skip(MaxOrderedPointCursors).Any())
             parallelFallbackReason ??= "wide_timeline";
 
+        // 单字段的点流已按时间排列，无需再建时间戳并集和逐点查找表。
+        // 标量和自定义函数仍在释放读取租约后求值。
+        bool singleFieldCandidate = hasWindow && where.Residual is null && fieldCols.Count == 1
+            && where.GeoFilters.Count == 0 && parallelFallbackReason is null
+            && SqlQueryResources.Current?.Options.EnableSingleFieldWindowStreaming == true
+            && !HasProjectionKind(projections, ProjectionKind.Scalar);
+        bool useStreamingWindowPath = where.Residual is null
+            && CanUseStreamingWindowPath(windowEvaluators, singleFieldCandidate);
+        bool streamSingleField = singleFieldCandidate && useStreamingWindowPath;
+
         IReadOnlyList<IReadOnlyList<object?>> BuildSeriesRows(SeriesEntry series)
         {
             var seriesRows = new List<IReadOnlyList<object?>>();
+            if (streamSingleField)
+            {
+                AppendSingleFieldWindowRows(seriesRows, projections, windowEvaluators, series,
+                    QueryPointsStream(tsdb, series.Id, fieldCols[0], where.TimeRange));
+                return seriesRows;
+            }
+
             var fieldLookups = new Dictionary<string, Dictionary<long, FieldValue>>(StringComparer.Ordinal);
             IEnumerable<long> timestamps;
             if (fieldCols.Count == 0)
@@ -1588,15 +1604,74 @@ internal static partial class SelectExecutor
         };
     }
 
-    private static bool CanUseStreamingWindowPath(IReadOnlyList<IWindowEvaluator?> windowEvaluators)
+    private static bool CanUseStreamingWindowPath(
+        IReadOnlyList<IWindowEvaluator?> windowEvaluators, bool singleFieldCandidate)
     {
         for (int i = 0; i < windowEvaluators.Count; i++)
         {
             if (windowEvaluators[i] is not null and not IWindowStreamingEvaluator)
                 return false;
+            // 新增的差分状态只用于单字段点流，避免改变原有多字段和扩展函数的求值顺序。
+            if (!singleFieldCandidate && windowEvaluators[i] is DifferenceEvaluator or DerivativeEvaluator)
+                return false;
         }
 
         return true;
+    }
+
+    private static IWindowState?[] CreateWindowStates(IReadOnlyList<IWindowEvaluator?> windowEvaluators)
+    {
+        var windowStates = new IWindowState?[windowEvaluators.Count];
+        for (int i = 0; i < windowEvaluators.Count; i++)
+        {
+            if (windowEvaluators[i] is IWindowStreamingEvaluator streaming)
+                windowStates[i] = streaming.CreateState();
+        }
+        return windowStates;
+    }
+
+    private static void AppendSingleFieldWindowRows(
+        List<IReadOnlyList<object?>> rows,
+        IReadOnlyList<Projection> projections,
+        IReadOnlyList<IWindowEvaluator?> evaluators,
+        SeriesEntry series,
+        IEnumerable<DataPoint> points)
+    {
+        SqlExecutor.ThrowIfCancellationRequested();
+        using var cursor = points.GetEnumerator();
+        if (!cursor.MoveNext())
+            return;
+
+        var states = CreateWindowStates(evaluators);
+        DataPoint point = cursor.Current;
+        bool hasNext;
+        do
+        {
+            SqlExecutor.ThrowIfCancellationRequested();
+            hasNext = cursor.MoveNext();
+            // KEEP_ALL 下相同时间戳只推进一次，沿用原 lookup[ts] 的末值覆盖规则。
+            if (!hasNext || cursor.Current.Timestamp != point.Timestamp)
+            {
+                var row = new object?[projections.Count];
+                for (int i = 0; i < row.Length; i++)
+                {
+                    var p = projections[i];
+                    row[i] = p.Kind switch
+                    {
+                        ProjectionKind.Time => point.Timestamp,
+                        ProjectionKind.Tag => series.Tags.TryGetValue(p.Column!.Name, out var tag) ? tag : null,
+                        ProjectionKind.Field => UnboxFieldValue(p.Column!, point.Value),
+                        ProjectionKind.Constant => p.ConstantValue,
+                        ProjectionKind.Window => states[i]!.Update(point.Timestamp,
+                            string.IsNullOrEmpty(evaluators[i]!.FieldName) ? null : point.Value).ToObject(),
+                        _ => throw new InvalidOperationException("单字段窗口不支持该投影类型。"),
+                    };
+                }
+                rows.Add(row);
+            }
+            if (hasNext)
+                point = cursor.Current;
+        } while (hasNext);
     }
 
     private static void AppendStreamingRawRows(
@@ -1607,12 +1682,7 @@ internal static partial class SelectExecutor
         SeriesEntry series,
         Dictionary<string, Dictionary<long, FieldValue>> fieldLookups)
     {
-        var windowStates = new IWindowState?[windowEvaluators.Count];
-        for (int i = 0; i < windowEvaluators.Count; i++)
-        {
-            if (windowEvaluators[i] is IWindowStreamingEvaluator streaming)
-                windowStates[i] = streaming.CreateState();
-        }
+        var windowStates = CreateWindowStates(windowEvaluators);
 
         foreach (long ts in timestampSet)
         {
