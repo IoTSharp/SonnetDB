@@ -3,7 +3,7 @@ namespace SonnetDB.Engine;
 /// <summary>数据库级逐项回执的容量和清理预算。所有限制默认关闭。</summary>
 public sealed record MeasurementReceiptPolicy
 {
-    /// <summary>活动及过期身份文件允许占用的最大字节数。零表示不限制。</summary>
+    /// <summary>新批次的逻辑字节准入上限。已有批次仍可记录确认或冲突，计入后续容量。零表示不限制。</summary>
     public long MaxBytes { get; init; }
 
     /// <summary>活动回执批次数上限。零表示不限制。</summary>

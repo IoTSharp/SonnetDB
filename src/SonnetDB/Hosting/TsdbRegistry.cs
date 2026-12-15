@@ -115,6 +115,7 @@ public sealed partial class TsdbRegistry : IDisposable
 
     /// <summary>新建及自动加载数据库共同使用的回执容量策略。</summary>
     internal MeasurementReceiptPolicy ReceiptPolicy { get; init; } = MeasurementReceiptPolicy.Default;
+    internal TimeProvider ReceiptClock { get; init; } = TimeProvider.System;
 
     /// <summary>当前注册表使用的对象卷根目录；未配置时返回 null。</summary>
     public string? ObjectStorageRootDirectory => _objectStorageRootDirectory;
@@ -364,6 +365,7 @@ public sealed partial class TsdbRegistry : IDisposable
             ReceiptPolicy = ReceiptPolicy,
             ObjectStorageRootDirectory = ResolveObjectStorageRoot(databaseName),
         });
+        database.ReceiptUtcNow = ReceiptClock.GetUtcNow;
         RuntimeMetrics?.Observe(database);
         return database;
     }

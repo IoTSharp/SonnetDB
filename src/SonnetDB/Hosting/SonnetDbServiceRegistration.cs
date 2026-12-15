@@ -84,6 +84,7 @@ internal static class SonnetDbServiceRegistration
                 options.ObjectStorage.RootDirectory)
             {
                 RuntimeMetrics = sp.GetRequiredService<ServerRuntimeMetrics>(),
+                ReceiptClock = sp.GetRequiredService<TimeProvider>(),
                 SegmentOptions = new() { BlockWindowWidth = options.TimeSeriesBlockWindowWidth },
                 ReceiptPolicy = new MeasurementReceiptPolicy
                 {

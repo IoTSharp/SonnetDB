@@ -203,13 +203,14 @@ public sealed partial class Tsdb
             token.ThrowIfCancellationRequested();
             var policy = _options.ReceiptPolicy;
             int growth = receipt.Length - (previous?.Length ?? 0);
-            if ((previous is null || growth > 0 && !receipt.Conflict) && (policy.MaxBytes > 0 || policy.MaxLiveBatches > 0))
+            // 只限制新身份。已有回执首次确认也要增加 21 字节，拒绝确认会令满额库无法清理。
+            if (previous is null && (policy.MaxBytes > 0 || policy.MaxLiveBatches > 0))
             {
                 var capacity = _receiptCapacity ?? ScanCapacity(policy.MaxScanEntries, token);
                 if (capacity.Complete)
                     _receiptCapacity = capacity;
                 if (!capacity.Complete || policy.MaxBytes > 0 && growth > policy.MaxBytes - capacity.Bytes
-                    || previous is null && policy.MaxLiveBatches > 0 && capacity.LiveBatches >= policy.MaxLiveBatches)
+                    || policy.MaxLiveBatches > 0 && capacity.LiveBatches >= policy.MaxLiveBatches)
                     throw new ReceiptCapacityExceededException("回执容量不足或扫描不完整，请核查容量并对账。");
             }
             try

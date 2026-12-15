@@ -28,7 +28,59 @@ public sealed class TsdbMeasurementReceiptTests : IDisposable
         ReceiptPolicy = receiptPolicy ?? MeasurementReceiptPolicy.Default,
     });
 
-    /// <summary>容量准入达到有界扫描上限时拒绝新 ID，确认并过期后保留不可重写身份。</summary>
+    /// <summary>逻辑字节已满时仍可确认，归档后按实际占用重新计算可用余额。</summary>
+    [Fact]
+    public async Task ReceiptCapacity_ByteLimitStillAllowsReconciliationAndArchive()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        const int bytes = 234 + 3;
+        var policy = new MeasurementReceiptPolicy { MaxBytes = bytes };
+        using (var db = Open(receiptPolicy: policy))
+        {
+            Assert.Equal(2, (await db.WriteReceiptAsync(_id, "cpu", Body, token)).Inserted);
+            Assert.Equal(bytes, db.GetReceiptCapacity().Bytes);
+            Assert.Equal(ReceiptDecision.Acknowledged, db.AcknowledgeReceipt(_id, "cpu", MeasurementReceipt.Hash(Body), token));
+            Assert.Equal(bytes + 21, db.GetReceiptCapacity().Bytes);
+            await Assert.ThrowsAsync<ReceiptCapacityExceededException>(() => db.WriteReceiptAsync(Guid.NewGuid(), "cpu", Body, token));
+            Assert.Equal(0, (await db.WriteReceiptAsync(_id, "cpu", Body, token)).Inserted);
+        }
+        using var reopened = Open(receiptPolicy: policy);
+        Assert.Equal(1, reopened.PruneAcknowledgedReceipts(TimeSpan.Zero, 1, token));
+        Assert.Equal(new ReceiptCapacitySnapshot(118, 0, 1, true), reopened.GetReceiptCapacity());
+        await Assert.ThrowsAsync<ReceiptExpiredException>(() => reopened.WriteReceiptAsync(_id, "cpu", Body, token));
+        await Assert.ThrowsAsync<ReceiptCapacityExceededException>(() => reopened.WriteReceiptAsync(Guid.NewGuid(), "cpu", Body, token));
+        AssertValues(reopened, 1.5, 2.5);
+    }
+
+    /// <summary>重开后扫描不完整时禁止新批次，仍可对账。合并同桶后扫描和准入恢复。</summary>
+    [Fact]
+    public async Task ReceiptCapacity_IncompleteScanProtectsOldIdsUntilCleanup()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var first = Guid.Parse("00000000-0000-0000-0000-000000000112");
+        var second = Guid.Parse("00000000-0000-0000-0000-0000000001d5");
+        using (var db = Open())
+        {
+            await db.WriteReceiptAsync(first, "cpu", Body, token);
+            await db.WriteReceiptAsync(second, "cpu", Body, token);
+        }
+        using var reopened = Open(receiptPolicy: new MeasurementReceiptPolicy { MaxLiveBatches = 3, MaxScanEntries = 1 });
+        Assert.False(reopened.GetReceiptCapacity().Complete);
+        await Assert.ThrowsAsync<ReceiptCapacityExceededException>(() => reopened.WriteReceiptAsync(_id, "cpu", Body, token));
+        Assert.Null(reopened.FindReceipt(_id, "cpu"));
+        Assert.Equal(0, (await reopened.WriteReceiptAsync(first, "cpu", Body, token)).Inserted);
+        string digest = MeasurementReceipt.Hash(Body);
+        Assert.Equal(ReceiptDecision.Acknowledged, reopened.AcknowledgeReceipt(first, "cpu", digest, token));
+        Assert.Equal(ReceiptDecision.Acknowledged, reopened.AcknowledgeReceipt(second, "cpu", digest, token));
+        Assert.Equal(ReceiptDecision.Expired, reopened.ExpireReceipt(first, TimeSpan.Zero, true, token));
+        Assert.Equal(ReceiptDecision.Expired, reopened.ExpireReceipt(second, TimeSpan.Zero, true, token));
+        Assert.Equal(new ReceiptCapacitySnapshot(198, 0, 2, true), reopened.GetReceiptCapacity());
+        Assert.Equal(2, (await reopened.WriteReceiptAsync(_id, "cpu", Body, token)).Inserted);
+    }
+
+    /// <summary>达到活动批次上限时拒绝新 ID，确认并过期后保留不可重写身份。</summary>
     [Fact]
     public async Task ReceiptCapacity_RejectsNewBatchUntilAcknowledgedAndExpired()
     {

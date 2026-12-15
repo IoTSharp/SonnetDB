@@ -1,3 +1,8 @@
+## 2026-12-15（Asia/Shanghai）main 满额确认与清理边界
+
+- 已独立核对 GitHub main 和本地基线 `d434f75d25ced432627ae52d250aee34ed80a711`。修复容量不足时 ACK 被拒导致无法清理的问题。新 ID 仍受限，已知批次可以确认并记入新增字节。Server 使用宿主时钟，Kestrel 覆盖到期预览、执行和再次执行。旧两处子模块保持原状。
+- Release Core 54/54、Server 45/45 PASS，见 `artifacts/receipt-01a275de/{core-quota,server-quota}/`。修复前基线 d434f75d 的 64 轮满批探针 PASS，见[接口及验证证据](docs/iotsharp-receipts-and-latest.md)。Cordonix 构建 16632、回环 57504/49720、测试 15752/25084/34388 均已回收。未操作生产、IoTSharp、队列或发包。实际存量、固定硬件长稳与正式包消费仍待验证。
+
 ## 2026-12-15（Asia/Shanghai）main 回执清理修复
 
 - 接续已推送的 `661ef20d`。首版仅检查确认文件存在，不能保护未知结果或冲突。新实现对 SDBR2 回执的确认时间和冲突标志做校验，旧 .ack 仅供审计。显式清理默认关闭，按 UUID 清单预览及执行。SDBX1 分桶保留过期身份，启用后不能降级到不识别分桶的写入端。按类别新增请求字节预留、拒绝统计，逐点写入和同步释放维护锁。WAL 与存储仍共享。

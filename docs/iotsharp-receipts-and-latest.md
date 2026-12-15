@@ -30,7 +30,7 @@ X-SonnetDB-Payload-SHA256: <64 位十六进制摘要>
 
 嵌入式 API `Tsdb.PruneAcknowledgedReceipts(retention, maxBatches)` 只处理已确认且达到保留期的活动回执。它先写入带校验和的 `.expired` 身份文件，再删除活动回执和确认标记。相同 ID 的后续写入返回 HTTP 410。不同目标或不同字节的旧 ID 仍按冲突处理。未知、损坏和未对账记录保留原文件。
 
-服务器可以设置 `MaxMeasurementReceiptBytes`、`MaxMeasurementReceiptBatches` 和 `MeasurementReceiptMaxScanEntries`。任一容量限制启用时，扫描达到预算或容量已满会阻止新的批次并返回 `507 receipt_capacity_exceeded`。限制默认关闭。
+服务器可以设置 `MaxMeasurementReceiptBytes`、`MaxMeasurementReceiptBatches` 和 `MeasurementReceiptMaxScanEntries`。任一容量限制启用时，扫描不完整或容量不足会阻止新的批次并返回 `507 receipt_capacity_exceeded`。限制默认关闭。已有批次仍可按原字节重放或确认。首次确认或冲突标记增加 21 字节，计入后续准入。归档身份仍占用空间，清理后应重新读取容量。逻辑额度不能保证磁盘有足够的物理空间。
 
 整库备份包含活动、过期和确认标记文件。按 measurement 选择或排除时序模型的备份不包含库级回执。恢复即使关闭 manifest 预检，也会在 staging 目录逐个验证回执内层格式、批次 ID、分桶路径和摘要。
 
@@ -52,7 +52,7 @@ X-SonnetDB-Payload-SHA256: <64 位十六进制摘要>
 
 ## 本轮验证证据
 
-- 清理修复后 Core 回执和备份恢复定向回归通过 52/52，Server 最新值、批写和准入通过 45/45。下列探针数字来自修复前的本机样本。
+- 满额确认修复后 Core 定向回归通过 54/54，Server 通过 45/45。Kestrel 在保留期结束前一刻和到期时分别验证确认重试、预览、执行、重复执行及重放拒绝。
 - `tests/SonnetDB.Benchmarks` 构建通过，0 警告、0 错误。
 - 极小回环探针 `--rounds 1 --points 8 --parallel 2` 通过，realtime/backfill 有 1/1 轮重叠，清理通过。
-- 有界探针 `--rounds 8 --points 512 --parallel 2` 通过，realtime/backfill 各 16 批、各 8192 个物理点，8/8 轮重叠。该结果是本机回环合成负载证据，不代表现场或生产验收。
+- 2026-12-15 在 DEVPER（Windows 10.0.26300、.NET 11.0.1、DOTNET_PROCESSOR_COUNT=4）使用 `d434f75d` Release 构建运行 `dotnet tests/SonnetDB.Benchmarks/bin/Release/net11.0/SonnetDB.Benchmarks.dll --receipt-load --rounds 64 --points 512 --parallel 4`。该版本已含清理保护，尚未修改满额确认。合成数据按类别使用固定时间轴和递增浮点值。单独实时写入 24,157.92 点/秒，P95 为 92.075 ms。混写两类各 256 批、131,072 点，64/64 轮在途重叠，合计 43,490.69 点/秒，实时和补算 P95 分别为 108.231 和 106.969 ms。吞吐仅按首轮 POST 的并发时间计算，另行验证 GET、重放、冲突、物理点数和清理。这是本机短时回环结果，尚未验证日增一亿点或长期容量。

@@ -31,6 +31,14 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
     private const string _readWriteToken = "rw-bulk-token";
     private const string _readOnlyToken = "ro-bulk-token";
     private const string _dbName = "bulkdb";
+    private readonly ReceiptClock _clock = new();
+
+    private sealed class ReceiptClock : TimeProvider
+    {
+        private long _ticks = DateTimeOffset.UtcNow.UtcTicks;
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
+        internal void Advance(TimeSpan duration) => Interlocked.Add(ref _ticks, duration.Ticks);
+    }
 
     public async Task InitializeAsync()
     {
@@ -54,7 +62,7 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
                 [_readOnlyToken] = ServerRoles.ReadOnly,
             },
         };
-        _app = TestServerHost.Build(options);
+        _app = TestServerHost.Build(options, services => services.AddSingleton<TimeProvider>(_clock));
         await _app.StartAsync();
         var addresses = _app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()
@@ -315,9 +323,14 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
         await AssertCleanupAsync(CleanupPath + "?apply=true", "not_eligible");
         Assert.Equal(original, await ReceiptRequestAsync(writer, path, null, HttpStatusCode.OK, deadline.Token));
 
-        // 在一次性数据库里通过公开 API 生成过期身份，避免为测试修改系统时钟或直接篡改持久化文件。
-        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(_dbName, out var db));
-        Assert.Equal(ReceiptDecision.Expired, db!.ExpireReceipt(batch, TimeSpan.Zero, apply: true, deadline.Token));
+        _clock.Advance(TimeSpan.FromHours(24) - TimeSpan.FromTicks(1));
+        await AcknowledgeAsync(writer, id, ReceiptDigest, HttpStatusCode.OK, deadline.Token);
+        await AssertCleanupAsync(CleanupPath + "?apply=true", "not_eligible");
+        _clock.Advance(TimeSpan.FromTicks(1));
+        await AssertCleanupAsync(CleanupPath, "eligible");
+        Assert.Equal(original, await ReceiptRequestAsync(writer, path, null, HttpStatusCode.OK, deadline.Token));
+        await AssertCleanupAsync(CleanupPath + "?apply=true", "expired");
+        await AssertCleanupAsync(CleanupPath + "?apply=true", "expired");
         await AssertCleanupAsync(CleanupPath, "expired");
         await ReceiptRequestAsync(writer, path, null, HttpStatusCode.Gone, deadline.Token);
         await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.Gone, deadline.Token);

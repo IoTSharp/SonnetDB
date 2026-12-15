@@ -73,10 +73,10 @@ G0～G14 用来对照模型和能力归属。M42～M51 与专题编号保持原�
 
 | 归属 | 2026-12-15 编码进展与剩余工作 |
 | --- | --- |
-| G2 / G4 | ✅ [JSON 逐项回执与原批次 GET](docs/bulk-ingest.md#json-逐项回执与对账) 已支持确认、失败和未知、重开及整库恢复。🟡 回执保留容量、持续未知的人工核对流程与客户端接入待补 |
+| G2 / G4 | ✅ [逐项回执、确认、容量观测和有界清理](docs/iotsharp-receipts-and-latest.md) 支持重开及整库恢复。🟡 持续未知的人工核对、应用侧清理接入与实际存量验证待补 |
 | G8 | MQ 恢复与回放，核对 ACK、重复投递和未确认消息 |
-| G2 / G10 | 🟡 回执 POST 按库分实时和补算并发，满额直接拒绝。其他写入、共享存储资源及排队策略仍待协调 |
-| G4 | ✅ 嵌入式 [GetLatestPoints](src/SonnetDB.Core/Engine/Tsdb.LatestPoints.cs) 共享读视图，按字段返回独立时间戳和值。🟡 远程入口待接入 |
+| G2 / G10 | 🟡 回执 POST 按库分实时和补算限制请求数及在途字节，满额直接拒绝。WAL、磁盘和后台资源仍共享 |
+| G4 | ✅ [GetLatestPoints](src/SonnetDB.Core/Engine/Tsdb.LatestPoints.cs) 和 [远程 latest](docs/iotsharp-receipts-and-latest.md#多字段最新值) 共享读视图，按字段返回独立时间戳和值 |
 | G2 / G4 | 🟡 无 FIELD 依赖的宽表时间轴分批归并，集中重复点逐点响应取消。显式多 FIELD、聚合读取预算与单字段 KeepAll 计数边界保留 |
 
 ## 已完成切片与必须保留的缺口
