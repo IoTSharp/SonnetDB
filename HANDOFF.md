@@ -1,3 +1,10 @@
+## 2026-12-15（Asia/Shanghai）main 消息恢复、回执核对和补算限速
+
+- 基线 `main@d9cf142c`。用户在开发回归后授权将本批 MQ、回执、VS Code 依赖和文档提交并推送至 GitHub main。提交范围排除两处子模块差异、并行窗口查询和对应共享文档段落。未发布、升级产品版本或操作 IoTSharp、线上及队列。提交前全解决方案还原与格式检查由 Cordonix 有界执行，保留开发阶段的 TRX。
+- [MQ 说明](docs/mq-high-level-client.md) 覆盖消费组登记、拒绝及取消后重读、按消费组和原位点去重的死信、裁剪前组位点保存、发布响应丢失后的只读对账，以及 Server 同步选项。日志布局不变。原 ACK 累计语义保持，调用方只应确认连续完成的前缀，窗口外未命中按未知处理。新增[回执核对和补算限速](docs/iotsharp-receipts-and-latest.md#持续未知与补算限速)。应用端业务凭证与清理接入由应用端维护。
+- `artifacts/mq-01a275de/` 中 mq-before 五个反例 FAIL，mq-repaired 同组 5/5 PASS。最终 Release 定向 mq-core-final 193/193、mq-server-final 53/53 PASS。中间回归与最终有重叠。21 个 C# 文件定向 format 首轮快照测试换行 FAIL，修正后 PASS，有工作区加载警告。非完整 CI。Cordonix 受管 dotnet PID 4868、54404、64344、63948、12344、15976、63636、58004、57976、60012 已回收，保留 TRX。无独占服务或临时脚本。
+- GitHub 只读查询直连失败，代理读回告警 86/87，均指向 VS Code 开发依赖 minimatch。本地覆盖版本改为 11.0.8，同步传递依赖，npm 离线锁树核对 PASS。未安装、打包或确认远端告警关闭。[独立验证里程碑](docs/roadmap-environment-validation.md#validation-backlog) 集中安排真实存量、长稳、满盘、掉电、固定硬件、NativeAOT 和包消费验收。5.3.0 仍为候选。
+
 ## 2026-12-15（Asia/Shanghai）main 满额确认与清理边界
 
 - 已独立核对 GitHub main 和本地基线 `d434f75d25ced432627ae52d250aee34ed80a711`。修复容量不足时 ACK 被拒导致无法清理的问题。新 ID 仍受限，已知批次可以确认并记入新增字节。Server 使用宿主时钟，Kestrel 覆盖到期预览、执行和再次执行。旧两处子模块保持原状。

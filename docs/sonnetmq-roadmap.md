@@ -40,6 +40,8 @@ SonnetMQ 是 SonnetDB 生态内置的本地消息队列能力，目标是在单�
 
 ## 第四阶段：可靠性与运维 🚧
 
+2026-12-15 已补充[发布对账和未确认回放](mq-high-level-client.md)、按组死信去重、旧段回收前的消费组位点保存及 Server 同步策略。实例恢复、消费凭证、数据库和外部对象仍有独立的恢复范围。环境验收统一排入[独立验证里程碑](roadmap-environment-validation.md#validation-backlog)。
+
 - ✅ Topic 级保留策略：按大小、时间、已确认 offset 清理。
 - ✅ 死信队列：消费者多次失败后转入 `<topic>.dlq`。
 - 🟡 `message-id`有界去重、实例级日志/consumer offset快照与离线snapshot/inspect/restore已有实现；完整实例组合、跨进程/长期与物理掉电验收仍分项待补。

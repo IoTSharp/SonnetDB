@@ -36,6 +36,8 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
     private sealed class ReceiptClock : TimeProvider
     {
         private long _ticks = DateTimeOffset.UtcNow.UtcTicks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
         public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
         internal void Advance(TimeSpan duration) => Interlocked.Add(ref _ticks, duration.Ticks);
     }
@@ -55,6 +57,7 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
             MaxRealtimeReceiptBytesPerDatabase = 2 * 1024 * 1024,
             MaxBackfillReceiptRequestsPerDatabase = 1,
             MaxBackfillReceiptBytesPerDatabase = 128,
+            MaxBackfillReceiptPointsPerSecondPerDatabase = 1,
             Tokens = new Dictionary<string, string>
             {
                 [_adminToken] = ServerRoles.Admin,
@@ -146,6 +149,7 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
 
     private const string CapacityPath = $"/v1/db/{_dbName}/json/receipts/capacity";
     private const string CleanupPath = $"/v1/db/{_dbName}/json/receipts/cleanup";
+    private const string ReviewPath = $"/v1/db/{_dbName}/json/receipts/review";
     private static string ReceiptDigest => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(ReceiptBody)));
 
     private static async Task<string> AcknowledgeAsync(HttpClient client, string id, string? digest,
@@ -366,8 +370,69 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
         if (token != _readWriteToken)
             await AcknowledgeAsync(client, id, ReceiptDigest, expected, deadline.Token);
         await ReceiptRequestAsync(client, CapacityPath, null, expected, deadline.Token);
+        await ReceiptRequestAsync(client, ReviewPath, $"[\"{id}\"]", expected, deadline.Token);
         await ReceiptRequestAsync(client, CleanupPath, $"[\"{id}\"]", expected, deadline.Token);
         await ReceiptRequestAsync(client, CleanupPath + "?apply=true", $"[\"{id}\"]", expected, deadline.Token);
+    }
+
+    /// <summary>管理员可按来源批次检查未知和冲突下标，不能通过查看改变确认状态。</summary>
+    [Fact]
+    public async Task JsonReceipts_ReviewReportsUnknownIndexesAndNeverAcknowledges()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var admin = CreateClient(_adminToken);
+        var token = deadline.Token;
+        string id = Guid.NewGuid().ToString("D");
+        string other = Guid.NewGuid().ToString("D");
+        Guid pending = Guid.NewGuid();
+        string ids = $"[\"{id}\",\"{pending:D}\",\"{other}\"]";
+        await ReceiptRequestAsync(admin, ReceiptPath(id), ReceiptBody, HttpStatusCode.OK, token);
+        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(_dbName, out var db));
+        // 一次性数据库中构造写意图已落盘、最终回执未发布的 SDBR1 文件。
+        static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        string prefix = $"SDBR1\n{pending:N}\n{Digest("cpu")}\n{ReceiptDigest}\nUIU\n";
+        string dir = Path.Combine(db!.RootDirectory, "measurement-receipts", pending.ToString("N")[..2]);
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, $"{pending:N}.receipt");
+        await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await file.WriteAsync(Encoding.ASCII.GetBytes(prefix + Digest(prefix)), token);
+        using var report = JsonDocument.Parse(await ReceiptRequestAsync(admin, ReviewPath, ids, HttpStatusCode.OK, token));
+        var items = report.RootElement.GetProperty("items");
+        Assert.Equal("unacknowledged", items[0].GetProperty("status").GetString());
+        Assert.Equal("unknown", items[1].GetProperty("status").GetString());
+        Assert.Equal([0, 2], items[1].GetProperty("unknownIndexes").EnumerateArray().Select(x => x.GetInt32()));
+        Assert.Equal("missing", items[2].GetProperty("status").GetString());
+        await ReceiptRequestAsync(admin, ReviewPath + "?apply=true", ids, HttpStatusCode.BadRequest, token);
+        await AcknowledgeAsync(admin, pending.ToString("D"), ReceiptDigest, HttpStatusCode.Conflict, token);
+        await ReceiptRequestAsync(admin, ReceiptPath(id), ReceiptBody + " ", HttpStatusCode.Conflict, token);
+        using var again = JsonDocument.Parse(await ReceiptRequestAsync(admin, ReviewPath, ids, HttpStatusCode.OK, token));
+        Assert.True(again.RootElement.GetProperty("items")[0].GetProperty("conflict").GetBoolean());
+        Assert.Equal(prefix + Digest(prefix), await File.ReadAllTextAsync(path, token));
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>补算按新点数限速，重放不收费，实时和 GET 可用，超限不会占用批次 ID。</summary>
+    [Fact]
+    public async Task JsonReceipts_NewBackfillRateDoesNotBlockReplayOrRealtime()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var admin = CreateClient(_adminToken);
+        using var backfill = CreateClient(_readWriteToken);
+        backfill.DefaultRequestHeaders.Add("X-SonnetDB-Workload", "backfill");
+        var token = deadline.Token;
+        string first = ReceiptPath(Guid.NewGuid().ToString("D"));
+        string second = ReceiptPath(Guid.NewGuid().ToString("D"));
+        string saved = await ReceiptRequestAsync(backfill, first, ReceiptBody, HttpStatusCode.OK, token);
+        Assert.Equal(saved, await ReceiptRequestAsync(backfill, first, ReceiptBody, HttpStatusCode.OK, token));
+        await ReceiptRequestAsync(backfill, second, """{"points":[{},{}]}""", HttpStatusCode.RequestEntityTooLarge, token);
+        await ReceiptRequestAsync(backfill, second, ReceiptBody, HttpStatusCode.TooManyRequests, token);
+        await ReceiptRequestAsync(admin, second, null, HttpStatusCode.NotFound, token);
+        await ReceiptRequestAsync(admin, ReceiptPath(Guid.NewGuid().ToString("D")), ReceiptBody, HttpStatusCode.OK, token);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await ReceiptRequestAsync(backfill, second, ReceiptBody, HttpStatusCode.OK, token);
+        using var capacity = JsonDocument.Parse(await ReceiptRequestAsync(admin, CapacityPath, null, HttpStatusCode.OK, token));
+        Assert.Equal(2, capacity.RootElement.GetProperty("backfillRateRejected").GetInt32());
+        AssertReceiptValues(1.5, 1.5, 1.5);
     }
 
     /// <summary>清理要求非空、无重复的 D 格式 UUID 数组，最多 128 项、8192 字节。</summary>

@@ -38,4 +38,6 @@ sndb mq restore --snapshot D:\SonnetDB\mq-backups\snapshot-20261105 --server-roo
 
 ## 验收
 
+恢复后，按[高层客户端恢复说明](mq-high-level-client.md#中断后如何恢复)核对已登记的各组下一位点、最早保留位点、重投次数及死信来源。完全裁剪的主题也必须继续使用原有的下一发布位点。新版本按原 ACK 格式在删除旧段前保存组位点，不能自动找回旧版本已删除且没有任何剩余记录的组。日志中的主题与目录不一致将阻止重开，应保留原目录以便核查。
+
 本次源码与本机证据见 [GH-Issue #400 核查](audits/issue-400-20261105.md)。源码测试、实际本机 CLI、跨进程 owner、真实 Kestrel/MCP、正式发行物、WorkBuddy HTTPS 宿主及生产演练分别记录，不能相互代替。

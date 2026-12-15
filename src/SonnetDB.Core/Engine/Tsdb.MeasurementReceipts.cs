@@ -167,11 +167,16 @@ public sealed partial class Tsdb
 
     internal MeasurementReceipt? FindReceipt(Guid id, string measurement)
     {
+        var receipt = InspectReceipt(id, default);
+        return receipt?.TargetHash == MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement)) ? receipt : null;
+    }
+
+    internal MeasurementReceipt? InspectReceipt(Guid id, CancellationToken token)
+    {
         lock (_shutdownSync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var receipt = ReadReceipt(id, default);
-            return receipt?.TargetHash == MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement)) ? receipt : null;
+            return ReadReceipt(id, token);
         }
     }
 
@@ -238,7 +243,8 @@ public sealed partial class Tsdb
     }
 
     internal async Task<(MeasurementReceipt? Receipt, int Inserted)> WriteReceiptAsync(
-        Guid id, string measurement, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+        Guid id, string measurement, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
+        Action<int>? admitNewBatch = null)
     {
         if (body.Length > MeasurementReceipt.MaxBytes)
             throw new BulkIngestException("逐项批写最多接受 1 MiB。");
@@ -266,6 +272,8 @@ public sealed partial class Tsdb
                 }
                 using var reader = new JsonPointsReader(body, measurementOverride: measurement);
                 var points = reader.ReadReceiptPoints(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                admitNewBatch?.Invoke(points.Length);
                 char[] states = points.Select(static p => p is null ? MeasurementReceipt.Invalid : MeasurementReceipt.Unknown).ToArray();
                 var pending = new MeasurementReceipt(id, target, digest, new string(states));
                 PublishReceipt(pending, null, cancellationToken);

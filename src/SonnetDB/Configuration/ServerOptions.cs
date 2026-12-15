@@ -86,6 +86,9 @@ public sealed class ServerOptions
     /// <summary>每库历史补算逐项回执写入的独立在途请求体字节上限。0 表示不限，未知长度按 1 MiB 预留。</summary>
     public long MaxBackfillReceiptBytesPerDatabase { get; set; }
 
+    /// <summary>每库每秒可准入的新补算点数，按单调时钟补充一秒额度。0 关闭。</summary>
+    public int MaxBackfillReceiptPointsPerSecondPerDatabase { get; set; }
+
     /// <summary>每库逐项回执存储字节上限，零表示不限制。</summary>
     public long MaxMeasurementReceiptBytes { get; set; }
 
@@ -97,6 +100,15 @@ public sealed class ServerOptions
 
     /// <summary>确认后至少保留的小时数，0 禁用管理员远程清理。</summary>
     public int MeasurementReceiptRetentionHours { get; set; }
+
+    /// <summary>实例 MQ 消息、ACK、NACK 和位点重置是否请求磁盘同步。默认仅刷新到操作系统。</summary>
+    public bool MqSyncOnPublish { get; set; }
+
+    /// <summary>实例 MQ 单主题的消息 ID 去重及查询窗口。0 禁用。</summary>
+    public int MqMessageIdDeduplicationWindow { get; set; } = 100_000;
+
+    /// <summary>实例 MQ 同一消费组拒绝消息的次数上限。0 禁用自动转入死信。</summary>
+    public int MqMaxDeliveryAttempts { get; set; } = 5;
 
     /// <summary>
     /// REST 与 frame-http2 SQL 请求的数据库级并发准入配置。

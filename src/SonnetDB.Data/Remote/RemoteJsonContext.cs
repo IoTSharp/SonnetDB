@@ -94,6 +94,8 @@ namespace SonnetDB.Data.Remote;
 [JsonSerializable(typeof(KvHotKeyResponse))]
 [JsonSerializable(typeof(MqPublishRequest))]
 [JsonSerializable(typeof(MqPublishResponse))]
+[JsonSerializable(typeof(MqPublishReceiptRequest))]
+[JsonSerializable(typeof(SonnetMQ.SonnetMqPublishReceipt))]
 [JsonSerializable(typeof(MqPublishBatchEntry))]
 [JsonSerializable(typeof(MqPublishBatchRequest))]
 [JsonSerializable(typeof(MqPublishBatchResponse))]

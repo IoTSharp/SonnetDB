@@ -23,6 +23,48 @@ internal static partial class SonnetDbEndpoints
         var registry = app.Services.GetRequiredService<TsdbRegistry>();
         var grants = app.Services.GetRequiredService<GrantsStore>();
 
+        app.MapPost("/v1/db/{db}/mq/{topic}/publish-receipt", async (HttpContext ctx, string db, string topic) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (!await TryResolveMqAsync(ctx, registry, grants, db, topic, DatabasePermission.Write).ConfigureAwait(false))
+                return;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                byte[] buffer = new byte[2049];
+                int count = ctx.Request.ContentLength > 2048 ? buffer.Length
+                    : await ctx.Request.Body.ReadAtLeastAsync(buffer, buffer.Length, false, deadline.Token).ConfigureAwait(false);
+                if (count == buffer.Length)
+                {
+                    await WriteSimpleErrorAsync(ctx, 413, "request_too_large", "消息对账请求最多 2048 字节。");
+                    return;
+                }
+                using var doc = JsonDocument.Parse(buffer.AsMemory(0, count), new JsonDocumentOptions { MaxDepth = 1 });
+                var root = doc.RootElement;
+                if (ctx.Request.Query.Count != 0 || root.ValueKind != JsonValueKind.Object
+                    || root.EnumerateObject().Take(2).Count() != 1 || !root.TryGetProperty("messageId", out var id)
+                    || id.ValueKind != JsonValueKind.String)
+                    throw new JsonException();
+                var store = app.Services.GetRequiredService<SonnetMqStore>();
+                var receipt = store.GetPublishReceipt(QualifyMqTopic(db, topic), id.GetString()!, deadline.Token);
+                await Results.Json(receipt with { Topic = topic }, ServerJsonContext.Default.SonnetMqPublishReceipt)
+                    .ExecuteAsync(ctx).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException)
+            {
+                await WriteSimpleErrorAsync(ctx, 400, "bad_request", "需要有效的 messageId，最多 256 个 UTF-8 字节。");
+            }
+            catch (OperationCanceledException) when (!ctx.RequestAborted.IsCancellationRequested)
+            {
+                await WriteSimpleErrorAsync(ctx, 504, "mq_timeout", "发布对账超时，结果未知。");
+            }
+            catch (Exception ex) when (!ctx.Response.HasStarted && ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                await WriteSimpleErrorAsync(ctx, 503, "mq_unavailable", "暂时无法核对发布身份。");
+            }
+        });
+
         app.MapPost("/v1/db/{db}/mq/{topic}/publish", async (HttpContext ctx, string db, string topic) =>
         {
             if (!await TryResolveMqAsync(ctx, registry, grants, db, topic, DatabasePermission.Write).ConfigureAwait(false))

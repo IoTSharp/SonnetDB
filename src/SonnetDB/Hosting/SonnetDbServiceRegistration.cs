@@ -117,10 +117,16 @@ internal static class SonnetDbServiceRegistration
         builder.Services.AddSingleton(sp =>
         {
             var systemDirectory = GetSystemDirectory(sp);
+            var mqOptions = sp.GetRequiredService<IOptions<ServerOptions>>().Value;
+            ArgumentOutOfRangeException.ThrowIfNegative(mqOptions.MqMaxDeliveryAttempts);
+            ArgumentOutOfRangeException.ThrowIfNegative(mqOptions.MqMessageIdDeduplicationWindow);
             return SonnetMqStore.Open(new SonnetMqOptions
             {
                 Path = Path.Combine(systemDirectory, "mq"),
                 FlushOnPublish = true,
+                SyncOnPublish = mqOptions.MqSyncOnPublish,
+                MessageIdDeduplicationWindow = mqOptions.MqMessageIdDeduplicationWindow,
+                MaxDeliveryAttempts = mqOptions.MqMaxDeliveryAttempts,
             });
         });
         builder.Services.AddSingleton(sp => new UserStore(GetSystemDirectory(sp)));

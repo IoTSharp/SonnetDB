@@ -71,6 +71,8 @@ internal sealed record MqPublishRequest(byte[] Payload, IReadOnlyDictionary<stri
 
 internal sealed record MqPublishResponse(string Topic, long Offset);
 
+internal sealed record MqPublishReceiptRequest(string MessageId);
+
 internal sealed record MqPublishBatchEntry(byte[] Payload, IReadOnlyDictionary<string, string>? Headers = null);
 
 internal sealed record MqPublishBatchRequest(IReadOnlyList<MqPublishBatchEntry> Messages);

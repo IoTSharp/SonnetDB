@@ -40,6 +40,9 @@ public sealed class SndbMqConsumerOptions
     /// <summary>消息交给枚举器前采用的确认模式。</summary>
     public SndbMqAckMode AckMode { get; set; } = SndbMqAckMode.Manual;
 
+    /// <summary>枚举前是否显式登记消费组，防止首次确认前被其它组的 ACK 裁剪。默认关闭。</summary>
+    public bool EnsureGroup { get; set; }
+
     /// <summary>没有消息时两次拉取之间的等待时间。</summary>
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromMilliseconds(100);
 
@@ -131,6 +134,14 @@ public sealed class SndbMqConsumerBuilder
     /// <param name="prefetch">正整数上限。</param>
     /// <returns>当前构建器。</returns>
     public SndbMqConsumerBuilder WithPrefetch(int prefetch) => Prefetch(prefetch);
+
+    /// <summary>首次拉取前幂等登记消费组，已有位点不变。远程端要求写权限。</summary>
+    /// <returns>当前构建器。</returns>
+    public SndbMqConsumerBuilder EnsureGroup()
+    {
+        _options.EnsureGroup = true;
+        return this;
+    }
 
     /// <summary>使用手动确认模式。</summary>
     /// <returns>当前构建器。</returns>
@@ -314,13 +325,18 @@ public sealed class SndbMqProducer : IAsyncDisposable, IDisposable
 public sealed class SndbMqDelivery
 {
     private readonly SndbMqConsumer _owner;
+    private readonly object _generation;
     private int _acknowledged;
+    private long _nextOffset;
+    private SndbMqNackResult? _rejection;
 
-    internal SndbMqDelivery(SndbMqConsumer owner, SndbMqMessage message, bool acknowledged)
+    internal SndbMqDelivery(SndbMqConsumer owner, SndbMqMessage message, object generation, long? acknowledgedNext)
     {
         _owner = owner;
+        _generation = generation;
         Message = message;
-        _acknowledged = acknowledged ? 1 : 0;
+        _nextOffset = acknowledgedNext.GetValueOrDefault();
+        _acknowledged = acknowledgedNext.HasValue ? 1 : 0;
     }
 
     /// <summary>底层消息。</summary>
@@ -338,20 +354,25 @@ public sealed class SndbMqDelivery
     /// <summary>消息头。</summary>
     public IReadOnlyDictionary<string, string> Headers => Message.Headers;
 
-    /// <summary>是否已经确认。</summary>
-    public bool IsAcknowledged => Volatile.Read(ref _acknowledged) != 0;
+    /// <summary>本次投递是否已收到 ACK 或 NACK 回执。拒绝后消息可能重新投递。</summary>
+    public bool IsAcknowledged => Volatile.Read(ref _acknowledged) == 1;
 
     /// <summary>确认该消息及其之前的消息。</summary>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>消费者组下一条 offset。</returns>
     public async Task<long> AckAsync(CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _acknowledged, 1) != 0)
-            return Message.Offset + 1;
+        int prior = Interlocked.CompareExchange(ref _acknowledged, -1, 0);
+        if (prior == 1 && _rejection is null)
+            return _nextOffset;
+        if (prior != 0)
+            throw new InvalidOperationException("本次投递正在确认或已经被拒绝。");
 
         try
         {
-            return await _owner.AckAsync(Message.Offset, cancellationToken).ConfigureAwait(false);
+            _nextOffset = await _owner.AckAsync(Message.Offset, _generation, cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _acknowledged, 1);
+            return _nextOffset;
         }
         catch
         {
@@ -366,12 +387,17 @@ public sealed class SndbMqDelivery
     /// <returns>拒绝结果。</returns>
     public async Task<SndbMqNackResult> NackAsync(string? reason = null, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _acknowledged, 1) != 0)
-            return new SndbMqNackResult(Message.Offset, 0, false, null);
+        int prior = Interlocked.CompareExchange(ref _acknowledged, -1, 0);
+        if (prior == 1 && _rejection is not null)
+            return _rejection;
+        if (prior != 0)
+            throw new InvalidOperationException("本次投递正在确认或已经确认成功。");
 
         try
         {
-            return await _owner.NackAsync(Message.Offset, reason, cancellationToken).ConfigureAwait(false);
+            _rejection = await _owner.NackAsync(Message.Offset, reason, _generation, cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _acknowledged, 1);
+            return _rejection;
         }
         catch
         {
@@ -392,6 +418,8 @@ public sealed class SndbMqConsumer : IAsyncDisposable, IDisposable
     private readonly SndbMqConsumerOptions _options;
     private readonly object _sync = new();
     private readonly HashSet<long> _pending = [];
+    private readonly SemaphoreSlim _settlement = new(1, 1);
+    private object _generation = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private TaskCompletionSource _ackPulse = NewPulse();
     private bool _draining;
@@ -403,7 +431,13 @@ public sealed class SndbMqConsumer : IAsyncDisposable, IDisposable
         _client = client;
         _topic = topic;
         _consumerGroup = consumerGroup;
-        _options = options;
+        _options = new SndbMqConsumerOptions
+        {
+            Prefetch = options.Prefetch,
+            AckMode = options.AckMode,
+            PollInterval = options.PollInterval,
+            EnsureGroup = options.EnsureGroup,
+        };
     }
 
     /// <summary>
@@ -464,37 +498,69 @@ public sealed class SndbMqConsumer : IAsyncDisposable, IDisposable
         return ValueTask.CompletedTask;
     }
 
-    internal async Task<long> AckAsync(long offset, CancellationToken cancellationToken)
+    private void RequireCurrentDelivery(object generation)
     {
         lock (_sync)
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-        long next = await _client.AckAsync(_topic, _consumerGroup, offset, cancellationToken).ConfigureAwait(false);
-        lock (_sync)
         {
-            _pending.RemoveWhere(value => value < next);
-            _ackPulse.TrySetResult();
-            _ackPulse = NewPulse();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!ReferenceEquals(generation, _generation))
+                throw new InvalidOperationException("投递已失效，请按当前消费组位置重新拉取。");
         }
-
-        return next;
     }
 
-    internal async Task<SndbMqNackResult> NackAsync(long offset, string? reason, CancellationToken cancellationToken)
+    private void InvalidatePrefetch()
     {
         lock (_sync)
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-        SndbMqNackResult result = await _client.NackAsync(_topic, _consumerGroup, offset, reason, cancellationToken).ConfigureAwait(false);
-        lock (_sync)
         {
-            _pending.Remove(offset);
-            _pending.RemoveWhere(value => value < result.NextOffset);
+            _pending.Clear();
+            _generation = new object();
             _ackPulse.TrySetResult();
             _ackPulse = NewPulse();
         }
+    }
 
-        return result;
+    internal async Task<long> AckAsync(long offset, object generation, CancellationToken cancellationToken)
+    {
+        await _settlement.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            RequireCurrentDelivery(generation);
+            long next;
+            try
+            {
+                next = await _client.AckAsync(_topic, _consumerGroup, offset, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                InvalidatePrefetch();
+                throw;
+            }
+            lock (_sync)
+            {
+                _pending.RemoveWhere(value => value < next);
+                _ackPulse.TrySetResult();
+                _ackPulse = NewPulse();
+            }
+            return next;
+        }
+        finally { _settlement.Release(); }
+    }
+
+    internal async Task<SndbMqNackResult> NackAsync(long offset, string? reason, object generation, CancellationToken cancellationToken)
+    {
+        await _settlement.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            RequireCurrentDelivery(generation);
+            // 拒绝后必须从服务端位点重读，丢弃同批中尚未交付或已交付的旧后缀。
+            // 结果未知时同样不能允许后续累计 ACK 越过该条。
+            try
+            {
+                return await _client.NackAsync(_topic, _consumerGroup, offset, reason, cancellationToken).ConfigureAwait(false);
+            }
+            finally { InvalidatePrefetch(); }
+        }
+        finally { _settlement.Release(); }
     }
 
     private async IAsyncEnumerable<SndbMqDelivery> ConsumeCoreAsync(
@@ -516,8 +582,19 @@ public sealed class SndbMqConsumer : IAsyncDisposable, IDisposable
         try
         {
             var queue = new Queue<SndbMqMessage>();
+            bool register = _options.EnsureGroup;
+            object generation = _generation;
             while (true)
             {
+                operationToken.ThrowIfCancellationRequested();
+                lock (_sync)
+                {
+                    if (!ReferenceEquals(generation, _generation))
+                    {
+                        queue.Clear();
+                        generation = _generation;
+                    }
+                }
                 if (queue.Count == 0)
                 {
                     bool stop;
@@ -539,37 +616,50 @@ public sealed class SndbMqConsumer : IAsyncDisposable, IDisposable
                         continue;
                     }
 
-                    IReadOnlyList<SndbMqMessage> messages = await _client
-                        .PullAsync(_topic, _consumerGroup, _options.Prefetch, operationToken)
-                        .ConfigureAwait(false);
-                    foreach (SndbMqMessage message in messages)
+                    await _settlement.WaitAsync(operationToken).ConfigureAwait(false);
+                    try
                     {
+                        if (register)
+                        {
+                            await _client.EnsureConsumerGroupAsync(_topic, _consumerGroup, operationToken).ConfigureAwait(false);
+                            register = false;
+                        }
+                        var messages = await _client.PullAsync(_topic, _consumerGroup, _options.Prefetch, operationToken)
+                            .ConfigureAwait(false);
                         lock (_sync)
                         {
-                            if (_pending.Add(message.Offset))
+                            generation = _generation;
+                            foreach (SndbMqMessage message in messages)
+                            {
+                                _pending.Add(message.Offset);
                                 queue.Enqueue(message);
+                            }
                         }
                     }
+                    finally { _settlement.Release(); }
 
                     if (queue.Count == 0)
                     {
-                        await Task.Delay(_options.PollInterval, operationToken).ConfigureAwait(false);
+                        var delay = _options.PollInterval == TimeSpan.Zero ? TimeSpan.FromMilliseconds(1) : _options.PollInterval;
+                        await Task.Delay(delay, operationToken).ConfigureAwait(false);
                         continue;
                     }
                 }
 
                 SndbMqMessage next = queue.Dequeue();
-                bool autoAck = _options.AckMode == SndbMqAckMode.Auto;
-                if (autoAck)
+                lock (_sync)
                 {
-                    await AckAsync(next.Offset, operationToken).ConfigureAwait(false);
+                    if (!ReferenceEquals(generation, _generation) || !_pending.Contains(next.Offset))
+                        continue;
                 }
-
-                yield return new SndbMqDelivery(this, next, autoAck);
+                long? acknowledgedNext = _options.AckMode == SndbMqAckMode.Auto
+                    ? await AckAsync(next.Offset, generation, operationToken).ConfigureAwait(false) : null;
+                yield return new SndbMqDelivery(this, next, generation, acknowledgedNext);
             }
         }
         finally
         {
+            InvalidatePrefetch();
             lock (_sync)
                 _enumerating = false;
         }

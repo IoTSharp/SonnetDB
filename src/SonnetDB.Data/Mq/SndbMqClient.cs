@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using SonnetDB.Data.Remote;
 using SonnetDB.Protocol;
@@ -120,11 +121,37 @@ public sealed class SndbMqClient : IDisposable
         return ValidatePublishResponse(topic, body);
     }
 
+    /// <summary>按原消息 ID 查询保留窗口中的发布位点与正文摘要。位点为空时发布结果未知。</summary>
+    /// <param name="topic">原始主题。</param>
+    /// <param name="messageId">原始 message-id。</param>
+    /// <param name="cancellationToken">查询取消令牌。</param>
+    public async Task<SonnetMqPublishReceipt> GetPublishReceiptAsync(
+        string topic, string messageId, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        ArgumentException.ThrowIfNullOrWhiteSpace(topic);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        if (Encoding.UTF8.GetByteCount(messageId) > 256)
+            throw new ArgumentOutOfRangeException(nameof(messageId));
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_embedded is not null)
+            return _embedded.GetPublishReceipt(topic, messageId, cancellationToken);
+        using var response = await PostJsonAsync(MqUrl(topic, "publish-receipt"), new MqPublishReceiptRequest(messageId),
+            RemoteJsonContext.Default.MqPublishReceiptRequest, cancellationToken).ConfigureAwait(false);
+        var receipt = await ReadJsonAsync(response, RemoteJsonContext.Default.SonnetMqPublishReceipt, cancellationToken).ConfigureAwait(false);
+        ValidateTopic(topic, receipt.Topic, "publish-receipt");
+        if (receipt.MessageId != messageId || receipt.Offset is < 0
+            || receipt.Offset.HasValue != (receipt.PayloadSha256 is not null)
+            || receipt.PayloadSha256 is { } hash && (hash.Length != 64 || !hash.All(char.IsAsciiHexDigit)))
+            throw new InvalidDataException("MQ 发布对账响应身份或摘要不匹配，结果未知。");
+        return receipt;
+    }
+
     /// <summary>
     /// 批量发布同一 topic 下的多条消息，共享一次刷盘。
     /// </summary>
     /// <param name="topic">Topic 名称。</param>
-    /// <param name="messages">消息集合，按顺序分配连续 offset。</param>
+    /// <param name="messages">消息集合。命中去重窗口时可能返回重复或较早的 offset。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>按输入顺序分配的 offset。</returns>
     public async Task<IReadOnlyList<long>> PublishManyAsync(
@@ -156,7 +183,7 @@ public sealed class SndbMqClient : IDisposable
             MqFrameCodec.EncodePublishBatchRequest(w, NextStreamId(), _database, topic, frameEntries);
             var frame = await fx.SendUnaryAsync(w.WrittenMemory, cancellationToken, allowFallback: false).ConfigureAwait(false);
             if (frame is { } f)
-                return ValidatePublishBatchResponse(messages.Count, MqFrameCodec.DecodePublishBatchResponse(f.Payload));
+                return ValidatePublishBatchResponse(frameEntries, MqFrameCodec.DecodePublishBatchResponse(f.Payload));
         }
 
         SonnetMqPublishEntry[] entriesForRest = MaterializePublishEntries(messages, cancellationToken);
@@ -175,7 +202,7 @@ public sealed class SndbMqClient : IDisposable
             cancellationToken).ConfigureAwait(false);
         var body = await ReadJsonAsync(response, RemoteJsonContext.Default.MqPublishBatchResponse, cancellationToken).ConfigureAwait(false);
         ValidateTopic(topic, body.Topic, "publish-batch");
-        return ValidatePublishBatchResponse(messages.Count, body.Offsets);
+        return ValidatePublishBatchResponse(entriesForRest, body.Offsets);
     }
 
     /// <summary>
@@ -293,6 +320,8 @@ public sealed class SndbMqClient : IDisposable
             cancellationToken).ConfigureAwait(false);
         var body = await ReadJsonAsync(response, RemoteJsonContext.Default.MqAckResponse, cancellationToken).ConfigureAwait(false);
         ValidateTopic(topic, body.Topic, "ack");
+        if (body.ConsumerGroup != consumerGroup)
+            throw new InvalidDataException("MQ ack 响应消费组不一致，结果未知。");
         return ValidateAckResponse(body.NextOffset);
     }
 
@@ -332,7 +361,9 @@ public sealed class SndbMqClient : IDisposable
             if (frame is { } f)
             {
                 var result = MqFrameCodec.DecodeNackResponse(f.Payload);
-                if (result.NextOffset < 0 || result.DeliveryAttempt <= 0 || result.DeadLetterOffset is < 0)
+                if (result.NextOffset < 0 || result.DeliveryAttempt <= 0 || result.DeadLetterOffset is < 0
+                    || result.DeadLettered != result.DeadLetterOffset.HasValue
+                    || result.NextOffset != (result.DeadLettered ? offset + 1 : offset))
                     throw new InvalidDataException("MQ nack Frame 响应包含无效结果。");
                 return new SndbMqNackResult(result.NextOffset, result.DeliveryAttempt, result.DeadLettered, result.DeadLetterOffset);
             }
@@ -347,7 +378,8 @@ public sealed class SndbMqClient : IDisposable
         ValidateTopic(topic, body.Topic, "nack");
         if (!string.Equals(consumerGroup, body.ConsumerGroup, StringComparison.Ordinal)
             || body.NextOffset < 0 || body.DeliveryAttempt <= 0
-            || (body.DeadLetterOffset is < 0))
+            || body.DeadLetterOffset is < 0 || body.DeadLettered != body.DeadLetterOffset.HasValue
+            || body.NextOffset != (body.DeadLettered ? offset + 1 : offset))
             throw new InvalidDataException("MQ nack 响应包含无效结果。");
         return new SndbMqNackResult(body.NextOffset, body.DeliveryAttempt, body.DeadLettered, body.DeadLetterOffset);
     }
@@ -587,19 +619,27 @@ public sealed class SndbMqClient : IDisposable
     }
 
     private static IReadOnlyList<long> ValidatePublishBatchResponse(
-        int expectedCount,
+        SonnetMqPublishEntry[] entries,
         IReadOnlyList<long> offsets)
     {
+        int expectedCount = entries.Length;
         ArgumentNullException.ThrowIfNull(offsets);
         if (offsets.Count != expectedCount)
             throw new InvalidDataException($"MQ publish-batch 响应 offset 数量 {offsets.Count} 与请求 {expectedCount} 不一致。");
 
-        long previous = -1;
-        foreach (long offset in offsets)
+        long highest = -1;
+        bool firstNewSeen = false;
+        for (int i = 0; i < offsets.Count; i++)
         {
-            if (offset < 0 || (previous >= 0 && offset != previous + 1))
-                throw new InvalidDataException("MQ publish-batch 响应 offset 必须为非负连续序列；结果未知。");
-            previous = offset;
+            long offset = offsets[i];
+            var id = entries[i].Headers?.GetValueOrDefault("message-id");
+            bool canDeduplicate = !string.IsNullOrWhiteSpace(id) && Encoding.UTF8.GetByteCount(id) <= 256;
+            // 首个带 ID 的命中可以来自更早的批次。首个不带 ID 的新消息建立连续基线。
+            if (offset < 0 || offset == long.MaxValue || !canDeduplicate && offset <= highest
+                || firstNewSeen && offset > highest + 1)
+                throw new InvalidDataException("MQ publish-batch 返回无效消息位点，结果未知。");
+            highest = Math.Max(highest, offset);
+            firstNewSeen |= !canDeduplicate;
         }
 
         return offsets;

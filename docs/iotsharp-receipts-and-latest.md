@@ -50,6 +50,14 @@ X-SonnetDB-Payload-SHA256: <64 位十六进制摘要>
 
 请求体上限为 64 KiB，响应体上限为 1 MiB，协作式读取超时为 10 秒。未知序列或范围内没有可见点返回空 `items`。这条接口复用 Core `GetLatestPoints` 的共享读视图，不能据此推断现场吞吐、长稳或生产性能。
 
+## 持续未知与补算限速
+
+数据库管理员可向 `POST /v1/db/{db}/json/receipts/review` 发送与清理相同的 UUID 数组，每次 1 至 128 项，最多 8192 字节。该查询不接受参数，清理关闭时也可使用。按请求顺序返回 `items`。每项包含批次 ID、可用的摘要、`status`、`conflict` 和从零开始的 `unknownIndexes`。可见状态包括 `missing`、`expired`、`unknown`、`conflict`、`unacknowledged` 和 `acknowledged`。有冲突时仍保留未知下标。
+
+先从应用侧取出原 ID、原路径、原始字节及来源序号，用原路径 GET 核对各点和摘要。对仍为未知的下标，核对原始设备消息、业务处理凭证和同序列同时间范围内的物理点。相同时间戳或相同数值不能单独证明该次写入成功。证据不足时保留原记录，禁止按整批重新补写。review 不执行确认、补写或清理。MQ 发布和消费对账见[消息回放说明](mq-high-level-client.md)。
+
+`MaxBackfillReceiptPointsPerSecondPerDatabase` 默认 0 关闭。正数按数据库实例和单调时钟补充额度，最多累积一秒。新补算批次在解析后、写入意图前按输入项数扣减，含无效项。后续持久化失败不退还本次额度。已有回执重放不重复扣减，原有并发和请求体字节限制继续适用。暂时不足返回 429 和 `Retry-After: 1`，保留原 ID 及正文。单批超过整秒速率返回 413，此新批未准入，需要缩小批次。容量响应新增 `backfillPointsPerSecond` 与 `backfillRateRejected`。分类由受信调用方声明，WAL 和磁盘仍共享。
+
 ## 本轮验证证据
 
 - 满额确认修复后 Core 定向回归通过 54/54，Server 通过 45/45。Kestrel 在保留期结束前一刻和到期时分别验证确认重试、预览、执行、重复执行及重放拒绝。

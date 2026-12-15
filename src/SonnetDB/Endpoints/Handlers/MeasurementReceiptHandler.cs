@@ -85,6 +85,8 @@ internal static class MeasurementReceiptHandler
             {
                 Realtime = Lane(admission.Snapshot(db, false)),
                 Backfill = Lane(admission.Snapshot(db, true)),
+                BackfillPointsPerSecond = admission.BackfillRate,
+                BackfillRateRejected = admission.BackfillRateRejections(db),
                 MaxLiveBatches = db.ReceiptLimits.MaxLiveBatches,
                 MaxBytes = db.ReceiptLimits.MaxBytes,
                 RetentionHours = retention,
@@ -99,7 +101,21 @@ internal static class MeasurementReceiptHandler
         }
     }
 
-    internal static async Task HandleCleanupAsync(HttpContext context, Tsdb db, int retention)
+    private static ReceiptReviewItem Review(Tsdb db, Guid id, CancellationToken token)
+    {
+        var receipt = db.InspectReceipt(id, token);
+        if (receipt is null)
+            return new(id, "missing", null, false, []);
+        int[] unknown = Enumerable.Range(0, receipt.States.Length)
+            .Where(i => receipt.States[i] == MeasurementReceipt.Unknown).ToArray();
+        string status = receipt.Expired ? "expired"
+            : receipt.Conflict ? "conflict"
+            : unknown.Length > 0 ? "unknown"
+            : receipt.AcknowledgedAt > 0 ? "acknowledged" : "unacknowledged";
+        return new(id, status, receipt.PayloadSha256, receipt.Conflict, unknown);
+    }
+
+    internal static async Task HandleMaintenanceAsync(HttpContext context, Tsdb db, int retention, bool review)
     {
         context.Response.Headers.CacheControl = "no-store";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
@@ -107,21 +123,21 @@ internal static class MeasurementReceiptHandler
         var token = deadline.Token;
         try
         {
-            if (retention == 0)
+            if (!review && retention == 0)
             {
                 await EndpointIngestUtils.WriteJsonErrorAsync(context, 409, "cleanup_disabled", "尚未启用回执清理。");
                 return;
             }
             var query = context.Request.Query;
             bool apply = query["apply"] == "true";
-            if (query.Count != 0 && (query.Count != 1 || !apply && query["apply"] != "false"))
+            if (query.Count != 0 && (review || query.Count != 1 || !apply && query["apply"] != "false"))
                 throw new JsonException();
             byte[] buffer = new byte[8193];
             int length = context.Request.ContentLength > 8192 ? buffer.Length
                 : await context.Request.Body.ReadAtLeastAsync(buffer, buffer.Length, false, token).ConfigureAwait(false);
             if (length > 8192)
             {
-                await EndpointIngestUtils.WriteJsonErrorAsync(context, 413, "request_too_large", "清理请求最多 8192 字节。");
+                await EndpointIngestUtils.WriteJsonErrorAsync(context, 413, "request_too_large", "回执维护请求最多 8192 字节。");
                 return;
             }
             using var json = JsonDocument.Parse(buffer.AsMemory(0, length), new JsonDocumentOptions { MaxDepth = 1 });
@@ -136,6 +152,14 @@ internal static class MeasurementReceiptHandler
                 if (root[i].ValueKind != JsonValueKind.String || !root[i].TryGetGuid(out ids[i])
                     || ids[i] == Guid.Empty || !seen.Add(ids[i]))
                     throw new JsonException();
+            }
+            if (review)
+            {
+                var report = new ReceiptReviewResponse(ids.Select(id => Review(db, id, token)).ToArray());
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await JsonSerializer.SerializeAsync(context.Response.Body, report,
+                    ServerJsonContext.Default.ReceiptReviewResponse, context.RequestAborted).ConfigureAwait(false);
+                return;
             }
             var items = new MeasurementReceiptAcknowledgeResponse[ids.Length];
             for (int i = 0; i < ids.Length; i++)
@@ -156,11 +180,11 @@ internal static class MeasurementReceiptHandler
         }
         catch (JsonException)
         {
-            await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "需要 1 至 128 个不同的非空 UUID，可选 apply=true 或 false。");
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "需要 1 至 128 个不同的非空 UUID，只有清理支持 apply。");
         }
         catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
-            await EndpointIngestUtils.WriteJsonErrorAsync(context, 504, "receipt_timeout", "清理超时，请重新核对各批次。");
+            await EndpointIngestUtils.WriteJsonErrorAsync(context, 504, "receipt_timeout", "回执维护超时，请重新核对各批次。");
         }
         catch (Exception ex) when (IsStorageFailure(ex) && !context.Response.HasStarted)
         {
@@ -225,7 +249,13 @@ internal static class MeasurementReceiptHandler
                         await Error(413, "request_too_large", "回执请求体不能超过 1 MiB。");
                         return;
                     }
-                    (receipt, int inserted) = await db.WriteReceiptAsync(id, measurement, body, deadline.Token).ConfigureAwait(false);
+                    void AdmitBackfill(int points)
+                    {
+                        if (!admission.TryChargeBackfill(db, points))
+                            throw new BackfillRateException(points > admission.BackfillRate);
+                    }
+                    (receipt, int inserted) = await db.WriteReceiptAsync(id, measurement, body, deadline.Token,
+                        workload == "backfill" && admission.BackfillRate > 0 ? AdmitBackfill : null).ConfigureAwait(false);
                     if (receipt is null)
                     {
                         await Error(409, "batch_conflict", "批次标识已绑定其他目标或请求体。");
@@ -234,6 +264,17 @@ internal static class MeasurementReceiptHandler
                     metrics.AddInsertedRows(inserted);
                 }
             }
+        }
+        catch (BackfillRateException ex)
+        {
+            if (ex.Oversized)
+                await Error(413, "backfill_batch_too_large", "新补算批次超过每秒点数上限，请拆分未准入的批次。");
+            else
+            {
+                context.Response.Headers.RetryAfter = "1";
+                await Error(429, "backfill_rate_limited", "补算点数额度暂时不足，稍后请保留原批次重试。");
+            }
+            return;
         }
         catch (BulkIngestException ex)
         {

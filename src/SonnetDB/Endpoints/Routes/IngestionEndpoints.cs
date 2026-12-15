@@ -24,7 +24,7 @@ internal static partial class SonnetDbEndpoints
         var grants = app.Services.GetRequiredService<GrantsStore>();
         var metrics = app.Services.GetRequiredService<ServerMetrics>();
         var options = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ServerOptions>>().Value;
-        var admission = new ReceiptAdmission(options);
+        var admission = new ReceiptAdmission(options, app.Services.GetRequiredService<TimeProvider>());
         int retention = options.MeasurementReceiptRetentionHours;
         ArgumentOutOfRangeException.ThrowIfNegative(retention);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(retention, 87_600);
@@ -39,6 +39,16 @@ internal static partial class SonnetDbEndpoints
             await MeasurementReceiptHandler.HandleCapacityAsync(ctx, tsdb, admission, retention).ConfigureAwait(false);
         });
 
+        app.MapPost("/v1/db/{db}/json/receipts/review", async (HttpContext ctx, string db) =>
+        {
+            if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
+                return;
+            var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
+            if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Admin).ConfigureAwait(false))
+                return;
+            await MeasurementReceiptHandler.HandleMaintenanceAsync(ctx, tsdb, retention, review: true).ConfigureAwait(false);
+        });
+
         app.MapPost("/v1/db/{db}/json/receipts/cleanup", async (HttpContext ctx, string db) =>
         {
             if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
@@ -46,7 +56,7 @@ internal static partial class SonnetDbEndpoints
             var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
             if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Admin).ConfigureAwait(false))
                 return;
-            await MeasurementReceiptHandler.HandleCleanupAsync(ctx, tsdb, retention).ConfigureAwait(false);
+            await MeasurementReceiptHandler.HandleMaintenanceAsync(ctx, tsdb, retention, review: false).ConfigureAwait(false);
         });
 
         app.MapPost("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}/ack", async

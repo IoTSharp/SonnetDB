@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -39,7 +40,10 @@ public sealed class FrameTransportParityTests : IAsyncLifetime
             DataRoot = _dataRoot,
             AutoLoadExistingDatabases = true,
             AllowAnonymousProbes = true,
-            Tokens = new Dictionary<string, string> { [_adminToken] = ServerRoles.Admin },
+            Tokens = new Dictionary<string, string> { [_adminToken] = ServerRoles.Admin, ["reader-mq"] = ServerRoles.ReadOnly },
+            MqSyncOnPublish = true,
+            MqMaxDeliveryAttempts = 2,
+            MqMessageIdDeduplicationWindow = 16,
         };
         _app = TestServerHost.Build(options, extraArgs:
         [
@@ -86,6 +90,66 @@ public sealed class FrameTransportParityTests : IAsyncLifetime
     }
 
     // ────────────────────────────── MQ ──────────────────────────────
+
+    /// <summary>发布对账拒绝只读凭据、超限输入和重复属性，未命中不创建主题。</summary>
+    [Fact]
+    public async Task Mq_ReceiptPermissionAndLimits()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var http = new HttpClient { BaseAddress = new Uri(_baseUrl) };
+        var store = _app!.Services.GetRequiredService<SonnetMQ.SonnetMqStore>();
+        Assert.True(store.Options.SyncOnPublish);
+        Assert.Equal(2, store.Options.MaxDeliveryAttempts);
+        Assert.Equal(16, store.Options.MessageIdDeduplicationWindow);
+        async Task Query(string token, string body, HttpStatusCode expected)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/db/{_dbName}/mq/unseen/publish-receipt")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await http.SendAsync(request, deadline.Token);
+            Assert.Equal(expected, response.StatusCode);
+        }
+        await Query("reader-mq", "{}", HttpStatusCode.Forbidden);
+        await Query(_adminToken, """{"messageId":"a","messageId":"a"}""", HttpStatusCode.BadRequest);
+        await Query(_adminToken, new string(' ', 2049), HttpStatusCode.RequestEntityTooLarge);
+        await Query(_adminToken, """{"messageId":"x"}""", HttpStatusCode.OK);
+        Assert.DoesNotContain(store.ListTopicStats(), x => x.Topic == _dbName + ".unseen");
+    }
+
+    /// <summary>已发布和新消息混批时，重复位点合法。结果未知时可按 ID 查询原始正文摘要。</summary>
+    [Theory]
+    [InlineData("frame-http2")]
+    [InlineData("rest")]
+    public async Task Mq_ReconcileDuplicateBatchAndRedeliver(string protocol)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var token = deadline.Token;
+        using var mq = new SndbMqClient(ExactTransportConnString(protocol));
+        const string topic = "receipts";
+        var original = new SndbMqPublishEntry(new byte[] { 17 }, new Dictionary<string, string> { ["message-id"] = "evt-甲" });
+        Assert.Null((await mq.GetPublishReceiptAsync(topic, "evt-甲", token)).Offset);
+        Assert.Equal(0, await mq.PublishAsync(topic, [17], original.Headers, token));
+        Assert.Equal(1, await mq.PublishAsync(topic, [18], cancellationToken: token));
+        var offsets = await mq.PublishManyAsync(topic, [original, new(new byte[] { 19 }), original, new(new byte[] { 20 })], token);
+        Assert.Equal([0L, 2L, 0L, 3L], offsets);
+        var receipt = await mq.GetPublishReceiptAsync(topic, "evt-甲", token);
+        Assert.Equal(0, receipt.Offset);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(original.Payload.Span)), receipt.PayloadSha256);
+        Assert.Equal(4, (await mq.GetStatsAsync(topic, token)).NextOffset);
+        using var consumer = mq.Consumer(topic, "workers").EnsureGroup().Prefetch(3).Build();
+        await using var iter = consumer.PullAsync(token).GetAsyncEnumerator();
+        Assert.True(await iter.MoveNextAsync());
+        var rejected = iter.Current;
+        Assert.Equal(0, (await mq.GetStatsAsync(topic, token)).ConsumerOffsets["workers"]);
+        var nack = await rejected.NackAsync("retry", token);
+        Assert.Equal(nack, await rejected.NackAsync("duplicate call", token));
+        Assert.True(await iter.MoveNextAsync());
+        Assert.Equal(0, iter.Current.Offset);
+        Assert.Equal("1", iter.Current.Headers["x-delivery-attempt"]);
+        Assert.Equal(1, await iter.Current.AckAsync(token));
+    }
 
     [Theory]
     [InlineData("frame-http2")]

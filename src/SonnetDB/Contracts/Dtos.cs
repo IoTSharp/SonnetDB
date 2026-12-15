@@ -191,6 +191,12 @@ public sealed record MeasurementReceiptCapacityResponse(long Bytes, int LiveBatc
     /// <summary>补算批写在途和拒绝统计。</summary>
     public ReceiptLaneResponse? Backfill { get; init; }
 
+    /// <summary>补算每秒允许的新点数，0 表示不限。</summary>
+    public int BackfillPointsPerSecond { get; init; }
+
+    /// <summary>因补算点数额度不足拒绝的新批次数。</summary>
+    public long BackfillRateRejected { get; init; }
+
     /// <summary>活动批次数上限。</summary>
     public int MaxLiveBatches { get; init; }
 
@@ -206,6 +212,12 @@ public sealed record ReceiptLaneResponse(int ActiveRequests, long ActiveBytes, l
 
 /// <summary>显式清理或预览的逐批次结果。</summary>
 public sealed record ReceiptCleanupResponse(MeasurementReceiptAcknowledgeResponse[] Items);
+
+/// <summary>管理员按原始 UUID 核对回执，不修改原批次。</summary>
+public sealed record ReceiptReviewResponse(ReceiptReviewItem[] Items);
+
+/// <summary>回执核对结果。未知下标从零开始，冲突与未知可同时存在。</summary>
+public sealed record ReceiptReviewItem(Guid BatchId, string Status, string? PayloadSha256, bool Conflict, int[] UnknownIndexes);
 
 /// <summary>
 /// KV 单 key 读取请求。

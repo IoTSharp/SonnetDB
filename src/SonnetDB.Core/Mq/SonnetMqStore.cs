@@ -4,6 +4,7 @@ using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -101,7 +102,50 @@ public sealed partial class SonnetMqStore : IDisposable
     // 仅供测试在实际 Topic writer 关闭后注入失败，验证其余 owned 资源仍被回收。
     internal Action<string>? AfterTopicDisposeTestHook { get; set; }
 
+    // 模拟死信已发布、原组 ACK 尚未写入时的中断。
+    internal Action? BeforeDeadLetterAckTestHook { get; set; }
+
     internal long ColdPayloadBytesSkipped => Interlocked.Read(ref _coldPayloadBytesSkipped);
+
+    /// <summary>
+    /// 只读核对当前去重窗口中的发布身份和原始正文摘要。未命中不能证明消息从未发布。
+    /// </summary>
+    /// <param name="topic">原发布主题。</param>
+    /// <param name="messageId">原始 message-id，最多 256 个 UTF-8 字节。</param>
+    /// <param name="cancellationToken">取消读取或摘要计算。</param>
+    public SonnetMqPublishReceipt GetPublishReceipt(string topic, string messageId, CancellationToken cancellationToken = default)
+    {
+        EnsureNotDisposed();
+        ValidateTopic(topic);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        if (Encoding.UTF8.GetByteCount(messageId) > MaxMessageIdBytes)
+            throw new ArgumentOutOfRangeException(nameof(messageId));
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_topics.TryGetValue(topic, out var state))
+            return new(topic, messageId, null, null);
+
+        lock (state.SyncRoot)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureNotDisposed();
+            if (!state.TryGetMessageId(messageId, out long offset))
+                return new(topic, messageId, null, null);
+            // 并发组提交可能刚写完内存索引但尚未经过调用方选择的刷新屏障。
+            if (_options.FlushOnPublish || _options.SyncOnPublish)
+            {
+                FlushPublishBatchIfNeeded(state);
+                Volatile.Write(ref state.FlushedSeq, state.AppendedSeq);
+            }
+            var messages = PullFromState(state, offset, 1);
+            if (messages.Count != 1 || messages[0].Offset != offset
+                || messages[0].Headers.GetValueOrDefault(MessageIdHeader) != messageId)
+                throw new InvalidDataException("发布身份与可读消息不一致，无法确认。");
+            cancellationToken.ThrowIfCancellationRequested();
+            string hash = Convert.ToHexStringLower(SHA256.HashData(messages[0].Payload));
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(topic, messageId, offset, hash);
+        }
+    }
 
     /// <summary>
     /// 获取当前队列实例的运行选项快照，供管理端点展示 retention 与段缓存参数。
@@ -206,7 +250,7 @@ public sealed partial class SonnetMqStore : IDisposable
                 mySeq = state.AppendedSeq;
 
                 // 未启用组提交（含单文件模式）：沿用逐次内联刷盘，锁内完成，语义与逐条刷盘一致。
-                if (appendedCount > 0 && !groupCommit)
+                if (!groupCommit)
                     FlushPublishBatchIfNeeded(state);
             }
 
@@ -440,15 +484,15 @@ public sealed partial class SonnetMqStore : IDisposable
                 if (offset >= state.NextOffset)
                     throw new ArgumentOutOfRangeException(nameof(offset), "不能拒绝尚未发布的消息。");
 
-                int attempt = state.IncrementDeliveryAttempt(consumerGroup, offset, reason);
                 WriteRecord(state, RecordTypeNack, topicBytes, consumerBytes, reasonBytes, offset, DateTimeOffset.UtcNow.UtcTicks);
+                int attempt = state.IncrementDeliveryAttempt(consumerGroup, offset, reason);
 
                 int maxAttempts = _options.MaxDeliveryAttempts;
                 if (maxAttempts <= 0 || attempt < maxAttempts)
                     return new SonnetMqNackResult(next, attempt, false, null);
 
                 IReadOnlyList<SonnetMqMessage> originals = PullFromState(state, offset, 1);
-                if (originals.Count == 0)
+                if (originals.Count == 0 || originals[0].Offset != offset)
                     throw new InvalidDataException($"无法读取待转入死信的消息 offset {offset}。");
                 SonnetMqMessage original = originals[0];
 
@@ -459,11 +503,26 @@ public sealed partial class SonnetMqStore : IDisposable
                 var headers = new Dictionary<string, string>(original.Headers, StringComparer.Ordinal)
                 {
                     ["x-original-topic"] = topic,
+                    ["x-original-consumer-group"] = consumerGroup,
                     ["x-original-offset"] = offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     ["x-delivery-attempts"] = attempt.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     ["x-dead-letter-reason"] = reason ?? string.Empty,
                 };
+                // 源消息 ID 不能充当死信 ID：同一消息的两组失败必须独立。
+                // 同一组写完 DLQ、尚未写 ACK 就中断时，保留窗口内重试复用原死信。
+                if (original.Headers.TryGetValue(MessageIdHeader, out var originalId))
+                    headers["x-original-message-id"] = originalId;
+                string identity = FormattableString.Invariant($"{topic}\n{consumerGroup}\n{offset}");
+                headers[MessageIdHeader] = "dlq-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
                 long deadLetterOffset = Publish(deadLetterTopic, original.Payload, new SonnetMqPublishOptions(headers));
+                var published = Pull(deadLetterTopic, deadLetterOffset, 1);
+                if (published.Count != 1 || published[0].Offset != deadLetterOffset
+                    || published[0].Headers.GetValueOrDefault("x-original-topic") != topic
+                    || published[0].Headers.GetValueOrDefault("x-original-offset") != headers["x-original-offset"]
+                    || published[0].Headers.GetValueOrDefault("x-original-consumer-group") != consumerGroup
+                    || !published[0].Payload.AsSpan().SequenceEqual(original.Payload))
+                    throw new InvalidDataException("死信身份或内容无法核对，源位点未推进。");
+                BeforeDeadLetterAckTestHook?.Invoke();
                 long acknowledgedNext = offset >= state.NextOffset ? state.NextOffset : offset + 1;
                 long nextOffset = Math.Max(acknowledgedNext, state.GetConsumerOffset(consumerGroup));
                 WriteRecord(state, RecordTypeAck, topicBytes, consumerBytes, ReadOnlySpan<byte>.Empty, nextOffset, DateTimeOffset.UtcNow.UtcTicks);
@@ -853,7 +912,8 @@ public sealed partial class SonnetMqStore : IDisposable
             long offsetOrNext = BinaryPrimitives.ReadInt64LittleEndian(header[20..]);
             long ticks = BinaryPrimitives.ReadInt64LittleEndian(header[28..]);
 
-            if (magic != Magic || !IsSupportedVersion(version) || topicLength < 0 || metaLength < 0 || payloadLength < 0)
+            if (magic != Magic || !IsSupportedVersion(version) || topicLength < 0 || metaLength < 0 || payloadLength < 0
+                || offsetOrNext < 0 || (type == RecordTypeMessage && offsetOrNext == long.MaxValue))
             {
                 if (repairTornTail && IsZeroFilledTail(stream, recordPosition))
                 {
@@ -880,7 +940,8 @@ public sealed partial class SonnetMqStore : IDisposable
             if (type == RecordTypeMessage && replayHeaders is not null
                 && knownTopicState is { HotMessageCount: 0 })
             {
-                stream.Seek(topicLength, SeekOrigin.Current);
+                // 即使跳过正文，也必须绑定段所属主题，避免错放的段推进另一主题位点。
+                replayHeaders.ValidateTopic(stream, topicLength, knownTopicState.Topic);
                 string? messageId = replayHeaders.ReadMessageId(stream, metaLength,
                     _options.MessageIdDeduplicationWindow > 0 && offsetOrNext >= knownTopicState.TrimmedBeforeOffset);
                 // DATETIME 的范围校验与旧重放一致。消息体根据已验证的记录长度跳过，拉取时再读取。
@@ -902,6 +963,8 @@ public sealed partial class SonnetMqStore : IDisposable
                 ReadExactOrThrow(stream, payload.AsSpan(0, payloadLength));
 
                 string topic = Encoding.UTF8.GetString(topicBytes.AsSpan(0, topicLength));
+                if (knownTopicState is not null && topic != knownTopicState.Topic)
+                    throw new InvalidDataException("SonnetMQ 日志主题与段目录不匹配。");
                 var state = knownTopicState ?? GetOrCreateTopic(topic);
 
                 if (type == RecordTypeMessage)
@@ -1026,9 +1089,12 @@ public sealed partial class SonnetMqStore : IDisposable
         ReadOnlySpan<byte> payload,
         long offsetOrNext,
         long ticks,
-        bool flush = true)
+        bool flush = true,
+        bool allowRoll = true)
     {
-        FileStream stream = GetWritableStream(state, HeaderSize + topic.Length + meta.Length + payload.Length);
+        FileStream stream = allowRoll
+            ? GetWritableStream(state, HeaderSize + topic.Length + meta.Length + payload.Length)
+            : state.Writer ?? throw new InvalidOperationException("消费位点检查点缺少活动段。");
         // 单文件模式无 per-topic 段边界、不可冷读：SegmentBaseOffset=-1 哨兵（Append 据此跳过位置索引并钉住常驻）。
         long segmentBaseOffset = _options.OpenMode == SonnetMqOpenMode.SingleFile ? -1 : state.Segments[^1].BaseOffset;
         long position = stream.Position;
@@ -1520,8 +1586,21 @@ public sealed partial class SonnetMqStore : IDisposable
 
     private void DeleteRetiredSegments(TopicState state)
     {
-        if (_options.OpenMode == SonnetMqOpenMode.SingleFile)
+        if (_options.OpenMode == SonnetMqOpenMode.SingleFile || state.Segments.Count < 2
+            || state.Segments[1].BaseOffset > state.TrimmedBeforeOffset)
             return;
+
+        // 旧段可能包含某个静默组唯一的注册/确认记录。以原有 ACK 布局把当前位点
+        // 追加到保留段，并在删段前完成同步。中途打断时旧段仍可用于重放。
+        byte[] topic = EncodeName(state.Topic, nameof(state.Topic));
+        // 保持与 tombstone 在同一段，避免记录组位点时再次滚段并回收刚写入的 tombstone。
+        foreach (var pair in state.ConsumerOffsets)
+        {
+            WriteRecordAt(state, RecordTypeAck, topic, EncodeName(pair.Key, nameof(state.ConsumerOffsets)),
+                ReadOnlySpan<byte>.Empty, pair.Value, DateTimeOffset.UtcNow.UtcTicks, flush: false, allowRoll: false);
+        }
+        state.Writer!.Flush(flushToDisk: true);
+        SonnetDB.Wal.DirectoryFsync.FlushRequired(TopicDirectory(state.Topic));
 
         for (int i = state.Segments.Count - 2; i >= 0; i--)
         {
@@ -1736,6 +1815,16 @@ public sealed partial class SonnetMqStore : IDisposable
     {
         private byte[]? _bytes;
         private char[]? _chars;
+
+        public void ValidateTopic(Stream stream, int length, string expected)
+        {
+            Span<byte> topic = stackalloc byte[MaxNameBytes];
+            ReadExactOrThrow(stream, topic[..length]);
+            Span<byte> encoded = stackalloc byte[MaxNameBytes];
+            if (expected.Length != length || Encoding.UTF8.GetBytes(expected, encoded) != length
+                || !topic[..length].SequenceEqual(encoded[..length]))
+                throw new InvalidDataException("SonnetMQ 消息主题与段目录不匹配。");
+        }
 
         public string? ReadMessageId(Stream stream, int length, bool takeMessageId)
         {
@@ -2089,6 +2178,10 @@ public sealed partial class SonnetMqStore : IDisposable
             }
 
             TrimmedBeforeOffset = beforeOffset;
+            // 原消息段可能已被回收，剩下的日志只有 tombstone 和组位点。
+            NextOffset = Math.Max(NextOffset, beforeOffset);
+            foreach (string group in _deliveryAttempts.Keys.ToArray())
+                ClearDeliveryAttempts(group, beforeOffset);
             if (keptFrom > 0)
             {
                 RemoveHotPrefix(keptFrom);
@@ -2173,6 +2266,8 @@ public sealed partial class SonnetMqStore : IDisposable
 
         public int IncrementDeliveryAttempt(string consumerGroup, long offset, string? reason)
         {
+            // 首次 NACK 本身也是持久化的组登记。否则其它组 ACK 会越过该组的待重投位置。
+            ConsumerOffsets.TryAdd(consumerGroup, Math.Max(offset, TrimmedBeforeOffset));
             if (!_deliveryAttempts.TryGetValue(consumerGroup, out var attempts))
                 _deliveryAttempts[consumerGroup] = attempts = new GroupDeliveryAttempts();
             return attempts.Increment(offset, reason);
