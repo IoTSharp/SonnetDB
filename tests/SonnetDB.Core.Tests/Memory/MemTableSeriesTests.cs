@@ -16,6 +16,50 @@ public sealed class MemTableSeriesTests
     private static SeriesFieldKey MakeKey(string field = "v") =>
         new(0xABCD_1234_5678_0001UL, field);
 
+    /// <summary>估算包括两端重复点，快照发布、乱序追加及越界不改变计数语义。</summary>
+    [Fact]
+    public void CountRange_MatchesInclusiveSnapshotAcrossAppends()
+    {
+        var series = new MemTableSeries(MakeKey(), FieldType.Int64);
+        Assert.Equal(0, series.CountRange(long.MinValue, long.MaxValue));
+        void Append(long time) => series.Append(time, FieldValue.FromLong(time));
+        Append(long.MinValue);
+        Append(1);
+        Append(1);
+        Append(3);
+        Append(long.MaxValue);
+        Assert.Equal(5, series.CountRange(long.MinValue, long.MaxValue));
+        Assert.Equal(1, series.CountRange(long.MinValue, long.MinValue));
+        Assert.Equal(1, series.CountRange(long.MaxValue, long.MaxValue));
+        Assert.Equal(2, series.CountRange(1, 1));
+        Assert.Equal(0, series.CountRange(2, 2));
+        Assert.Equal(0, series.CountRange(3, 1));
+        var before = series.SnapshotRange(1, 3);
+        Append(2);
+        Assert.Equal(4, series.CountRange(1, 3));
+        Assert.Equal(3, before.Length);
+        Assert.Equal(2, series.CountRange(1, 1));
+        Append(3);
+        Assert.Equal(5, series.CountRange(1, 3));
+        Assert.Equal(series.SnapshotRange(2, 3).Length, series.CountRange(2, 3));
+    }
+
+    /// <summary>有序内存桶仅为估算读取部分范围时无需分配切片。</summary>
+    [Fact]
+    public void CountRange_OrderedPartialRangeDoesNotAllocate()
+    {
+        var series = new MemTableSeries(MakeKey(), FieldType.Int64);
+        series.Append(1, FieldValue.FromLong(1));
+        series.Append(2, FieldValue.FromLong(2));
+        series.Append(3, FieldValue.FromLong(3));
+        Assert.Equal(2, series.CountRange(1, 2));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        int count = series.CountRange(1, 2);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(2, count);
+        Assert.Equal(0, bytes);
+    }
+
     [Fact]
     public void Append_OrderedTimestamps_SnapshotIsOrdered()
     {

@@ -13,6 +13,40 @@ public sealed class SqlSingleFieldWindowStreamingTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("sndb-single-window-").FullName;
     private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(30));
 
+    /// <summary>批末和下一批首点都有重复值，窗口状态只推进一次且不能在换批时重置。</summary>
+    [Theory]
+    [InlineData(16)]
+    [InlineData(8192)]
+    public void DuplicateBoundary_CarriesStateAcrossBatches(int boundary)
+    {
+        using var db = Open();
+        var tags = new Dictionary<string, string> { ["host"] = "a" };
+        Point Create(int time, int value) => Point.Create("cpu", time, tags, new Dictionary<string, FieldValue>
+        {
+            ["usage"] = FieldValue.FromDouble(value),
+        });
+
+        Assert.InRange(boundary, 2, 8192);
+        var points = new Point[boundary + 4];
+        for (int i = 0; i < boundary; i++)
+        {
+            _deadline.Token.ThrowIfCancellationRequested();
+            points[i] = Create(i, 1);
+        }
+        points[boundary] = Create(boundary - 1, 3);
+        points[boundary + 1] = Create(boundary, 5);
+        points[boundary + 2] = Create(boundary, 7);
+        points[boundary + 3] = Create(boundary + 1, 11);
+        Assert.Equal(points.Length, db.WriteMany(points.AsSpan(), _deadline.Token));
+
+        const string sql = "SELECT time, usage, difference(usage), moving_average(usage, 2), running_sum(usage) FROM cpu";
+        var result = Select(db, sql);
+        Assert.Equal(boundary + 2, result.Rows.Count);
+        Assert.Equal(new object?[] { boundary - 1L, 3d, 2d, 2d, boundary + 2d }, result.Rows[boundary - 1]);
+        Assert.Equal(new object?[] { (long)boundary, 7d, 4d, 5d, boundary + 9d }, result.Rows[boundary]);
+        Assert.Equal(new object?[] { boundary + 1L, 11d, 4d, 9d, boundary + 20d }, result.Rows[boundary + 1]);
+    }
+
     /// <summary>多个窗口分别维护状态，每条序列从首个可见点开始计算。</summary>
     [Fact]
     public void MixedProjections_ResetEachWindowPerSeries()

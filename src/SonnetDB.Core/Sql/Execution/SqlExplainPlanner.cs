@@ -1903,13 +1903,7 @@ public static class SqlExplainPlanner
         ArgumentException.ThrowIfNullOrEmpty(fieldName);
 
         var bucket = memTable.TryGet(new SeriesFieldKey(seriesId, fieldName));
-        if (bucket is null || bucket.Count == 0)
-            return 0;
-
-        if (timeRange.FromInclusive <= bucket.MinTimestamp && timeRange.ToInclusive >= bucket.MaxTimestamp)
-            return bucket.Count;
-
-        return bucket.SnapshotRange(timeRange.FromInclusive, timeRange.ToInclusive).Length;
+        return bucket?.CountRange(timeRange.FromInclusive, timeRange.ToInclusive) ?? 0;
     }
 
     private static long EstimateBlockRows(

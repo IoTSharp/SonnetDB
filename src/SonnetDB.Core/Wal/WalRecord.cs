@@ -125,6 +125,30 @@ internal static class AtomicPointWalCodec
     internal const int MaxPayloadBytes = 8 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+    // Tsdb 已将输入复制到自有的 Ordinal 字典，字段名唯一，不需要再次构造键集合或编码临时载荷。
+    internal static void ValidateCaptured(long timestamp, Dictionary<string, FieldValue> fields)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(timestamp);
+        if (fields.Count is < 1 or > MaxFields)
+            throw new ArgumentOutOfRangeException(nameof(fields), $"Point fields must be within 1..{MaxFields}.");
+        long size = sizeof(int);
+        foreach (var (name, value) in fields)
+            MeasureField(name, value, ref size);
+    }
+
+    private static int MeasureField(string name, FieldValue value, ref long size)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ValidateStrictUtf8(name, "fields");
+        if (value.Type == FieldType.String)
+            ValidateStrictUtf8(value.AsString(), "fields");
+        int fieldSize = WalPayloadCodec.MeasureWritePoint(name, value);
+        size = checked(size + sizeof(int) + fieldSize);
+        if (fieldSize <= 0 || size > MaxPayloadBytes)
+            throw new ArgumentOutOfRangeException("fields", $"Point payload exceeds {MaxPayloadBytes} bytes.");
+        return fieldSize;
+    }
+
     internal static byte[] Encode(ulong seriesId, long timestamp, IReadOnlyDictionary<string, FieldValue> fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
@@ -132,23 +156,33 @@ internal static class AtomicPointWalCodec
         if (fields.Count is < 1 or > MaxFields)
             throw new ArgumentOutOfRangeException(nameof(fields), $"Point fields must be within 1..{MaxFields}.");
 
+        long size = sizeof(int);
+        if (fields.Count == 1 && fields.GetType() == typeof(Dictionary<string, FieldValue>))
+        {
+            using var cursor = ((Dictionary<string, FieldValue>)fields).GetEnumerator();
+            if (!cursor.MoveNext())
+                throw new ArgumentException("Point fields changed during encoding.", nameof(fields));
+            var (singleName, singleValue) = cursor.Current;
+            if (cursor.MoveNext() || fields.Count != 1)
+                throw new ArgumentException("Point fields changed during encoding.", nameof(fields));
+            int length = MeasureField(singleName, singleValue, ref size);
+            byte[] single = new byte[(int)size];
+            var output = new SpanWriter(single);
+            output.WriteInt32(1);
+            output.WriteInt32(length);
+            WalPayloadCodec.WriteWritePointPayload(ref output, seriesId, timestamp, singleName, singleValue);
+            return single;
+        }
+
         var snapshot = new List<(string Name, FieldValue Value, int Size)>(fields.Count);
         var names = new HashSet<string>(StringComparer.Ordinal);
-        long size = sizeof(int);
         foreach (var (name, value) in fields)
         {
             if (snapshot.Count == MaxFields)
                 throw new ArgumentOutOfRangeException(nameof(fields));
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            ValidateStrictUtf8(name, nameof(fields));
-            if (value.Type == FieldType.String)
-                ValidateStrictUtf8(value.AsString(), nameof(fields));
+            int fieldSize = MeasureField(name, value, ref size);
             if (!names.Add(name))
                 throw new ArgumentException("Point fields contain a duplicate name.", nameof(fields));
-            int fieldSize = WalPayloadCodec.MeasureWritePoint(name, value);
-            size = checked(size + sizeof(int) + fieldSize);
-            if (fieldSize <= 0 || size > MaxPayloadBytes)
-                throw new ArgumentOutOfRangeException(nameof(fields), $"Point payload exceeds {MaxPayloadBytes} bytes.");
             snapshot.Add((name, value, fieldSize));
         }
         if (snapshot.Count != fields.Count)

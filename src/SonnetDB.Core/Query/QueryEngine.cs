@@ -204,9 +204,11 @@ public sealed class QueryEngine
         long from,
         long to,
         out FieldType? memFieldType,
+        out DataPoint[]? activeRental,
         TimeSeriesReadBudget? budget = null)
     {
         memFieldType = null;
+        activeRental = null;
         var slices = new List<ReadOnlyMemory<DataPoint>>();
 
         // 顺序：先 sealing（较旧），后 active（最新）——保证同时间戳稳定合并时最新写入在后。
@@ -215,8 +217,15 @@ public sealed class QueryEngine
             AppendBucketSlice(sealing, in key, from, to, slices, ref memFieldType, budget);
 
         var active = lease.ActiveMemTable;
-        if (active is not null)
-            AppendBucketSlice(active, in key, from, to, slices, ref memFieldType, budget);
+        if (active?.TryGet(in key) is { } bucket)
+        {
+            memFieldType ??= bucket.FieldType;
+            var slice = budget is null
+                ? bucket.SnapshotForPointStream(from, to, out activeRental)
+                : bucket.SnapshotRange(from, to, budget);
+            if (!slice.IsEmpty)
+                slices.Add(slice);
+        }
 
         return slices;
     }
@@ -268,6 +277,7 @@ public sealed class QueryEngine
         using var activity = SonnetDbActivitySource.StartOperation("sonnetdb.query.points", "points");
         long startTimestamp = SonnetDbMeter.QueryDuration.Enabled ? Stopwatch.GetTimestamp() : 0;
         readView?.OpenPointReader();
+        DataPoint[]? activeRental = null;
         try
         {
             if (query.Direction is not (QueryDirection.Ascending or QueryDirection.Descending))
@@ -307,9 +317,11 @@ public sealed class QueryEngine
                     budget?.MaxSources ?? int.MaxValue, budget?.CancellationToken ?? default)
                 : null;
             var snapshotLease = readView?.Lease ?? ownedLease!.Value;
+            using var leaseTiming = new TimeSeriesOperationTiming.PointLeaseScope(
+                readView is null ? TimeSeriesOperationTiming.Current : null);
 
             var memSlices = readView is null
-                ? CollectMemTableSlices(in snapshotLease, in key, from, to, out var memFieldType, budget)
+                ? CollectMemTableSlices(in snapshotLease, in key, from, to, out var memFieldType, out activeRental, budget)
                 : readView.GetMemTableSlices(in key, from, to, out memFieldType);
 
             var snapshot = snapshotLease.Snapshot;
@@ -384,6 +396,9 @@ public sealed class QueryEngine
         }
         finally
         {
+            // 合并器只产出值类型的点，提前退出时先释放合并器，再清空并归还临时切片。
+            if (activeRental is not null)
+                ArrayPool<DataPoint>.Shared.Return(activeRental, clearArray: true);
             readView?.ClosePointReader();
             if (startTimestamp != 0)
             {

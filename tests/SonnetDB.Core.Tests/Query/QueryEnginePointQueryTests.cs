@@ -43,6 +43,39 @@ public sealed class QueryEnginePointQueryTests : IDisposable
 
     // ── 仅 MemTable ──────────────────────────────────────────────────────────
 
+    /// <summary>读者持有独立切片，后来追加和另一个读者提前退出都不改变原点流。</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(1024)]
+    [InlineData(1025)]
+    [InlineData(8192)]
+    [InlineData(8193)]
+    public void PointStream_ActiveSliceStaysIsolatedUntilDispose(int count)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var db = Tsdb.Open(_opts);
+        Assert.InRange(count, 4, 8193);
+        Point Create(int i) => MakePoint("cpu", i, "value", FieldValue.FromLong(i));
+        var points = Enumerable.Range(0, count).Select(Create).ToArray();
+        Assert.Equal(count, db.WriteMany(points.AsSpan(), deadline.Token));
+        var entry = db.Catalog.Snapshot().Single();
+        var query = new PointQuery(entry.Id, "value", TimeRange.All);
+        using var first = db.Query.Execute(query).GetEnumerator();
+        Assert.True(first.MoveNext());
+        Assert.Equal(0L, first.Current.Timestamp);
+        db.Write(Create(count));
+        var last = db.Query.Execute(query with { Direction = QueryDirection.Descending }).First();
+        Assert.Equal((long)count, last.Timestamp);
+        for (int i = 1; i < count; i++)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            Assert.True(first.MoveNext());
+            Assert.Equal((long)i, first.Current.Value.AsLong());
+        }
+        Assert.False(first.MoveNext());
+        Assert.Equal(count + 1, db.Query.Execute(query).Count());
+    }
+
     [Fact]
     public void Execute_MemTableOnly_Returns100Points()
     {

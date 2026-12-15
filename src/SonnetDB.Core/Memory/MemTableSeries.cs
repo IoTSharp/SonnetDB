@@ -1,4 +1,5 @@
 ﻿using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Threading;
 using SonnetDB.Engine;
 using SonnetDB.Model;
@@ -357,7 +358,7 @@ public sealed class MemTableSeries
                 return CopyRange(cached.Memory.Span, fromInclusive, toInclusive);
 
             if (_isSorted)
-                return CopyRange(_points, fromInclusive, toInclusive);
+                return CopyRange(CollectionsMarshal.AsSpan(_points), fromInclusive, toInclusive);
 
             snapshot = _points.ToArray();
         }
@@ -365,6 +366,35 @@ public sealed class MemTableSeries
         var sorted = WrapSnapshot(StableSorted(snapshot));
         var published = TryPublishSnapshot(version, sorted);
         return CopyRange(published.Span, fromInclusive, toInclusive);
+    }
+
+    // 仅供点流在枚举器生命周期内使用。公开快照、读视图和预检均不借用数组。
+    // 只为较大的有序切片复用空间；小切片和超出上限的切片沿用精确分配。
+    internal ReadOnlyMemory<DataPoint> SnapshotForPointStream(
+        long fromInclusive, long toInclusive, out DataPoint[]? rental)
+    {
+        rental = null;
+        lock (_sync)
+        {
+            if (fromInclusive > toInclusive || _points.Count == 0
+                || _maxTimestamp < fromInclusive || _minTimestamp > toInclusive)
+                return ReadOnlyMemory<DataPoint>.Empty;
+            if (_isSorted)
+            {
+                ReadOnlySpan<DataPoint> points = CollectionsMarshal.AsSpan(_points);
+                int start = LowerBound(points, fromInclusive);
+                int length = UpperBound(points, toInclusive, start) - start;
+                if (length == 0)
+                    return ReadOnlyMemory<DataPoint>.Empty;
+                if (length is < 1024 or > 8192)
+                    return points.Slice(start, length).ToArray();
+
+                rental = ArrayPool<DataPoint>.Shared.Rent(length);
+                points.Slice(start, length).CopyTo(rental);
+                return rental.AsMemory(0, length);
+            }
+        }
+        return SnapshotRange(fromInclusive, toInclusive);
     }
 
     // 预检须在同一桶锁内检查预算与复制，避免检查 Count 后被并发写入扩大工作量。
@@ -418,19 +448,28 @@ public sealed class MemTableSeries
         return TryGetLatest(published.Span, fromInclusive, toInclusive, out point);
     }
 
-    private static ReadOnlyMemory<DataPoint> CopyRange(
-        IReadOnlyList<DataPoint> sorted, long fromInclusive, long toInclusive)
+    // 计划估算只需要点数。与快照相同，重复时间戳按实际存储个数计算。
+    internal int CountRange(long fromInclusive, long toInclusive)
     {
-        int start = LowerBound(sorted, fromInclusive);
-        int end = UpperBound(sorted, toInclusive, start);
-        int length = end - start;
-        if (length <= 0)
-            return ReadOnlyMemory<DataPoint>.Empty;
+        lock (_sync)
+        {
+            if (fromInclusive > toInclusive || _points.Count == 0
+                || _maxTimestamp < fromInclusive || _minTimestamp > toInclusive)
+                return 0;
+            if (fromInclusive <= _minTimestamp && toInclusive >= _maxTimestamp)
+                return _points.Count;
+            if (_isSorted)
+                return CountSorted(CollectionsMarshal.AsSpan(_points), fromInclusive, toInclusive);
+        }
 
-        var result = new DataPoint[length];
-        for (int i = 0; i < length; i++)
-            result[i] = sorted[start + i];
-        return WrapSnapshot(result);
+        // 乱序时沿用快照的版本检查和锁外稳定排序，不为计数再复制切片。
+        return CountSorted(Snapshot().Span, fromInclusive, toInclusive);
+
+        static int CountSorted(ReadOnlySpan<DataPoint> points, long from, long to)
+        {
+            int start = LowerBound(points, from);
+            return UpperBound(points, to, start) - start;
+        }
     }
 
     private static ReadOnlyMemory<DataPoint> CopyRange(
@@ -535,21 +574,6 @@ public sealed class MemTableSeries
             result[i] = indexed[i].Point;
 
         return result;
-    }
-
-    private static int LowerBound(IReadOnlyList<DataPoint> sorted, long timestamp)
-    {
-        int lo = 0;
-        int hi = sorted.Count;
-        while (lo < hi)
-        {
-            int mid = lo + ((hi - lo) / 2);
-            if (sorted[mid].Timestamp < timestamp)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        return lo;
     }
 
     private static int UpperBound(IReadOnlyList<DataPoint> sorted, long timestamp, int start)

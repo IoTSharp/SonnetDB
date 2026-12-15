@@ -1,4 +1,6 @@
 ﻿using System.Collections.Concurrent;
+using System.Diagnostics;
+using SonnetDB.Diagnostics;
 using SonnetDB.Engine;
 using SonnetDB.Model;
 using SonnetDB.Storage.Format;
@@ -126,8 +128,12 @@ public sealed class MemTable
         if (fields.Count == 0)
             throw new ArgumentException("A Point must contain at least one field.", nameof(fields));
 
+        var timing = TimeSeriesOperationTiming.Current;
+        long entry = TimeSeriesOperationTiming.Start(timing);
         lock (_publicationSync)
         {
+            if (timing is not null)
+                timing.PublicationEntryTicks += Stopwatch.GetTimestamp() - entry;
             // 预检全部已有桶类型，确保正常失败不会先发布前置字段。
             foreach (var (fieldName, value) in fields)
             {

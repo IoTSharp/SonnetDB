@@ -1428,6 +1428,7 @@ internal static partial class SelectExecutor
         bool useStreamingWindowPath = where.Residual is null
             && CanUseStreamingWindowPath(windowEvaluators, singleFieldCandidate);
         bool streamSingleField = singleFieldCandidate && useStreamingWindowPath;
+        long estimatedRows = SqlQueryResources.Current?.EstimatedRows ?? matchedSeries.Count;
 
         IReadOnlyList<IReadOnlyList<object?>> BuildSeriesRows(SeriesEntry series)
         {
@@ -1435,7 +1436,8 @@ internal static partial class SelectExecutor
             if (streamSingleField)
             {
                 AppendSingleFieldWindowRows(seriesRows, projections, windowEvaluators, series,
-                    QueryPointsStream(tsdb, series.Id, fieldCols[0], where.TimeRange));
+                    QueryPointsStream(tsdb, series.Id, fieldCols[0], where.TimeRange),
+                    (int)Math.Clamp(estimatedRows / matchedSeries.Count, 16, MaxWindowBatchPoints));
                 return seriesRows;
             }
 
@@ -1479,13 +1481,17 @@ internal static partial class SelectExecutor
             return seriesRows;
         }
 
-        long estimatedRows = SqlQueryResources.Current?.EstimatedRows ?? matchedSeries.Count;
         var perSeries = SqlParallelExecution.MapOrdered(
             matchedSeries,
             BuildSeriesRows,
             "measurement_scan",
             estimatedRows,
             parallelFallbackReason);
+        if (streamSingleField && perSeries.Count == 1)
+        {
+            SqlExecutor.ThrowIfCancellationRequested();
+            return new SelectExecutionResult(projections.Select(p => p.ColumnName).ToList(), perSeries[0]);
+        }
         var rows = new List<IReadOnlyList<object?>>(perSeries.Sum(static value => value.Count));
         foreach (var seriesRows in perSeries)
         {
@@ -1630,12 +1636,15 @@ internal static partial class SelectExecutor
         return windowStates;
     }
 
+    private const int MaxWindowBatchPoints = 8192;
+
     private static void AppendSingleFieldWindowRows(
         List<IReadOnlyList<object?>> rows,
         IReadOnlyList<Projection> projections,
         IReadOnlyList<IWindowEvaluator?> evaluators,
         SeriesEntry series,
-        IEnumerable<DataPoint> points)
+        IEnumerable<DataPoint> points,
+        int batchSize)
     {
         SqlExecutor.ThrowIfCancellationRequested();
         using var cursor = points.GetEnumerator();
@@ -1643,15 +1652,44 @@ internal static partial class SelectExecutor
             return;
 
         var states = CreateWindowStates(evaluators);
-        DataPoint point = cursor.Current;
-        bool hasNext;
-        do
+        // 先读取有界批次，再分配输出行。最后一次 MoveNext 返回 false 时点流已释放租约。
+        // 只保留一个尚未确定末值的时间戳，不按批次重置窗口。
+        var batch = System.Buffers.ArrayPool<DataPoint>.Shared.Rent(batchSize);
+        try
+        {
+            DataPoint pending = cursor.Current;
+            int count = 0;
+            while (cursor.MoveNext())
+            {
+                SqlExecutor.ThrowIfCancellationRequested();
+                DataPoint next = cursor.Current;
+                if (next.Timestamp != pending.Timestamp)
+                {
+                    batch[count++] = pending;
+                    if (count == batchSize)
+                    {
+                        AppendBatch(count);
+                        count = 0;
+                    }
+                }
+                pending = next;
+            }
+            batch[count++] = pending;
+            AppendBatch(count);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<DataPoint>.Shared.Return(batch, clearArray: true);
+        }
+
+        void AppendBatch(int count)
         {
             SqlExecutor.ThrowIfCancellationRequested();
-            hasNext = cursor.MoveNext();
-            // KEEP_ALL 下相同时间戳只推进一次，沿用原 lookup[ts] 的末值覆盖规则。
-            if (!hasNext || cursor.Current.Timestamp != point.Timestamp)
+            rows.EnsureCapacity(checked(rows.Count + count));
+            for (int index = 0; index < count; index++)
             {
+                SqlExecutor.ThrowIfCancellationRequested();
+                ref readonly var point = ref batch[index];
                 var row = new object?[projections.Count];
                 for (int i = 0; i < row.Length; i++)
                 {
@@ -1669,9 +1707,7 @@ internal static partial class SelectExecutor
                 }
                 rows.Add(row);
             }
-            if (hasNext)
-                point = cursor.Current;
-        } while (hasNext);
+        }
     }
 
     private static void AppendStreamingRawRows(

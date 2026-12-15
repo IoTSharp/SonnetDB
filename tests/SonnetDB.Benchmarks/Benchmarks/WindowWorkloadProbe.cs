@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using SonnetDB.Diagnostics;
 using SonnetDB.Engine;
 using SonnetDB.Engine.Compaction;
 using SonnetDB.Model;
@@ -14,6 +15,10 @@ internal static class WindowWorkloadProbe
     private const string Prefix = "sndb-window-workload-";
     private const int Batch = 64;
     private readonly record struct Sample(double Ms, long Bytes, long Candidates, long Reads, long ReadBytes);
+    private readonly record struct WriteSample(long Start, long End, bool Collected, double PauseMs, double EntryMs, double PublicationMs)
+    {
+        internal double Ms => Stopwatch.GetElapsedTime(Start, End).TotalMilliseconds;
+    }
 
     internal static async Task RunAsync(string[] args)
     {
@@ -39,7 +44,7 @@ internal static class WindowWorkloadProbe
         {
             File.WriteAllText(owner, id);
             Console.WriteLine($"decodeCache={!uncached} streaming={streaming}");
-            Console.WriteLine($"window-v2 utc={DateTimeOffset.UtcNow:O} pid={Environment.ProcessId} machine={Environment.MachineName} runtime={Environment.Version} cpu={Environment.ProcessorCount} core={typeof(Tsdb).Module.ModuleVersionId} points={count} rounds={rounds} root={root}");
+            Console.WriteLine($"window-v3 utc={DateTimeOffset.UtcNow:O} pid={Environment.ProcessId} machine={Environment.MachineName} runtime={Environment.Version} cpu={Environment.ProcessorCount} core={typeof(Tsdb).Module.ModuleVersionId} points={count} rounds={rounds} root={root}");
             using var db = Tsdb.Open(new TsdbOptions
             {
                 RootDirectory = root,
@@ -99,7 +104,8 @@ internal static class WindowWorkloadProbe
         foreach (var (name, sql, expected) in cases)
         {
             var samples = new List<Sample>(rounds);
-            var writes = new List<double>(rounds);
+            var writes = new List<WriteSample>(rounds);
+            var leases = new List<double>(rounds);
             int overlaps = 0;
             int writeCollections = 0;
             long lastStart = 0;
@@ -108,7 +114,7 @@ internal static class WindowWorkloadProbe
             for (int i = -warmups; i < rounds; i++)
             {
                 token.ThrowIfCancellationRequested();
-                Task<(long Start, long End, bool Collected)>? writer = null;
+                Task<WriteSample>? writer = null;
                 if (name is "mixed" or "paced" && i >= 0)
                 {
                     if (name == "paced" && lastStart != 0)
@@ -122,11 +128,16 @@ internal static class WindowWorkloadProbe
                     var batch = Enumerable.Range(count + (offset + i) * Batch, Batch).Select(Create).ToArray();
                     writer = Task.Run(() =>
                     {
+                        using var timing = new TimeSeriesOperationTiming();
                         int collections = GC.CollectionCount(0);
+                        TimeSpan paused = GC.GetTotalPauseDuration();
                         long first = Stopwatch.GetTimestamp();
                         if (db.WriteMany(batch) != Batch)
                             throw new InvalidDataException("并发写入不完整。");
-                        return (first, Stopwatch.GetTimestamp(), GC.CollectionCount(0) != collections);
+                        return new WriteSample(first, Stopwatch.GetTimestamp(), GC.CollectionCount(0) != collections,
+                            (GC.GetTotalPauseDuration() - paused).TotalMilliseconds,
+                            Stopwatch.GetElapsedTime(0, timing.WriteEntryTicks).TotalMilliseconds,
+                            Stopwatch.GetElapsedTime(0, timing.PublicationEntryTicks).TotalMilliseconds);
                     }, token);
                 }
                 var metrics = new SqlExecutionMetrics();
@@ -142,16 +153,23 @@ internal static class WindowWorkloadProbe
                 long end = start;
                 try
                 {
+                    using var timing = writer is null ? null : new TimeSeriesOperationTiming();
                     result = (SelectExecutionResult)SqlExecutor.Execute(db, null, sql, null, null, options)!;
                     end = Stopwatch.GetTimestamp();
                     snapshot = metrics.Complete();
+                    if (timing is not null)
+                    {
+                        if (timing.LeaseCount != 1)
+                            throw new InvalidDataException($"点流租约计量不完整 {timing.LeaseCount}。");
+                        leases.Add(Stopwatch.GetElapsedTime(0, timing.LeaseTicks).TotalMilliseconds);
+                    }
                 }
                 finally
                 {
                     if (writer is not null)
                     {
                         var write = await writer;
-                        writes.Add(Stopwatch.GetElapsedTime(write.Start, write.End).TotalMilliseconds);
+                        writes.Add(write);
                         if (write.Start < end && write.End > start)
                             overlaps++;
                         if (write.Collected)
@@ -174,9 +192,17 @@ internal static class WindowWorkloadProbe
                 $"{name} digest={reference:X16} p50Ms={Percentile(times, 0.50):F4} p95Ms={Percentile(times, 0.95):F4} allocB={samples.Average(s => s.Bytes):F0} candidates={samples.Sum(s => s.Candidates)} reads={samples.Sum(s => s.Reads)} readB={samples.Sum(s => s.ReadBytes)}"));
             if (writes.Count != 0)
             {
-                writes.Sort();
+                double[] durations = writes.Select(w => w.Ms).Order().ToArray();
+                double p95 = Percentile(durations, 0.95);
                 Console.WriteLine(FormattableString.Invariant(
-                    $"{name}-write batch={Batch} overlap={overlaps}/{rounds} gc={writeCollections} p50Ms={Percentile(writes, 0.50):F4} p95Ms={Percentile(writes, 0.95):F4}"));
+                    $"{name}-write batch={Batch} overlap={overlaps}/{rounds} gc={writeCollections} p50Ms={Percentile(durations, 0.50):F4} p95Ms={p95:F4}"));
+                double P95(Func<WriteSample, double> value) => Percentile(writes.Select(value).Order().ToArray(), 0.95);
+                leases.Sort();
+                Console.WriteLine(FormattableString.Invariant(
+                    $"{name}-timing leaseP50Ms={Percentile(leases, 0.50):F4} leaseP95Ms={Percentile(leases, 0.95):F4} entryP95Ms={P95(w => w.EntryMs):F4} publicationP95Ms={P95(w => w.PublicationMs):F4} pauseP95Ms={P95(w => w.PauseMs):F4}"));
+                foreach (var w in writes.OrderByDescending(w => w.Ms).Take(3))
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"{name}-tail writeMs={w.Ms:F4} entryMs={w.EntryMs:F4} publicationMs={w.PublicationMs:F4} pauseMs={w.PauseMs:F4}"));
             }
         }
         var check = (SelectExecutionResult)SqlExecutor.Execute(db, "SELECT count(usage) FROM cpu")!;
@@ -188,7 +214,7 @@ internal static class WindowWorkloadProbe
         => sorted[(int)Math.Ceiling(fraction * sorted.Count) - 1];
 
     // 固定列型的数值结果，逐行比较摘要。计算在查询计时范围之外。
-    private static ulong Digest(SelectExecutionResult result, CancellationToken token)
+    internal static ulong Digest(SelectExecutionResult result, CancellationToken token)
     {
         ulong hash = 14695981039346656037UL;
         foreach (var row in result.Rows)

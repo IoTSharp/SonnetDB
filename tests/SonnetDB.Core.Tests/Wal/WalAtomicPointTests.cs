@@ -17,6 +17,44 @@ public sealed class WalAtomicPointTests : IDisposable
 
     private string FilePath => Path.Combine(_directory, "point.SDBWAL");
 
+    /// <summary>单字段字典与通用只读集合的 WAL 载荷逐字节相同。</summary>
+    [Fact]
+    public void CapturedSingleField_UsesSameBytesAsGeneralEncoder()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var values = Fields();
+        Assert.Equal(6, values.Count);
+        foreach (var (name, value) in values)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var single = new Dictionary<string, FieldValue>(StringComparer.Ordinal) { [name] = value };
+            AtomicPointWalCodec.ValidateCaptured(long.MaxValue, single);
+            var general = new System.Collections.ObjectModel.ReadOnlyDictionary<string, FieldValue>(single);
+            byte[] expected = AtomicPointWalCodec.Encode(42, long.MaxValue, general);
+            byte[] actual = AtomicPointWalCodec.Encode(42, long.MaxValue, single);
+            Assert.Equal(expected, actual);
+            Assert.Equal(42UL, AtomicPointWalCodec.Decode(actual, 1, 0).SeriesId);
+        }
+    }
+
+    /// <summary>输入预检、单字段编码和通用路径都拒绝无效文本与超限载荷。</summary>
+    [Fact]
+    public void CapturedFields_RejectInvalidTextOrOversizeBeforeAppend()
+    {
+        static void Check<T>(Dictionary<string, FieldValue> fields) where T : Exception
+        {
+            Assert.Throws<T>(() => AtomicPointWalCodec.ValidateCaptured(0, fields));
+            Assert.Throws<T>(() => AtomicPointWalCodec.Encode(42, 0, fields));
+            var general = new System.Collections.ObjectModel.ReadOnlyDictionary<string, FieldValue>(fields);
+            Assert.Throws<T>(() => AtomicPointWalCodec.Encode(42, 0, general));
+        }
+
+        Check<ArgumentOutOfRangeException>([]);
+        Check<ArgumentException>(new() { ["\ud800"] = FieldValue.FromDouble(1d) });
+        Check<ArgumentException>(new() { ["s"] = FieldValue.FromString("\ud800") });
+        Check<ArgumentOutOfRangeException>(new() { ["s"] = FieldValue.FromString(new string('x', AtomicPointWalCodec.MaxPayloadBytes)) });
+    }
+
     private static Dictionary<string, FieldValue> Fields() => new()
     {
         ["long"] = FieldValue.FromLong(long.MinValue),

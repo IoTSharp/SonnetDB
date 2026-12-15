@@ -1395,9 +1395,13 @@ public sealed partial class Tsdb : IDisposable
         int written = 0;
         WalGroupCommitTicket walSync = default;
         FlushPump.FlushRequest? hardCapFlush = null;
+        var timing = TimeSeriesOperationTiming.Current;
+        long entry = TimeSeriesOperationTiming.Start(timing);
         lock (_schemaSync)
             lock (_writeSync)
             {
+                if (timing is not null)
+                    timing.WriteEntryTicks += Stopwatch.GetTimestamp() - entry;
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (!hasBatchWriteAdmission)
                 {
@@ -2703,7 +2707,7 @@ public sealed partial class Tsdb : IDisposable
                 : value);
         }
 
-        _ = AtomicPointWalCodec.Encode(0, point.Timestamp, fields);
+        AtomicPointWalCodec.ValidateCaptured(point.Timestamp, fields);
         cancellationToken.ThrowIfCancellationRequested();
         return Point.Create(point.Measurement, point.Timestamp, tags, fields);
     }
