@@ -99,7 +99,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         var transaction = GetTransactionState(transactionState);
 
         byte[]? typedParameters = ParameterBinder.PrepareRemoteRequest(ref sql, parameters);
-        IReadOnlyList<string>? script = TrySplitSqlScript(sql);
+        SqlScriptAnalysis analysis = AnalyzeSqlScript(sql);
+        IReadOnlyList<string>? script = analysis.Statements;
 
         // 客户端拦截 SQL Console 风格元命令：USE <db> 切换当前库；SELECT current_database() / SHOW CURRENT_DATABASE 返回当前库。
         // 这两类命令不会发往服务端，避免命中 SqlParser 的"未知关键字"错误。
@@ -119,7 +120,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
             return MaterializedExecutionResult.FromSelect(SqlMetaCommand.BuildUseDatabaseResult(requestedDb));
         }
 
-        EnsureConnectionSessionForSqlAsync(sql, CancellationToken.None).GetAwaiter().GetResult();
+        if (analysis.RequiresConnectionSession)
+            EnsureConnectionSessionAsync(CancellationToken.None).GetAwaiter().GetResult();
 
         if (script is not null)
         {
@@ -192,7 +194,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         var transaction = GetTransactionState(transactionState);
 
         byte[]? typedParameters = ParameterBinder.PrepareRemoteRequest(ref sql, parameters);
-        IReadOnlyList<string>? script = TrySplitSqlScript(sql);
+        SqlScriptAnalysis analysis = AnalyzeSqlScript(sql);
+        IReadOnlyList<string>? script = analysis.Statements;
 
         var meta = SqlMetaCommand.TryParse(sql, out var requestedDb);
         if (meta == MetaKind.CurrentDatabase)
@@ -208,7 +211,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
             return MaterializedExecutionResult.FromSelect(SqlMetaCommand.BuildUseDatabaseResult(requestedDb));
         }
 
-        await EnsureConnectionSessionForSqlAsync(sql, cancellationToken).ConfigureAwait(false);
+        if (analysis.RequiresConnectionSession)
+            await EnsureConnectionSessionAsync(cancellationToken).ConfigureAwait(false);
 
         if (script is not null)
         {
@@ -396,24 +400,27 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         }
     }
 
-    private static IReadOnlyList<string>? TrySplitSqlScript(string sql)
+    private static SqlScriptAnalysis AnalyzeSqlScript(string sql)
     {
         IReadOnlyList<SqlStatement> parsed;
+        IReadOnlyList<Token> tokens;
         try
         {
-            parsed = SqlParser.ParseScript(sql);
+            parsed = SqlParser.ParseScript(sql, out tokens);
         }
         catch (SqlParseException)
         {
-            return null;
+            return new(null, false);
         }
 
+        bool requiresConnectionSession = parsed.Any(static statement => statement is
+            CreateTableStatement { IsTemporary: true }
+            or CreateTableAsStatement { IsTemporary: true });
         if (parsed.Count <= 1)
-            return null;
+            return new(null, requiresConnectionSession);
         if (parsed.Count > 128)
             throw new InvalidOperationException("远程多语句 SQL 脚本最多包含 128 条语句。");
 
-        var tokens = SqlLexer.Tokenize(sql);
         var statements = new List<string>(parsed.Count);
         int start = 0;
         foreach (Token token in tokens)
@@ -421,20 +428,24 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
             if (token.Kind != TokenKind.Semicolon)
                 continue;
 
-            string statement = sql[start..token.Position].Trim();
-            if (statement.Length != 0)
-                statements.Add(statement);
+            var statement = sql.AsSpan(start, token.Position - start).Trim();
+            if (!statement.IsEmpty)
+                statements.Add(statement.ToString());
             start = token.Position + 1;
         }
 
-        string tail = sql[start..].Trim();
-        if (tail.Length != 0)
-            statements.Add(tail);
+        var tail = sql.AsSpan(start).Trim();
+        if (!tail.IsEmpty)
+            statements.Add(tail.ToString());
 
         if (statements.Count != parsed.Count)
             throw new InvalidDataException("远程 SQL 脚本分割结果与解析语句数量不一致。");
-        return statements;
+        return new(statements, requiresConnectionSession);
     }
+
+    private readonly record struct SqlScriptAnalysis(
+        IReadOnlyList<string>? Statements,
+        bool RequiresConnectionSession);
 
     private static bool IsUnsupportedSqlResultVersion(IReadOnlyList<FrameMessage>? frames)
         => frames is { Count: 1 } && frames[0].Header.IsError

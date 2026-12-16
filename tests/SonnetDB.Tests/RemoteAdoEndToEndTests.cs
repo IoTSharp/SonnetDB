@@ -74,6 +74,49 @@ public sealed class RemoteAdoEndToEndTests : IAsyncLifetime
     private string RemoteConnString(string token = _adminToken)
         => $"Data Source=sonnetdb+http://{new Uri(_baseUrl).Authority}/{_dbName};Token={token};Timeout=30";
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoteScript_SharesLexingWithTempDetection_AndPreservesBoundaries(bool asynchronous)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var connection = OpenRemote();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TEMP TABLE t_probe(Id INT,Label STRING,PRIMARY KEY(Id));"
+            + " /* ; */ INSERT INTO t_probe(Id,Label) VALUES(1,'lane;''1');";
+        Assert.Equal(1, asynchronous ? await command.ExecuteNonQueryAsync(deadline.Token) : command.ExecuteNonQuery());
+        command.CommandText = "SELECT Label FROM t_probe WHERE Id=1";
+        Assert.Equal("lane;'1", await command.ExecuteScalarAsync(deadline.Token));
+
+        command.CommandText = string.Join(';', Enumerable.Range(2, 129)
+            .Select(i => $"INSERT INTO t_probe(Id,Label) VALUES({i},'blocked')"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => command.ExecuteNonQueryAsync(deadline.Token));
+        command.CommandText = "SELECT count(*) FROM t_probe";
+        Assert.Equal(1L, await command.ExecuteScalarAsync(deadline.Token));
+    }
+
+    [Fact]
+    public async Task RemoteScript_ReaderStatusConflict_PreservesOnlyWrittenPrefix()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var connection = OpenRemote();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE MEASUREMENT lane (readerStatus FIELD INT)";
+        await command.ExecuteNonQueryAsync(deadline.Token);
+        command.CommandText = "INSERT INTO lane (time,readerStatus) VALUES (101,1);"
+            + "INSERT INTO lane (time,readerStatus) VALUES (102,'bad');"
+            + "INSERT INTO lane (time,readerStatus) VALUES (103,3)";
+        var error = await Assert.ThrowsAsync<SndbServerException>(() => command.ExecuteNonQueryAsync(deadline.Token));
+        Assert.Equal("sql_error", error.Error);
+        Assert.Contains("readerStatus", error.ServerMessage, StringComparison.OrdinalIgnoreCase);
+        command.CommandText = "SELECT time,readerStatus FROM lane";
+        await using var reader = await command.ExecuteReaderAsync(deadline.Token);
+        Assert.True(await reader.ReadAsync(deadline.Token));
+        Assert.Equal(101, reader.GetInt64(0));
+        Assert.Equal(1, reader.GetInt64(1));
+        Assert.False(await reader.ReadAsync(deadline.Token));
+    }
+
     private SndbConnection OpenRemote(string token = _adminToken)
     {
         var c = new SndbConnection(RemoteConnString(token));

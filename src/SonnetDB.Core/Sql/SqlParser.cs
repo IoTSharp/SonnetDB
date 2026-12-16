@@ -165,8 +165,15 @@ public sealed class SqlParser
     /// <param name="source">SQL 源文本。</param>
     /// <returns>语句列表。</returns>
     public static IReadOnlyList<SqlStatement> ParseScript(string source)
+        => ParseScript(source, out _);
+
+    /// <summary>解析脚本并返回同一次词法分析的结果，供调用方按原文位置切分语句。</summary>
+    /// <param name="source">SQL 源文本。</param>
+    /// <param name="tokens">含 EOF 的词法序列，位置相对于完整脚本。</param>
+    /// <returns>语句列表。</returns>
+    public static IReadOnlyList<SqlStatement> ParseScript(string source, out IReadOnlyList<Token> tokens)
     {
-        var tokens = SqlLexer.Tokenize(source);
+        tokens = SqlLexer.Tokenize(source);
         var parser = new SqlParser(tokens, source);
         var list = new List<SqlStatement>();
         while (parser.Current.Kind != TokenKind.EndOfFile)

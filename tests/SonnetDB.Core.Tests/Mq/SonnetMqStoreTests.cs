@@ -672,6 +672,75 @@ public sealed class SonnetMqStoreTests(Xunit.Abstractions.ITestOutputHelper outp
     }
 
     [Fact]
+    public void ColdBatch_ContinuesWithoutRescanning_AndKeepsGroupAndReopenBoundaries()
+    {
+        var options = new SonnetMqOptions
+        {
+            Path = _root,
+            HotTailMaxBytes = 1,
+            OffsetIndexStride = 1024,
+            MessageIdDeduplicationWindow = 7,
+            AckRetentionMinOffsetDelta = 1,
+            RetentionInterval = TimeSpan.Zero,
+            SyncOnPublish = true,
+        };
+        var entries = Enumerable.Range(0, 25).Select(i => new SonnetMqPublishEntry(
+            new byte[] { (byte)i }, new Dictionary<string, string> { ["message-id"] = $"m{i}" })).ToArray();
+        using (var store = SonnetMqStore.Open(options))
+        {
+            store.PublishMany("events", entries);
+            store.EnsureConsumerGroup("events", "slow");
+            var batch = store.Pull("events", "fast", 8);
+            Assert.Equal(8, batch.Count);
+            batch[0].Payload[0] = 99;
+            Assert.Equal(8, store.Ack("events", "fast", 7));
+            long skipped = store.ColdPayloadBytesSkipped;
+            Assert.Equal(8, store.Pull("events", "fast", 8)[0].Offset);
+            Assert.Equal(skipped, store.ColdPayloadBytesSkipped);
+            Assert.Equal(0, store.Pull("events", "slow", 8)[0].Payload[0]);
+            Assert.Equal(16, store.Ack("events", "fast", 15));
+            Assert.Equal(16, store.Ack("events", "slow", 15));
+            Assert.Equal(18, store.GetPublishReceipt("events", "m18").Offset);
+            Assert.Equal(20, store.Ack("events", "fast", 19));
+            Assert.Equal(20, store.Ack("events", "slow", 19));
+            Assert.Null(store.GetPublishReceipt("events", "m19").Offset);
+            Assert.Equal(20, store.GetPublishReceipt("events", "m20").Offset);
+        }
+        using var reopened = SonnetMqStore.Open(options);
+        Assert.Equal([20L, 21L, 22L, 23L, 24L], reopened.Pull("events", "fast", 8).Select(m => m.Offset));
+        Assert.Equal(20, reopened.PublishMany("events", [entries[20]])[0]);
+        Assert.Equal(25, reopened.PublishMany("events", [entries[19]])[0]);
+    }
+
+    [Fact]
+    public void ColdBatch_ReadWindowHandlesLargeBodiesAndRetiredSegments()
+    {
+        var options = new SonnetMqOptions
+        {
+            Path = _root,
+            HotTailMaxBytes = 1,
+            SegmentMaxBytes = 96 * 1024,
+            AckRetentionMinOffsetDelta = 1,
+            RetentionInterval = TimeSpan.Zero,
+        };
+        var entries = Enumerable.Range(0, 24).Select(i => new SonnetMqPublishEntry(
+            Enumerable.Repeat((byte)i, i == 10 ? 70000 : i == 14 ? 0 : 11000).ToArray(),
+            i % 2 == 0 ? new Dictionary<string, string> { ["sequence"] = i.ToString() } : null)).ToArray();
+        using var store = SonnetMqStore.Open(options);
+        store.PublishMany("events", entries);
+        Assert.Equal(8, store.Pull("events", "g", 8).Count);
+        Assert.Equal(8, store.Ack("events", "g", 7));
+        var tail = store.Pull("events", "g", 16);
+        Assert.Equal(16, tail.Count);
+        for (int i = 0; i < 16; i++)
+        {
+            Assert.Equal(8 + i, tail[i].Offset);
+            Assert.Equal(entries[8 + i].Payload.ToArray(), tail[i].Payload);
+            Assert.Equal(i % 2 == 0 ? (8 + i).ToString() : null, tail[i].Headers.GetValueOrDefault("sequence"));
+        }
+    }
+
+    [Fact]
     public void ColdPull_FromSparseAnchor_SkipsEarlierLargePayloadBodies()
     {
         const int payloadBytes = 256 * 1024;

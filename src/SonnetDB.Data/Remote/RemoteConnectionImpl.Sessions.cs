@@ -1,8 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using SonnetDB.Data.Internal;
-using SonnetDB.Sql;
-using SonnetDB.Sql.Ast;
 
 namespace SonnetDB.Data.Remote;
 
@@ -13,13 +11,6 @@ internal sealed partial class RemoteConnectionImpl
     private static readonly TimeSpan ConnectionSessionGateWait = TimeSpan.FromSeconds(30);
     private readonly SemaphoreSlim _connectionSessionGate = new(1, 1);
     private string? _connectionSessionId;
-
-    private async Task EnsureConnectionSessionForSqlAsync(string sql, CancellationToken cancellationToken)
-    {
-        if (_connectionSessionId is not null || !RequiresConnectionSession(sql))
-            return;
-        await EnsureConnectionSessionAsync(cancellationToken).ConfigureAwait(false);
-    }
 
     private async Task EnsureConnectionSessionAsync(CancellationToken cancellationToken)
     {
@@ -106,19 +97,5 @@ internal sealed partial class RemoteConnectionImpl
         string? id = _connectionSessionId;
         if (id is not null)
             request.Headers.TryAddWithoutValidation(ConnectionSessionHeader, id);
-    }
-
-    private static bool RequiresConnectionSession(string sql)
-    {
-        try
-        {
-            return SqlParser.ParseScript(sql).Any(static statement => statement is
-                CreateTableStatement { IsTemporary: true }
-                or CreateTableAsStatement { IsTemporary: true });
-        }
-        catch (SqlParseException)
-        {
-            return false;
-        }
     }
 }

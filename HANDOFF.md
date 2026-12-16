@@ -5,6 +5,14 @@
 - Release 构建 0 警告错误，Core 905/905、Server 92/92，14 文件定向格式检查 PASS（工作区加载警告），新增处理器掩码后基准项目 3 文件格式再验 PASS。证据 `artifacts/window-deep-1216/` 有 TRX、comparison.csv、matrix.json、runs-01 至 runs-05。399 次受管进程调用全部回收，386 次基准临时库清理 PASS。11 份对照构建文件已逐个核验并清理。没有独占进程。
 - 已确认发布门竞争及 GC 重叠，完整根因 UNKNOWN。双读者连续写 P95 为 14/16 项不升，固定到达写入计划至完成为 15/16 项不升，仍有查询、P99 与维护负载反例，全面无回退 FAIL。默认路径需在下一次发布前隔离复核，实验选项继续关闭。优先在独占环境采集调度及 I/O 事件，排查持续反例。完整 CI、NativeAOT、生产、固定硬件、长稳均 NOT_RUN。
 
+## 2026-12-16（Asia/Shanghai）main 遥测历史批拉与远程写入
+
+- 起点 `0a19cbba`，并行时序工作期间 HEAD 变为 `391f6ee1`。开发和复测阶段未提交或推送；本提交只纳入本节的遥测积压代码、测试、基准和文档，未发包、部署、访问现场、操作业务队列或修改 IoTSharp。保留两个子模块及其他窗口工作，基准 Program 只增加 `--telemetry-backlog` 分支。
+- SonnetMqStore 增加有界冷读、逐主题续读位置、有序去重前缀清理和段定位优化。ADO 同步与异步共用脚本解析，SqlParser 增加重载，INSERT 复用既有类型摘要。复测方法、5.2.0 客户端边界和异常见[遥测积压回环基准](docs/benchmarks/telemetry-backlog.md)。两组各 48 批合计单行 3,551 → 4,207 条/s，独立设备分组 11,511 → 13,709 条/s。每批 640 台设备重测只有 3,451 条/s，现场持续 4,000 条/s 尚未验收。
+- Release 定向 Core 235/235、Server 145/145 PASS。10 个 C# 文件 format 首次换行 FAIL，修正后 PASS，伴工作区加载警告。联合构建 PID 57868 超时 UNKNOWN，随后拆分构建及测试通过。640 台初试替换 schema 被拒 FAIL，重建隔离库通过，原因未明。非全量 CI，独立包、NativeAOT、固定硬件、长稳与现场 NOT_RUN。下一步由应用侧核对每批设备数、字段类型和失败位点映射，再用独立进程和代表性数据联调。
+- `artifacts/telemetry-01a27ac1/` 保留 local-runs.json、两份 TRX、扫描和哈希收据。受管 dotnet 进程树全部回收，测试 PID 60484 / 10344，最终格式 59052。探针临时库按归属清理，四套对照临时目录的 300 个文件核对 SHA-256 后清理，无常驻服务。
+- 本次提交前在最终暂存树重新执行 `dotnet restore SonnetDB.slnx`、规定的 `dotnet format ... --verify-no-changes`（工作区加载警告、无格式违规）、Core `SonnetMqStoreTests` 55/55 及 Server `RemoteAdoEndToEndTests` 72/72，均 PASS。完整 CI、独立包、NativeAOT、固定硬件、长稳与现场仍为 NOT_RUN；此前联合构建超时保持 UNKNOWN。本次仅推送跟踪的 GitHub `origin/main`；已分叉的 `gitee/main` 不自动整合或推送。
+
 ## 2026-12-16（Asia/Shanghai）main 窗口提交与配对复测
 
 - 窗口批次已提交并推送 `391f6ee18b8c967f0b0bbfe7149179e474dc49ab`，GitHub main 已独立读回。共享目录全量格式检查因并行 TelemetrySqlProbe.cs 行尾 FAIL，未碰并行改动。在精确待提交树 `9fc19c1b4a3b8605968e1eb4d9b31f878ef5e377` 和对应子模块上全解决方案还原、规定格式检查 PASS，有工作区加载警告。未发包或部署。

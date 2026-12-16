@@ -1214,7 +1214,7 @@ public sealed partial class SonnetMqStore : IDisposable
         string consumerGroup,
         IReadOnlyList<SonnetMqMessage> messages)
     {
-        if (messages.Count == 0)
+        if (messages.Count == 0 || !state.HasDeliveryAttempts(consumerGroup))
             return messages;
 
         SonnetMqMessage[] result = new SonnetMqMessage[messages.Count];
@@ -1310,6 +1310,7 @@ public sealed partial class SonnetMqStore : IDisposable
         long next = effectiveOffset;
         int segmentIndex = FindSegmentIndex(state, anchor.SegmentBaseOffset);
         long position = anchor.FilePosition;
+        using var window = maxCount >= 8 ? new ColdReadWindow() : null;
 
         while (results.Count < maxCount && next < state.NextOffset)
         {
@@ -1327,6 +1328,7 @@ public sealed partial class SonnetMqStore : IDisposable
             var segment = state.Segments[segmentIndex];
             SafeFileHandle handle = _handleCache.Acquire(segment.Path);
             long length = RandomAccess.GetLength(handle);
+            window?.Reset();
 
             bool advancedSegment = false;
             while (results.Count < maxCount && position < length)
@@ -1338,7 +1340,8 @@ public sealed partial class SonnetMqStore : IDisposable
                     next,
                     state.HotTailStartOffset,
                     out var record,
-                    out long nextPosition))
+                    out long nextPosition,
+                    window))
                     break;
                 position = nextPosition;
 
@@ -1361,6 +1364,8 @@ public sealed partial class SonnetMqStore : IDisposable
                     record.Headers,
                     record.Payload));
                 next = record.Offset + 1;
+                if (results.Count == maxCount && !state.IsHot(next))
+                    state.RememberColdPosition(next, segment.BaseOffset, position);
             }
 
             if (advancedSegment)
@@ -1376,12 +1381,58 @@ public sealed partial class SonnetMqStore : IDisposable
 
     private static int FindSegmentIndex(TopicState state, long baseOffset)
     {
-        for (int i = 0; i < state.Segments.Count; i++)
+        int left = 0, right = state.Segments.Count - 1;
+        while (left <= right)
         {
-            if (state.Segments[i].BaseOffset == baseOffset)
-                return i;
+            int mid = left + ((right - left) / 2);
+            long candidate = state.Segments[mid].BaseOffset;
+            if (candidate == baseOffset)
+                return mid;
+            if (candidate < baseOffset)
+                left = mid + 1;
+            else
+                right = mid - 1;
         }
         return -1;
+    }
+
+    // 每次批拉至多借用一个 64 KiB 窗口，跨段失效。只有实际命中需要返回的消息才启动预读。
+    private sealed class ColdReadWindow : IDisposable
+    {
+        private const int Capacity = 64 * 1024;
+        private byte[]? _buffer;
+        private long _start;
+        private int _count;
+
+        public void Reset() => _count = 0;
+
+        public ReadOnlySpan<byte> Slice(long position, int size)
+        {
+            long index = position - _start;
+            return index >= 0 && index <= _count - size
+                ? _buffer.AsSpan((int)index, size) : default;
+        }
+
+        public ReadOnlySpan<byte> ReadBody(SafeFileHandle handle, long position, int size, long length)
+        {
+            if (size > Capacity)
+                return default;
+            var cached = Slice(position, size);
+            if (cached.Length == size)
+                return cached;
+
+            _buffer ??= ArrayPool<byte>.Shared.Rent(Capacity);
+            _start = position;
+            _count = (int)Math.Min(Capacity, length - position);
+            ReadExactAt(handle, _buffer.AsSpan(0, _count), position);
+            return _buffer.AsSpan(0, size);
+        }
+
+        public void Dispose()
+        {
+            if (_buffer is not null)
+                ArrayPool<byte>.Shared.Return(_buffer);
+        }
     }
 
     /// <summary>
@@ -1394,7 +1445,8 @@ public sealed partial class SonnetMqStore : IDisposable
         long materializeFromOffset,
         long materializeBeforeOffset,
         out ColdRecord record,
-        out long nextPosition)
+        out long nextPosition,
+        ColdReadWindow? window = null)
     {
         record = default;
         nextPosition = position;
@@ -1402,7 +1454,10 @@ public sealed partial class SonnetMqStore : IDisposable
             return false;
 
         Span<byte> header = stackalloc byte[HeaderSize];
-        if (RandomAccess.Read(handle, header, position) != HeaderSize)
+        var cachedHeader = window is null ? default : window.Slice(position, HeaderSize);
+        if (!cachedHeader.IsEmpty)
+            cachedHeader.CopyTo(header);
+        else if (RandomAccess.Read(handle, header, position) != HeaderSize)
             return false;
 
         uint magic = BinaryPrimitives.ReadUInt32LittleEndian(header);
@@ -1443,6 +1498,18 @@ public sealed partial class SonnetMqStore : IDisposable
         }
 
         // 跳过 topic，读 meta + payload。
+        if (window is not null && metaLength + payloadLength > 0)
+        {
+            var body = window.ReadBody(handle, bodyPosition + topicLength, metaLength + payloadLength, length);
+            if (!body.IsEmpty)
+            {
+                IReadOnlyDictionary<string, string> decoded = metaLength == 0 ? EmptyHeaders.Instance : DecodeHeaders(body[..metaLength]);
+                record = new ColdRecord(type, offsetOrNext, ticks, decoded, body[metaLength..].ToArray());
+                Interlocked.Add(ref _coldPayloadBytesRead, payloadLength);
+                return true;
+            }
+        }
+
         var headers = EmptyHeaders.Instance as IReadOnlyDictionary<string, string>;
         if (metaLength > 0)
         {
@@ -1602,17 +1669,23 @@ public sealed partial class SonnetMqStore : IDisposable
         state.Writer!.Flush(flushToDisk: true);
         SonnetDB.Wal.DirectoryFsync.FlushRequired(TopicDirectory(state.Topic));
 
-        for (int i = state.Segments.Count - 2; i >= 0; i--)
+        int firstKept = FindSegmentIndexAtCutoff(state);
+        for (int i = firstKept - 1; i >= 0; i--)
         {
             var segment = state.Segments[i];
-            if (NextSegmentBaseOffset(state, segment) > state.TrimmedBeforeOffset)
-                continue;
-
             _handleCache.Invalidate(segment.Path);
             try { File.Delete(segment.Path); } catch (IOException) { continue; }
             state.Segments.RemoveAt(i);
             state.RemoveSegmentIndexEntries(segment.BaseOffset);
         }
+    }
+
+    private static int FindSegmentIndexAtCutoff(TopicState state)
+    {
+        int index = 1;
+        while (index + 1 < state.Segments.Count && state.Segments[index + 1].BaseOffset <= state.TrimmedBeforeOffset)
+            index++;
+        return index;
     }
 
     private TopicState GetOrCreateTopic(string topic)
@@ -2003,6 +2076,8 @@ public sealed partial class SonnetMqStore : IDisposable
 
         private readonly Dictionary<string, long> _messageIds = new(StringComparer.Ordinal);
         private readonly Queue<(string MessageId, long Offset)> _messageIdOrder = new();
+        private bool _messageIdsOutOfOrder;
+        private OffsetIndexEntry? _nextColdPosition;
 
         private readonly Dictionary<string, GroupDeliveryAttempts> _deliveryAttempts = new(StringComparer.Ordinal);
         private long _deadLetterCount;
@@ -2085,6 +2160,8 @@ public sealed partial class SonnetMqStore : IDisposable
 
         private void RegisterMessageId(string messageId, long offset, int messageIdWindow)
         {
+            // 追加和重放均在更新 NextOffset 之前登记。混合日志出现倒序时沿用全量核对。
+            _messageIdsOutOfOrder |= offset < NextOffset;
             _messageIds[messageId] = offset;
             _messageIdOrder.Enqueue((messageId, offset));
             while (_messageIdOrder.Count > messageIdWindow)
@@ -2100,6 +2177,17 @@ public sealed partial class SonnetMqStore : IDisposable
         {
             if (_messageIdOrder.Count == 0)
                 return;
+
+            if (!_messageIdsOutOfOrder)
+            {
+                while (_messageIdOrder.TryPeek(out var entry) && entry.Offset < beforeOffset)
+                {
+                    _messageIdOrder.Dequeue();
+                    if (_messageIds.TryGetValue(entry.MessageId, out long current) && current == entry.Offset)
+                        _messageIds.Remove(entry.MessageId);
+                }
+                return;
+            }
 
             // Rebuild rather than assuming queue ordering: replay can combine legacy and
             // segmented logs, so retain every queue entry at or after the cutoff first.
@@ -2201,7 +2289,15 @@ public sealed partial class SonnetMqStore : IDisposable
 
         /// <summary>段被物理删除后清理其全部位置索引锚点（其 offset 均已 &lt; TrimmedBeforeOffset，不再可达）。</summary>
         public void RemoveSegmentIndexEntries(long segmentBaseOffset)
-            => _offsetIndex.RemoveAll(e => e.SegmentBaseOffset == segmentBaseOffset);
+        {
+            if (_nextColdPosition?.SegmentBaseOffset == segmentBaseOffset)
+                _nextColdPosition = null;
+            _offsetIndex.RemoveAll(e => e.SegmentBaseOffset == segmentBaseOffset);
+        }
+
+        // 每个主题只记最后一次批拉的下一字节位置。无消费组状态，不参与确认或持久化。
+        public void RememberColdPosition(long offset, long segment, long position)
+            => _nextColdPosition = new OffsetIndexEntry(offset, segment, position);
 
         /// <summary>目标 offset 是否命中常驻热尾（无需冷读）。</summary>
         public bool IsHot(long offset) => HotMessageCount > 0 && offset >= HotTailStartOffset;
@@ -2226,6 +2322,11 @@ public sealed partial class SonnetMqStore : IDisposable
         /// <summary>取不晚于目标的最近锚点。目标早于全部保留锚点时，从首个锚点开始。</summary>
         public bool TryGetColdAnchor(long targetOffset, out OffsetIndexEntry anchor)
         {
+            if (_nextColdPosition is { } cursor && cursor.Offset == targetOffset)
+            {
+                anchor = cursor;
+                return true;
+            }
             anchor = default;
             int left = 0;
             int right = _offsetIndex.Count - 1;
@@ -2281,6 +2382,8 @@ public sealed partial class SonnetMqStore : IDisposable
             if (attempts.Count == 0)
                 _deliveryAttempts.Remove(consumerGroup);
         }
+
+        public bool HasDeliveryAttempts(string consumerGroup) => _deliveryAttempts.ContainsKey(consumerGroup);
 
         public int GetDeliveryAttempt(string consumerGroup, long offset)
             => _deliveryAttempts.TryGetValue(consumerGroup, out var attempts)

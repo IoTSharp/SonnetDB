@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### 历史消息批拉与远程遥测脚本
+
+- SonnetMQ 历史批拉按需使用 64 KiB 顺序读窗口，连续批次复用下一条位置。有序的去重记录按过期前缀裁剪。日志格式、持久化与累计确认规则不变。
+- 远程 ADO 将脚本切分和临时表识别共用一次解析。新增返回词法序列的 `SqlParser.ParseScript` 重载，复用 INSERT 类型的结构指纹。新增[本机遥测回环基准](docs/benchmarks/telemetry-backlog.md)。
+
 ### 消息恢复与回执核对
 
 - [SonnetMQ](docs/mq-high-level-client.md) 支持按消息 ID 查询保留窗口内的发布位点和正文摘要。修复客户端混批去重位点校验、预取取消与拒绝后的重读、消费组跨段裁剪恢复。死信按原主题、组和位点去重，原消息标识保存在 `x-original-message-id`。复用现有日志布局。

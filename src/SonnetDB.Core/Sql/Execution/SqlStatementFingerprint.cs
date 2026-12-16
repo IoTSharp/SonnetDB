@@ -7,12 +7,21 @@ namespace SonnetDB.Sql.Execution;
 /// <summary>生成不含参数值和行内容的 SQL 结构 fingerprint。</summary>
 internal static class SqlStatementFingerprint
 {
+    // 普通 INSERT 走 AppendStatement 的默认分支，指纹只含语句类型。复用同一生成路径，
+    // 不缓存 AST、SQL 文本或参数值。
+    private static string? _insertFingerprint;
+
     internal static string Create(SqlStatement statement)
     {
         ArgumentNullException.ThrowIfNull(statement);
+        if (statement is InsertStatement && Volatile.Read(ref _insertFingerprint) is { } fingerprint)
+            return fingerprint;
         var builder = new StringBuilder(256);
         AppendStatement(builder, statement);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+        string result = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+        if (statement is InsertStatement)
+            Volatile.Write(ref _insertFingerprint, result);
+        return result;
     }
 
     /// <summary>

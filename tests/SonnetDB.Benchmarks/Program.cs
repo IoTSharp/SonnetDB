@@ -19,6 +19,12 @@ if (args is ["--receipt-load", ..])
     return;
 }
 
+if (args is ["--telemetry-backlog", ..])
+{
+    await TelemetryBacklogProbe.RunAsync(args);
+    return;
+}
+
 if (args.Contains("--kv-lsm-capacity", StringComparer.Ordinal))
 {
     using var cancellation = new CancellationTokenSource();
