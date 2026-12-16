@@ -18,12 +18,30 @@ internal sealed class TimeSeriesOperationTiming : IDisposable
 
     internal static TimeSeriesOperationTiming? Current => _current;
     internal long WriteEntryTicks;
+    internal long CaptureTicks;
+    internal long SchemaTicks;
+    internal long CatalogTicks;
+    internal long PreflightTicks;
+    internal long PreflightEntryTicks;
+    internal long WalAppendTicks;
+    internal long PublishTicks;
+    internal long WalFlushTicks;
+    internal long WalWaitTicks;
+    internal long BackpressureTicks;
+    internal int Rolls;
     internal long PublicationEntryTicks;
     internal long LeaseTicks;
     internal int LeaseCount;
 
     internal static long Start(TimeSeriesOperationTiming? timing)
         => timing is null ? 0 : Stopwatch.GetTimestamp();
+
+    internal void Mark(ref long total, ref long start)
+    {
+        long now = Stopwatch.GetTimestamp();
+        total += now - start;
+        start = now;
+    }
 
     internal readonly struct PointLeaseScope(TimeSeriesOperationTiming? timing) : IDisposable
     {

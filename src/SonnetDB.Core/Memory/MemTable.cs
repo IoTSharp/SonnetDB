@@ -138,8 +138,8 @@ public sealed class MemTable
             foreach (var (fieldName, value) in fields)
             {
                 ArgumentNullException.ThrowIfNull(fieldName);
-                var existing = TryGet(new SeriesFieldKey(seriesId, fieldName));
-                if (existing is not null && existing.FieldType != value.Type)
+                if (_series.TryGetValue(new SeriesFieldKey(seriesId, fieldName), out var existing)
+                    && existing.FieldType != value.Type)
                     throw new InvalidOperationException(
                         $"FieldType mismatch for key '{seriesId}:{fieldName}': existing={existing.FieldType}, new={value.Type}.");
             }
@@ -174,9 +174,16 @@ public sealed class MemTable
     /// <param name="key">要查找的 (SeriesId, FieldName) 复合键。</param>
     /// <returns>对应的 <see cref="MemTableSeries"/>，未命中返回 null。</returns>
     public MemTableSeries? TryGet(in SeriesFieldKey key)
+        => TryGet(in key, null);
+
+    internal MemTableSeries? TryGet(in SeriesFieldKey key, TimeSeriesOperationTiming? timing)
     {
+        long entry = TimeSeriesOperationTiming.Start(timing);
         lock (_publicationSync)
+        {
+            timing?.Mark(ref timing.PreflightEntryTicks, ref entry);
             return _series.TryGetValue(key, out var bucket) ? bucket : null;
+        }
     }
 
     /// <summary>

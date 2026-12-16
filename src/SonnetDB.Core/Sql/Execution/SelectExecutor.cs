@@ -122,11 +122,12 @@ internal static partial class SelectExecutor
             return streamedResult;
         }
 
+        bool merged = false;
         SelectExecutionResult result = hasAggregate
             ? ExecuteAggregate(tsdb, schema, classified, matchedSeries, where, groupByTime)
-            : ExecuteRaw(tsdb, schema, classified, matchedSeries, where);
+            : ExecuteRaw(tsdb, schema, classified, matchedSeries, where, orderBy, out merged);
 
-        return ApplyOrderByAndPagination(result, orderBy, statement.Pagination);
+        return ApplyOrderByAndPagination(result, merged ? null : orderBy, statement.Pagination);
     }
 
     internal static void ValidateMeasurementAggregateClauses(
@@ -1380,8 +1381,11 @@ internal static partial class SelectExecutor
         MeasurementSchema schema,
         IReadOnlyList<Projection> projections,
         IReadOnlyList<SeriesEntry> matchedSeries,
-        WhereClause where)
+        WhereClause where,
+        OrderBySpec? orderBy,
+        out bool merged)
     {
+        merged = false;
         // 预先为每个窗口投影构造 evaluator（只构造一次：参数校验在此完成）。
         var windowEvaluators = new IWindowEvaluator?[projections.Count];
         bool hasWindow = false;
@@ -1421,10 +1425,11 @@ internal static partial class SelectExecutor
 
         // 单字段的点流已按时间排列，无需再建时间戳并集和逐点查找表。
         // 标量和自定义函数仍在释放读取租约后求值。
-        bool singleFieldCandidate = hasWindow && where.Residual is null && fieldCols.Count == 1
+        bool orderedSingleField = hasWindow && where.Residual is null && fieldCols.Count == 1
             && where.GeoFilters.Count == 0 && parallelFallbackReason is null
-            && SqlQueryResources.Current?.Options.EnableSingleFieldWindowStreaming == true
             && !HasProjectionKind(projections, ProjectionKind.Scalar);
+        bool singleFieldCandidate = orderedSingleField
+            && SqlQueryResources.Current?.Options.EnableSingleFieldWindowStreaming == true;
         bool useStreamingWindowPath = where.Residual is null
             && CanUseStreamingWindowPath(windowEvaluators, singleFieldCandidate);
         bool streamSingleField = singleFieldCandidate && useStreamingWindowPath;
@@ -1487,6 +1492,13 @@ internal static partial class SelectExecutor
             "measurement_scan",
             estimatedRows,
             parallelFallbackReason);
+        // 通用执行器的 SortedSet 与单字段点流均提供有序且无重复的序列。
+        if (orderedSingleField && orderBy is not null
+            && TryMergeWindowSeries(perSeries, projections, orderBy, out var ordered))
+        {
+            merged = true;
+            return new SelectExecutionResult(projections.Select(p => p.ColumnName).ToList(), ordered);
+        }
         if (streamSingleField && perSeries.Count == 1)
         {
             SqlExecutor.ThrowIfCancellationRequested();
@@ -1501,6 +1513,71 @@ internal static partial class SelectExecutor
 
         var columnNames = projections.Select(p => p.ColumnName).ToList();
         return new SelectExecutionResult(columnNames, rows);
+    }
+
+    // 每个单字段点流的时间戳严格递增，按原序列下标决胜，与原拼接后的稳定排序相同。
+    private static bool TryMergeWindowSeries(
+        IReadOnlyList<IReadOnlyList<IReadOnlyList<object?>>> series,
+        IReadOnlyList<Projection> projections,
+        OrderBySpec orderBy,
+        out IReadOnlyList<IReadOnlyList<object?>> rows)
+    {
+        rows = [];
+        if (series.Count is 0 or > MaxOrderedPointCursors
+            || orderBy.Expression is not IdentifierExpression identifier || !IsTimePseudoColumn(identifier)
+            || SqlQueryResources.Current is not { } resources
+            || resources.Options.BlockingOperatorMemoryLimitBytes.HasValue || resources.Options.SortSpillMaxBytes.HasValue)
+            return false;
+        int time = 0;
+        while (time < projections.Count && projections[time].ColumnName != "time")
+            time++;
+        if (time == projections.Count || projections[time].Kind != ProjectionKind.Time)
+            return false;
+
+        bool descending = orderBy.Direction == SortDirection.Descending;
+        if (series.Count == 1 && !descending)
+        {
+            resources.ThrowIfCancellationRequested();
+            rows = series[0];
+            return true;
+        }
+
+        // 与常规路径一样物化最终行引用。临时队列和游标独立计费，预算不足时走原排序器。
+        using var reservation = resources.CreateReservation();
+        if (!reservation.TryReserve(512 + 64L * series.Count))
+            return false;
+        var comparer = SqlExecutionTelemetry.IsEnabled ? new RawRowPriorityComparer() : null;
+        var queue = new PriorityQueue<(int Series, int Index), (long SortTimestamp, int SeriesIndex)>(series.Count, comparer);
+        var direction = descending ? QueryDirection.Descending : QueryDirection.Ascending;
+        int total = 0;
+        for (int i = 0; i < series.Count; i++)
+        {
+            int count = series[i].Count;
+            total = checked(total + count);
+            if (count != 0)
+                Enqueue(i, descending ? count - 1 : 0);
+        }
+
+        var result = new IReadOnlyList<object?>[total];
+        for (int i = 0; i < total; i++)
+        {
+            resources.ThrowIfCancellationRequested();
+            var (source, index) = queue.Dequeue();
+            result[i] = series[source][index];
+            int next = index + (descending ? -1 : 1);
+            if ((uint)next < (uint)series[source].Count)
+                Enqueue(source, next);
+        }
+        if (comparer is not null)
+            SqlExecutionTelemetry.RecordSortComparisons(comparer.Comparisons);
+        rows = result;
+        return true;
+
+        void Enqueue(int source, int index)
+        {
+            long timestamp = RequireOrderByTimestamp(series[source][index][time]);
+            queue.Enqueue((source, index), RawRowPriority(timestamp, source, direction));
+        }
     }
 
     private static void RecordEstimatedRows(Tsdb tsdb, SelectStatement statement)

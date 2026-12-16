@@ -71,6 +71,27 @@ public readonly struct SeriesKey : IEquatable<SeriesKey>
         if (tags.Count == 0)
             return measurement;
 
+        // 常见的单标签快照无需排序，仍使用与多标签相同的分隔符和原始拼写。
+        if (tags.Count == 1 && tags.GetType() == typeof(Dictionary<string, string>))
+        {
+            using var cursor = ((Dictionary<string, string>)tags).GetEnumerator();
+            if (cursor.MoveNext())
+            {
+                var (key, value) = cursor.Current;
+                return string.Create(measurement.Length + key.Length + value.Length + 2,
+                    (measurement, key, value), static (span, state) =>
+                    {
+                        state.measurement.AsSpan().CopyTo(span);
+                        int offset = state.measurement.Length;
+                        span[offset++] = ',';
+                        state.key.AsSpan().CopyTo(span[offset..]);
+                        offset += state.key.Length;
+                        span[offset++] = '=';
+                        state.value.AsSpan().CopyTo(span[offset..]);
+                    });
+            }
+        }
+
         var sortedKeys = new string[tags.Count];
         var i = 0;
         foreach (var key in tags.Keys)

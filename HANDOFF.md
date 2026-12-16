@@ -1,3 +1,16 @@
+## 2026-12-16（Asia/Shanghai）main 混合读写深度复测
+
+- 本轮基于 `main@391f6ee18b8c967f0b0bbfe7149179e474dc49ab` 及共享工作树。用户随后授权提交本批时序代码并推送 GitHub main。提交前按独立索引导出精确快照，运行全解决方案还原和格式检查。保留 MQ、SQL 解析、远程 ADO、遥测基准、两个子模块及共享文档中对应段落。未发布、部署或操作业务数据。
+- [写入分段及复测](docs/benchmarks/window-workload.md) 补足 WAL 前预检入锁和阶段采样。追加型有序桶锁外复制、稳定 schema 及单标签快速处理、消除 WAL 临时委托，单字段窗口共用有界归并。实验窗口仍默认关闭。最终 Core 模块 `fdf9171a-d8f0-43e8-a4e0-730ad472b14a`。参考模块包含本轮诊断和此前并行改动。
+- Release 构建 0 警告错误，Core 905/905、Server 92/92，14 文件定向格式检查 PASS（工作区加载警告），新增处理器掩码后基准项目 3 文件格式再验 PASS。证据 `artifacts/window-deep-1216/` 有 TRX、comparison.csv、matrix.json、runs-01 至 runs-05。399 次受管进程调用全部回收，386 次基准临时库清理 PASS。11 份对照构建文件已逐个核验并清理。没有独占进程。
+- 已确认发布门竞争及 GC 重叠，完整根因 UNKNOWN。双读者连续写 P95 为 14/16 项不升，固定到达写入计划至完成为 15/16 项不升，仍有查询、P99 与维护负载反例，全面无回退 FAIL。默认路径需在下一次发布前隔离复核，实验选项继续关闭。优先在独占环境采集调度及 I/O 事件，排查持续反例。完整 CI、NativeAOT、生产、固定硬件、长稳均 NOT_RUN。
+
+## 2026-12-16（Asia/Shanghai）main 窗口提交与配对复测
+
+- 窗口批次已提交并推送 `391f6ee18b8c967f0b0bbfe7149179e474dc49ab`，GitHub main 已独立读回。共享目录全量格式检查因并行 TelemetrySqlProbe.cs 行尾 FAIL，未碰并行改动。在精确待提交树 `9fc19c1b4a3b8605968e1eb4d9b31f878ef5e377` 和对应子模块上全解决方案还原、规定格式检查 PASS，有工作区加载警告。未发包或部署。
+- 推送后本地新增 [同步配对复测](docs/benchmarks/window-workload.md)，包含双方预热、相反次序、同路径对照、非规则值、定间隔及起跑偏差。两份基准文件构建、定向格式 PASS。16 进程 6,142/6,144 次实际重叠。不规则定间隔写仍偏慢，尾延迟验收 FAIL。未采纳相邻装箱复用试验，未再改产品源码。后续需在独立负载机跟踪线程调度和 WAL 耗时，逐项检查非目标负载。
+- 证据 `artifacts/window-01a27a7c/paired-runs.json`。首次配对小试失败后修正缓存预热计量及取消异常处理，误用试验 DLL 的 p-control、p-irregular 已排除，正式证据使用 confirmed-control、confirmed-irregular。89 次受管调用均已回收。保留其他任务的遥测、MQ、SQL、远程连接及子模块改动。新基准和本条交接仅在本地。
+
 ## 2026-12-16（Asia/Shanghai）main 窗口与并发写入退化排查
 
 - 基线 `main@0a19cbba9339fcf32dddfa9d434da3b82f363335`。用户随后授权提交这批代码、推送 GitHub main 并继续解决退化，要求保留所有功能和其他负载性能。保留两个原有子模块差异及并行的 Telemetry 基准、项目引用和入口。本任务在基准 Program 中仅新增 `--window-concurrent`。未发包、部署或改生产。

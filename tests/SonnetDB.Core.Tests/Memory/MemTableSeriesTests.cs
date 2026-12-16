@@ -1,6 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using SonnetDB.Engine;
 using SonnetDB.Memory;
 using SonnetDB.Model;
 using SonnetDB.Storage.Format;
@@ -15,6 +16,32 @@ public sealed class MemTableSeriesTests
 {
     private static SeriesFieldKey MakeKey(string field = "v") =>
         new(0xABCD_1234_5678_0001UL, field);
+
+    /// <summary>扩容、重复写和乱序追加不能修改已交出的切片，未发布的容量不得计入结果。</summary>
+    [Theory]
+    [InlineData(DuplicateTimestampPolicy.KeepAll, 6, 40)]
+    [InlineData(DuplicateTimestampPolicy.KeepFirst, 5, 4)]
+    [InlineData(DuplicateTimestampPolicy.KeepLast, 5, 40)]
+    public void PublishedPrefix_IsolatedFromGrowthAndOverwrite(DuplicateTimestampPolicy policy, int count, long latest)
+    {
+        var series = new MemTableSeries(MakeKey(), FieldType.Int64, duplicateTimestampPolicy: policy);
+        void Add(long t, long v) => series.Append(t, FieldValue.FromLong(v));
+        Add(1, 1);
+        Add(2, 2);
+        Add(3, 3);
+        Add(4, 4);
+        var old = series.SnapshotForPointStream(1, 4, out var rental);
+        Assert.Null(rental);
+        Add(4, 40);
+        Add(0, -1);
+        Assert.Equal(4, old.Length);
+        Assert.Equal(4L, old.Span[^1].Value.AsLong());
+        Assert.Equal(count, series.Snapshot().Length);
+        Assert.Equal(count, series.CountRange(0, 4));
+        Assert.True(series.TryGetLatest(0, 4, out var last));
+        Assert.Equal(latest, last.Value.AsLong());
+        Assert.Equal(-1, series.Snapshot().Span[0].Value.AsLong());
+    }
 
     /// <summary>估算包括两端重复点，快照发布、乱序追加及越界不改变计数语义。</summary>
     [Fact]

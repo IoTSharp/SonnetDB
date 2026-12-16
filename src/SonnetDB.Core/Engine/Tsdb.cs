@@ -1400,8 +1400,7 @@ public sealed partial class Tsdb : IDisposable
         lock (_schemaSync)
             lock (_writeSync)
             {
-                if (timing is not null)
-                    timing.WriteEntryTicks += Stopwatch.GetTimestamp() - entry;
+                timing?.Mark(ref timing.WriteEntryTicks, ref entry);
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (!hasBatchWriteAdmission)
                 {
@@ -1418,7 +1417,9 @@ public sealed partial class Tsdb : IDisposable
                         cancellationToken.ThrowIfCancellationRequested();
                         captured[i] = chunk[i] is null ? null! : SnapshotAtomicPointInput(chunk[i], cancellationToken);
                     }
+                    timing?.Mark(ref timing.CaptureTicks, ref entry);
                     schemaPlan = PlanMeasurementSchemasLocked(captured, exactNames);
+                    timing?.Mark(ref timing.SchemaTicks, ref entry);
                 }
                 catch (Exception ex) when (reportSinglePointRejection && chunk.Length == 1 &&
                     ex is ArgumentException or (InvalidOperationException and not TimeSeriesWriteRecoveryRequiredException and not ObjectDisposedException))
@@ -1450,22 +1451,31 @@ public sealed partial class Tsdb : IDisposable
                     {
                         var normalized = normalizedPoints[i];
                         if (normalized is not null)
-                            WritePointLocked(NormalizePointAgainstCurrentSchemaLocked(normalized), cancellationToken);
+                        {
+                            // 本批创建、扩列或提升时保留最终 schema 复核，否则点已经完成归一化。
+                            if (schemaPlan.ChangedSchemas.Count != 0)
+                                normalized = NormalizePointAgainstCurrentSchemaLocked(normalized);
+                            WritePointLocked(normalized, cancellationToken, timing: timing);
+                        }
                     }
 
                     hardCapFlush = FlushForHardCapIfNeededLocked(
                         permitFaultedBatchAdmission: hasBatchWriteAdmission);
                 }
 
+                entry = TimeSeriesOperationTiming.Start(timing);
                 if (_options.SyncWalOnEveryWrite && written > 0)
                     walSync = _walGroupCommit.Prepare(_walSet!);
                 else if (written > 0)
                     FlushWalToOsIfEnabledLocked();
+                timing?.Mark(ref timing.WalFlushTicks, ref entry);
             }
 
         walSync.Wait();
+        timing?.Mark(ref timing.WalWaitTicks, ref entry);
 
         ApplyFlushBackpressure(hardCapFlush?.Completion.Task);
+        timing?.Mark(ref timing.BackpressureTicks, ref entry);
 
         if (written > 0)
         {
@@ -2633,12 +2643,15 @@ public sealed partial class Tsdb : IDisposable
     internal Action? _kvCleanupFaultHook;
 
     private void WritePointLocked(Point point, CancellationToken cancellationToken = default,
-        SqlMeasurementInsertTiming? insertTiming = null)
+        SqlMeasurementInsertTiming? insertTiming = null, TimeSeriesOperationTiming? timing = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        long phase = TimeSeriesOperationTiming.Start(timing);
         var entry = Catalog.GetOrAdd(point);
         EnsureNoFieldReplacementConflict(point, entry.Id);
-        ValidateAtomicPointMemoryTypes(point, entry.Id);
+        timing?.Mark(ref timing.CatalogTicks, ref phase);
+        ValidateAtomicPointMemoryTypes(point, entry.Id, timing);
+        timing?.Mark(ref timing.PreflightTicks, ref phase);
 
         long appendStarted = SqlMeasurementInsertTiming.Start(insertTiming);
         // 若是本进程首次写入该 series，向 WAL 追加 CreateSeries 记录
@@ -2651,6 +2664,7 @@ public sealed partial class Tsdb : IDisposable
 
         BeforeAtomicPointAppendTestHook?.Invoke();
         long pointLsn = _walSet!.AppendAtomicPoint(entry.Id, point.Timestamp, point.Fields, cancellationToken);
+        timing?.Mark(ref timing.WalAppendTicks, ref phase);
         if (insertTiming is not null)
             SqlMeasurementInsertTiming.AddElapsed(ref insertTiming.WalAppendTicks, appendStarted);
         // WAL 首字节之后不再观察取消；该 Point 以同一 LSN 发布全部字段。
@@ -2658,6 +2672,7 @@ public sealed partial class Tsdb : IDisposable
         try
         {
             MemTable.AppendAtomicPoint(entry.Id, point.Timestamp, point.Fields, pointLsn);
+            timing?.Mark(ref timing.PublishTicks, ref phase);
         }
         catch (Exception ex)
         {
@@ -2712,11 +2727,11 @@ public sealed partial class Tsdb : IDisposable
         return Point.Create(point.Measurement, point.Timestamp, tags, fields);
     }
 
-    private void ValidateAtomicPointMemoryTypes(Point point, ulong seriesId)
+    private void ValidateAtomicPointMemoryTypes(Point point, ulong seriesId, TimeSeriesOperationTiming? timing = null)
     {
         foreach (var (fieldName, value) in point.Fields)
         {
-            var existing = MemTable.TryGet(new SeriesFieldKey(seriesId, fieldName));
+            var existing = MemTable.TryGet(new SeriesFieldKey(seriesId, fieldName), timing);
             if (existing is not null && existing.FieldType != value.Type)
                 throw new InvalidOperationException(
                     $"FieldType mismatch for key '{seriesId}:{fieldName}': existing={existing.FieldType}, new={value.Type}.");
@@ -3041,6 +3056,14 @@ public sealed partial class Tsdb : IDisposable
     {
         try
         {
+            // 只处理已捕获且精确匹配的列。歧义进入原拒绝诊断，扩列、提升、向量和替换仍完整校验。
+            if (_vectorReplacements?.Count is not > 0 && MatchesDeclaredColumns(point, schema, exactNames))
+            {
+                updatedSchema = null;
+                promotedIntToFloat = false;
+                addedColumns = 0;
+                return point;
+            }
             point = NormalizePointNames(point, schema, exactNames);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
@@ -3082,6 +3105,27 @@ public sealed partial class Tsdb : IDisposable
                 $"单次写入新增列数超过上限 {_measurementSchemaPolicy.MaxNewColumnsPerWrite}。");
 
         return normalized;
+    }
+
+    private static bool MatchesDeclaredColumns(Point point, MeasurementSchema schema, bool exactNames)
+    {
+        if (!string.Equals(schema.Name, point.Measurement, StringComparison.Ordinal)
+            || point.Tags is not Dictionary<string, string> tags || point.Fields is not Dictionary<string, FieldValue> fields)
+            return false;
+        foreach (var tag in tags)
+        {
+            var column = schema.Resolve(tag.Key, exactNames);
+            if (column is not { Role: MeasurementColumnRole.Tag } || column.Name != tag.Key)
+                return false;
+        }
+        foreach (var field in fields)
+        {
+            var column = schema.Resolve(field.Key, exactNames);
+            if (column is not { Role: MeasurementColumnRole.Field } || column.Name != field.Key
+                || column.DataType != field.Value.Type || field.Value.Type == FieldType.Vector)
+                return false;
+        }
+        return true;
     }
 
     private void PreflightNewColumnsLocked(Point point, MeasurementSchema schema, int pendingNewColumns)

@@ -798,6 +798,8 @@ public sealed class WalSegmentSet : IDisposable
 
             string newPath = WalSegmentLayout.SegmentPath(WalDirectory, newStartLsn);
             _activeWriter = OpenWriter(newPath, newStartLsn, _bufferSize, _atomicPoints, _recoveryOptions, default);
+            if (SonnetDB.Diagnostics.TimeSeriesOperationTiming.Current is { } timing)
+                timing.Rolls++;
             _segments.Add(new WalSegmentInfo(newStartLsn, newPath, 0)
             {
                 HasLastLsn = true,

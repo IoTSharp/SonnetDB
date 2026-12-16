@@ -22,14 +22,22 @@ internal static class WindowWorkloadProbe
 
     internal static async Task RunAsync(string[] args)
     {
+        ConfigureBenchmarkAffinity();
         bool smoke = args.Contains("--smoke");
         bool uncached = args.Contains("--no-block-cache");
         bool streaming = args.Contains("--stream");
-        if (args.Length > 4 || args.Distinct().Count() != args.Length
-            || args.Skip(1).Any(a => a is not ("--smoke" or "--no-block-cache" or "--stream")))
-            throw new ArgumentException("用法 --window-workload [--smoke] [--no-block-cache] [--stream]");
+        bool reverse = args.Contains("--paired-reverse");
+        bool paired = args.Contains("--paired") || reverse;
+        bool irregular = args.Contains("--irregular");
+        bool control = args.Contains("--control");
+        bool paced = args.Contains("--paced");
+        bool trace = args.Contains("--trace-write");
+        if (args.Length > 8 || args.Distinct().Count() != args.Length || (paired && streaming) || ((control || paced || irregular || trace) && !paired)
+            || (reverse && args.Contains("--paired"))
+            || args.Skip(1).Any(a => a is not ("--smoke" or "--no-block-cache" or "--stream" or "--paired" or "--paired-reverse" or "--irregular" or "--control" or "--paced" or "--trace-write")))
+            throw new ArgumentException("用法 --window-workload [--smoke] [--no-block-cache] [--stream | (--paired | --paired-reverse) [--irregular] [--control] [--paced] [--trace-write]]");
         int count = smoke ? 16 : 8192;
-        int rounds = smoke ? 1 : 48;
+        int rounds = paired ? (smoke ? 4 : 192) : (smoke ? 1 : 48);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; timeout.Cancel(); };
         string parent = Path.GetFullPath(Path.GetTempPath());
@@ -43,7 +51,7 @@ internal static class WindowWorkloadProbe
         try
         {
             File.WriteAllText(owner, id);
-            Console.WriteLine($"decodeCache={!uncached} streaming={streaming}");
+            Console.WriteLine(paired ? $"decodeCache={!uncached} paired=True irregular={irregular} reverse={reverse} control={control} paced={paced}" : $"decodeCache={!uncached} streaming={streaming}");
             Console.WriteLine($"window-v3 utc={DateTimeOffset.UtcNow:O} pid={Environment.ProcessId} machine={Environment.MachineName} runtime={Environment.Version} cpu={Environment.ProcessorCount} core={typeof(Tsdb).Module.ModuleVersionId} points={count} rounds={rounds} root={root}");
             using var db = Tsdb.Open(new TsdbOptions
             {
@@ -54,7 +62,7 @@ internal static class WindowWorkloadProbe
                     ? new SegmentReaderOptions { DecodeBlockCacheMaxBytes = 0 }
                     : SegmentReaderOptions.Default,
             });
-            await MeasureAsync(db, count, rounds, streaming, timeout.Token);
+            await MeasureAsync(db, count, rounds, streaming, paired ? new WindowPairedProbe(reverse, irregular, control, paced, trace) : null, timeout.Token);
         }
         finally
         {
@@ -67,13 +75,33 @@ internal static class WindowWorkloadProbe
         }
     }
 
-    private static async Task MeasureAsync(Tsdb db, int count, int rounds, bool streaming, CancellationToken token)
+    // 仅限独立基准进程。要求目标逻辑处理器已在当前允许集合内，不修改系统或生产进程。
+    internal static void ConfigureBenchmarkAffinity()
+    {
+        string? mask = Environment.GetEnvironmentVariable("SONNETDB_WINDOW_AFFINITY_HEX");
+        if (string.IsNullOrEmpty(mask))
+            return;
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("此基准的处理器绑定只支持 Windows。");
+        using var process = Process.GetCurrentProcess();
+        if (!long.TryParse(mask, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out long requested)
+            || requested <= 0 || (process.ProcessorAffinity.ToInt64() & requested) != requested)
+            throw new ArgumentException("请指定当前进程可用的非零十六进制逻辑处理器掩码。");
+        process.ProcessorAffinity = checked((nint)requested);
+        process.Refresh();
+        if (process.ProcessorAffinity.ToInt64() != requested)
+            throw new InvalidOperationException("处理器绑定读回不一致。");
+        Console.WriteLine($"affinityHex={requested:X}");
+    }
+
+    private static async Task MeasureAsync(Tsdb db, int count, int rounds, bool streaming, WindowPairedProbe? paired, CancellationToken token)
     {
         var tags = new Dictionary<string, string> { ["host"] = "device" };
         SqlExecutor.Execute(db, "CREATE MEASUREMENT cpu (host TAG, usage FIELD FLOAT, extra FIELD FLOAT)");
         Point Create(int i)
         {
-            var fields = new Dictionary<string, FieldValue> { ["usage"] = FieldValue.FromDouble(i % 101) };
+            double value = paired?.Irregular == true ? Math.Sin(i * 0.12345) * i : i % 101;
+            var fields = new Dictionary<string, FieldValue> { ["usage"] = FieldValue.FromDouble(value) };
             if (i % 7 == 0)
                 fields["extra"] = FieldValue.FromDouble(i);
             return Point.Create("cpu", i * 1000L, tags, fields);
@@ -89,6 +117,11 @@ internal static class WindowWorkloadProbe
 
         string source = FormattableString.Invariant($" FROM cpu WHERE time < {count * 1000L}");
         string windows = "SELECT time, usage, moving_average(usage, 8), difference(usage), rate(usage)" + source;
+        if (paired is not null)
+        {
+            paired.Run(db, windows, Create, count, rounds, Batch, token);
+            return;
+        }
         (string Name, string Sql, int Rows)[] cases =
         [
             ("raw", "SELECT time, usage" + source, count),

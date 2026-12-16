@@ -13,6 +13,39 @@ public sealed class SqlSingleFieldWindowStreamingTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("sndb-single-window-").FullName;
     private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(30));
 
+    /// <summary>同戳稳定次序、序列内状态和全局分页均与通用排序相同。</summary>
+    [Theory]
+    [InlineData("ASC")]
+    [InlineData("DESC")]
+    public void OrderedWindows_MergeTiesAndPageAcrossSeries(string direction)
+    {
+        using var db = Open();
+        SqlExecutor.Execute(db, "INSERT INTO cpu (time, host, usage) VALUES " +
+            "(0, 'a', 10), (0, 'b', 3), (1, 'b', 8), (2, 'a', 20), (2, 'c', 9), (2, 'b', 11), (2, 'a', 30)");
+        const string sql = "SELECT host, time, usage, difference(usage), running_sum(usage) FROM cpu ORDER BY time ";
+        var full = Select(db, sql + direction);
+        Assert.Equal(6, full.Rows.Count);
+        // 显式排序预算强制走原排序器，防止默认与实验组同时使用相同归并而掩盖错误。
+        var reference = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, null, sql + direction,
+            null, null, new SqlExecutionOptions
+            {
+                CancellationToken = _deadline.Token,
+                BlockingOperatorMemoryLimitBytes = 1024 * 1024,
+            }));
+        Assert.Equal(full.Rows.Count, reference.Rows.Count);
+        for (int i = 0; i < 6; i++)
+        {
+            _deadline.Token.ThrowIfCancellationRequested();
+            Assert.Equal(reference.Rows[i], full.Rows[i]);
+        }
+        var page = Select(db, sql + direction + " LIMIT 3 OFFSET 1");
+        Assert.Equal(3, page.Rows.Count);
+        Assert.Equal(full.Rows[1], page.Rows[0]);
+        Assert.Equal(full.Rows[3], page.Rows[2]);
+        Assert.Empty(Select(db, sql + direction + " LIMIT 2 OFFSET 9000000000").Rows);
+        Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+    }
+
     /// <summary>批末和下一批首点都有重复值，窗口状态只推进一次且不能在换批时重置。</summary>
     [Theory]
     [InlineData(16)]

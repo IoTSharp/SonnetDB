@@ -40,6 +40,40 @@ public sealed class TsdbAtomicPointWalTests : IDisposable
     private static Point MakePoint(long timestamp, long value = 1) => Point.Create("atomic", timestamp,
         new Dictionary<string, string> { ["host"] = "test" }, Fields(value));
 
+    /// <summary>稳定拼写、大小写归一化、批内类型提升及末点冲突均须保留原子恢复合同。</summary>
+    [Fact]
+    public void StableBatch_PromotionAndConflictRemainAtomicOnReopen()
+    {
+        Point Create(long time, string field, FieldValue value) => Point.Create("cpu", time,
+            new Dictionary<string, string> { ["host"] = "设备甲" },
+            new Dictionary<string, FieldValue> { [field] = value });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using (var db = Tsdb.Open(Options))
+        {
+            Point[] promote =
+            [
+                Create(1, "Usage", FieldValue.FromLong(4)),
+                Create(2, "Usage", FieldValue.FromLong(7)),
+                Create(3, "usage", FieldValue.FromDouble(1.5)),
+            ];
+            Assert.Equal(3, db.WriteMany(promote.AsSpan(), deadline.Token));
+            Point[] rejected =
+            [
+                Create(4, "Usage", FieldValue.FromDouble(9)),
+                Create(5, "usage", FieldValue.FromString("bad")),
+            ];
+            Assert.Throws<InvalidOperationException>(() => db.WriteMany(rejected.AsSpan(), deadline.Token));
+            Assert.Equal(3, ReadWal().OfType<AtomicPointRecord>().Count());
+            Point[] retry = [Create(4, "Usage", FieldValue.FromLong(11))];
+            Assert.Equal(1, db.WriteMany(retry.AsSpan(), deadline.Token));
+        }
+        using var reopened = Tsdb.Open(Options);
+        var series = Assert.Single(reopened.Catalog.Snapshot());
+        Assert.Equal("cpu,host=设备甲", series.Key.Canonical);
+        var points = reopened.Query.Execute(new PointQuery(series.Id, "Usage", TimeRange.All)).Take(6).ToArray();
+        Assert.Equal([4d, 7d, 1.5d, 11d], points.Select(p => p.Value.AsDouble()));
+    }
+
     private static Dictionary<string, FieldValue> Fields(long value) => new()
     {
         ["number"] = FieldValue.FromLong(value),

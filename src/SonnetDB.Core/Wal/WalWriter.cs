@@ -227,8 +227,7 @@ public sealed class WalWriter : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return AppendRecord(WalRecordType.AtomicPoint, payload.Length,
-                (ref SpanWriter writer) => writer.WriteBytes(payload));
+            return AppendRecord(WalRecordType.AtomicPoint, payload.Length, null, payload);
         }
         catch (Exception ex)
         {
@@ -381,7 +380,8 @@ public sealed class WalWriter : IDisposable
             throw new InvalidOperationException("WAL append result is unknown; close, reopen and reconcile before writing.", _atomicAppendFault);
     }
 
-    private long AppendRecord(WalRecordType recordType, int payloadSize, PayloadWriter writePayload)
+    private long AppendRecord(WalRecordType recordType, int payloadSize, PayloadWriter? writePayload,
+        ReadOnlySpan<byte> atomicPayload = default)
     {
         ThrowIfAtomicAppendFault();
         if (_formatVersion == WalFileHeader.AtomicPointFormatVersion && _nextLsn == long.MaxValue)
@@ -395,7 +395,7 @@ public sealed class WalWriter : IDisposable
         if (recordSize <= MaxStackRecordSize)
         {
             Span<byte> recordBuffer = stackalloc byte[recordSize];
-            WriteRecordToBuffer(recordBuffer, recordType, payloadSize, now, lsn, writePayload);
+            WriteRecordToBuffer(recordBuffer, recordType, payloadSize, now, lsn, writePayload, atomicPayload);
             WriteEncodedRecord(recordBuffer, recordType);
         }
         else
@@ -404,7 +404,7 @@ public sealed class WalWriter : IDisposable
             try
             {
                 Span<byte> recordSpan = recordBuffer.AsSpan(0, recordSize);
-                WriteRecordToBuffer(recordSpan, recordType, payloadSize, now, lsn, writePayload);
+                WriteRecordToBuffer(recordSpan, recordType, payloadSize, now, lsn, writePayload, atomicPayload);
                 WriteEncodedRecord(recordSpan, recordType);
             }
             finally
@@ -441,11 +441,15 @@ public sealed class WalWriter : IDisposable
         int payloadSize,
         long timestamp,
         long lsn,
-        PayloadWriter writePayload)
+        PayloadWriter? writePayload,
+        ReadOnlySpan<byte> atomicPayload)
     {
         Span<byte> payloadBuffer = recordBuffer.Slice(FormatSizes.WalRecordHeaderSize, payloadSize);
         var payloadWriter = new SpanWriter(payloadBuffer);
-        writePayload(ref payloadWriter);
+        if (recordType == WalRecordType.AtomicPoint)
+            payloadWriter.WriteBytes(atomicPayload);
+        else
+            writePayload!(ref payloadWriter);
         if (_formatVersion == WalFileHeader.AtomicPointFormatVersion && recordType != WalRecordType.AtomicPoint)
             AtomicPointWalCodec.ValidateControlPayload(payloadBuffer, recordType, lsn);
 

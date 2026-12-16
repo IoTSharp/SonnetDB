@@ -27,9 +27,10 @@ internal static class WindowConcurrentProbe
 
     internal static async Task RunAsync(string[] args)
     {
-        if (args.Length is < 1 or > 5 || args[0] != "--window-concurrent" || args.Distinct().Count() != args.Length
-            || args.Skip(1).Any(a => a is not ("--smoke" or "--stream" or "--no-block-cache" or "--maintenance")))
-            throw new ArgumentException("用法 --window-concurrent [--smoke] [--stream] [--no-block-cache] [--maintenance]");
+        WindowWorkloadProbe.ConfigureBenchmarkAffinity();
+        if (args.Length is < 1 or > 7 || args[0] != "--window-concurrent" || args.Distinct().Count() != args.Length
+            || args.Skip(1).Any(a => a is not ("--smoke" or "--stream" or "--no-block-cache" or "--maintenance" or "--arrival" or "--trace-write")))
+            throw new ArgumentException("用法 --window-concurrent [--smoke] [--stream] [--no-block-cache] [--maintenance] [--arrival] [--trace-write]");
 
         bool smoke = args.Contains("--smoke");
         bool stream = args.Contains("--stream");
@@ -61,7 +62,7 @@ internal static class WindowConcurrentProbe
                     ? new SegmentReaderOptions { DecodeBlockCacheMaxBytes = 0 }
                     : SegmentReaderOptions.Default,
             });
-            await MeasureAsync(db, count, smoke, stream, maintenance, timeout.Token);
+            await MeasureAsync(db, count, smoke, stream, maintenance, args.Contains("--arrival"), args.Contains("--trace-write"), timeout.Token);
         }
         finally
         {
@@ -74,11 +75,14 @@ internal static class WindowConcurrentProbe
         }
     }
 
-    private static async Task MeasureAsync(Tsdb db, int count, bool smoke, bool stream, bool maintenance, CancellationToken token)
+    private static async Task MeasureAsync(Tsdb db, int count, bool smoke, bool stream, bool maintenance,
+        bool arrival, bool trace, CancellationToken token)
     {
         int batch = smoke ? 8 : 32;
         var writes = new Interval[smoke ? 2 : 256];
-        var first = new Read[smoke ? 2 : 48];
+        var deadlines = new long[writes.Length];
+        var profiles = new (TimeSeriesOperationTiming? Timing, double Pause)[writes.Length];
+        var first = new Read[arrival ? writes.Length : smoke ? 2 : 48];
         var second = new Read[first.Length];
         SqlExecutor.Execute(db, "CREATE MEASUREMENT cpu (host TAG, usage FIELD FLOAT)");
         var tags = Enumerable.Range(0, Series).Select(i => new Dictionary<string, string> { ["host"] = $"device{i}" }).ToArray();
@@ -115,11 +119,28 @@ internal static class WindowConcurrentProbe
         }
 
         ulong reference = Query(false).Digest;
+        long origin = 0;
+        long AwaitArrival(int index)
+        {
+            long target = origin + index * Stopwatch.Frequency / 250;
+            for (int wait = 0; wait < 8 && Stopwatch.GetTimestamp() < target; wait++)
+            {
+                double remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), target).TotalMilliseconds;
+                if (token.WaitHandle.WaitOne(Math.Max(1, (int)Math.Ceiling(remaining))))
+                    token.ThrowIfCancellationRequested();
+            }
+            if (Stopwatch.GetTimestamp() < target)
+                throw new TimeoutException("尚未到达计划时刻。");
+            return target;
+        }
+
         void ReadAll(Read[] samples)
         {
             for (int i = 0; i < samples.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
+                if (arrival && origin != 0)
+                    AwaitArrival(i);
                 samples[i] = Query(stream);
                 if (samples[i].Digest != reference)
                     throw new InvalidDataException($"窗口结果与默认路径不符，轮次 {i}。");
@@ -133,9 +154,16 @@ internal static class WindowConcurrentProbe
             {
                 token.ThrowIfCancellationRequested();
                 var slice = points.AsSpan(count + i * batch, batch);
+                // 从同一起点计算到达时刻，慢写积压照实计入。写者不等待读者完成。
+                if (arrival)
+                    deadlines[i] = AwaitArrival(i);
+                using var timing = trace ? new TimeSeriesOperationTiming() : null;
+                TimeSpan pause = trace ? GC.GetTotalPauseDuration() : default;
                 long start = Stopwatch.GetTimestamp();
                 int written = db.WriteMany(slice, token);
                 writes[i] = new Interval(start, Stopwatch.GetTimestamp());
+                if (timing is not null)
+                    profiles[i] = (timing, (GC.GetTotalPauseDuration() - pause).TotalMilliseconds);
                 if (written != batch)
                     throw new InvalidDataException($"并发写入不完整，批次 {i}。");
             }
@@ -157,7 +185,8 @@ internal static class WindowConcurrentProbe
         });
         listener.Start();
         Console.WriteLine($"concurrent-start readsPerWorker={first.Length} batches={writes.Length} batch={batch}");
-        await RunTogetherAsync(() => ReadAll(first), () => ReadAll(second), WriteAll, token);
+        await RunTogetherAsync(() => ReadAll(first), () => ReadAll(second), WriteAll,
+            () => origin = Stopwatch.GetTimestamp(), token);
 
         var reads = first.Concat(second).ToArray();
         Interval[] overlapping = writes.Where(w => reads.Any(r => w.Overlaps(r.Time))).ToArray();
@@ -168,6 +197,26 @@ internal static class WindowConcurrentProbe
         Console.WriteLine(FormattableString.Invariant($"concurrent-write {Summary(writes)} overlap={overlapping.Length}/{writes.Length} bothReaders={both} phaseMs={phase.Ms:F4}"));
         if (overlapping.Length > 0)
             Console.WriteLine($"overlap-write {Summary(overlapping)}");
+        if (arrival)
+        {
+            Console.WriteLine($"arrival-read {Summary(reads.Select((r, i) => new Interval(deadlines[i % writes.Length], r.Time.End)))}");
+            Console.WriteLine($"arrival-complete periodMs=4 {Summary(writes.Select((w, i) => new Interval(deadlines[i], w.End)))}");
+            Console.WriteLine($"arrival-start {Summary(writes.Select((w, i) => new Interval(deadlines[i], w.Start)))}");
+        }
+        if (trace)
+        {
+            foreach (int i in Enumerable.Range(0, writes.Length).OrderByDescending(i => writes[i].Ms).Take(14))
+            {
+                token.ThrowIfCancellationRequested();
+                var timing = profiles[i].Timing!;
+                int completed;
+                lock (events)
+                    completed = events.Count(e => e.Tick >= writes[i].Start && e.Tick <= writes[i].End);
+                static double Ms(long ticks) => Stopwatch.GetElapsedTime(0, ticks).TotalMilliseconds;
+                Console.WriteLine(FormattableString.Invariant(
+                    $"write-tail batch={i} write={writes[i].Ms:F4} pause={profiles[i].Pause:F4} entry={Ms(timing.WriteEntryTicks):F4} preLock={Ms(timing.PreflightEntryTicks):F4} pubLock={Ms(timing.PublicationEntryTicks):F4} wal={Ms(timing.WalAppendTicks):F4} flush={Ms(timing.WalFlushTicks):F4} pressure={Ms(timing.BackpressureTicks):F4} maintenanceCompletions={completed}"));
+            }
+        }
 
         // 极小试跑可能在第一次后台轮询前结束，另记收尾时观察到的完成数。
         for (int i = 0; maintenance && i < 80; i++)
@@ -203,7 +252,7 @@ internal static class WindowConcurrentProbe
             throw new InvalidDataException("没有观察到同时覆盖两个读者的写入。");
     }
 
-    private static async Task RunTogetherAsync(Action first, Action second, Action writer, CancellationToken token)
+    private static async Task RunTogetherAsync(Action first, Action second, Action writer, Action setOrigin, CancellationToken token)
     {
         using var ready = new CountdownEvent(3);
         using var start = new ManualResetEventSlim(false);
@@ -220,6 +269,7 @@ internal static class WindowConcurrentProbe
                 }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
             }
             ready.Wait(token);
+            setOrigin();
         }
         finally
         {

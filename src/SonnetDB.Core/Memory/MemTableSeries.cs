@@ -1,5 +1,4 @@
 ﻿using System.Buffers;
-using System.Runtime.InteropServices;
 using System.Threading;
 using SonnetDB.Engine;
 using SonnetDB.Model;
@@ -21,7 +20,10 @@ internal readonly record struct MemTableAppendResult(
 public sealed class MemTableSeries
 {
     private readonly object _sync;
-    private readonly List<DataPoint> _points = [];
+    // _sync 内发布新点。扩容只能换数组，不得修改或回收旧数组的已发布前缀。
+    private DataPoint[] _points = [];
+    private int _count;
+    private ReadOnlySpan<DataPoint> Published => _points.AsSpan(0, _count);
     private readonly DuplicateTimestampPolicy _duplicateTimestampPolicy;
     private readonly Dictionary<long, int>? _timestampIndexes;
     private bool _isSorted = true;
@@ -50,7 +52,7 @@ public sealed class MemTableSeries
         get
         {
             lock (_sync)
-                return _points.Count;
+                return _count;
         }
     }
 
@@ -160,7 +162,7 @@ public sealed class MemTableSeries
     {
         lock (_sync)
         {
-            count = _points.Count;
+            count = _count;
             minTs = _minTimestamp;
             maxTs = _maxTimestamp;
             sum = _numericSum;
@@ -236,8 +238,16 @@ public sealed class MemTableSeries
                 if (v > _numericMax) _numericMax = v;
             }
 
-            _points.Add(new DataPoint(timestamp, value));
-            _timestampIndexes?.Add(timestamp, _points.Count - 1);
+            if (_count == _points.Length)
+            {
+                int capacity = _count == 0 ? 4 : (int)Math.Min(Array.MaxLength, 2L * _count);
+                if (capacity <= _count)
+                    throw new OutOfMemoryException();
+                Array.Resize(ref _points, capacity);
+            }
+            _points[_count] = new DataPoint(timestamp, value);
+            _count++;
+            _timestampIndexes?.Add(timestamp, _count - 1);
             _version++;
             InvalidateSnapshotCache();
             return new MemTableAppendResult(addedBytes, 1, true);
@@ -256,7 +266,7 @@ public sealed class MemTableSeries
         {
             _numericMin = double.PositiveInfinity;
             _numericMax = double.NegativeInfinity;
-            foreach (DataPoint point in _points)
+            foreach (ref readonly DataPoint point in Published)
             {
                 double value = ToNumeric(point.Value);
                 if (value < _numericMin) _numericMin = value;
@@ -320,11 +330,11 @@ public sealed class MemTableSeries
             if (cached != null && cached.Version == version)
                 return cached.Memory;
 
-            int count = _points.Count;
+            int count = _count;
             if (count == 0)
                 return publish ? PublishSnapshot(version, ReadOnlyMemory<DataPoint>.Empty) : ReadOnlyMemory<DataPoint>.Empty;
 
-            snapshot = _points.ToArray();
+            snapshot = Published.ToArray();
             requiresSort = !_isSorted;
         }
 
@@ -348,7 +358,7 @@ public sealed class MemTableSeries
         DataPoint[] snapshot;
         lock (_sync)
         {
-            int count = _points.Count;
+            int count = _count;
             if (count == 0 || fromInclusive > toInclusive)
                 return ReadOnlyMemory<DataPoint>.Empty;
 
@@ -358,9 +368,9 @@ public sealed class MemTableSeries
                 return CopyRange(cached.Memory.Span, fromInclusive, toInclusive);
 
             if (_isSorted)
-                return CopyRange(CollectionsMarshal.AsSpan(_points), fromInclusive, toInclusive);
+                return CopyRange(Published, fromInclusive, toInclusive);
 
-            snapshot = _points.ToArray();
+            snapshot = Published.ToArray();
         }
 
         var sorted = WrapSnapshot(StableSorted(snapshot));
@@ -368,33 +378,42 @@ public sealed class MemTableSeries
         return CopyRange(published.Span, fromInclusive, toInclusive);
     }
 
-    // 仅供点流在枚举器生命周期内使用。公开快照、读视图和预检均不借用数组。
-    // 只为较大的有序切片复用空间；小切片和超出上限的切片沿用精确分配。
+    // 只追加桶在门内捕获已发布的前缀，锁外定位和复制。读者不持有可变容器。
+    // KeepLast 会原位覆盖，必须在同一发布门内复制。乱序桶沿用版本快照及稳定排序。
     internal ReadOnlyMemory<DataPoint> SnapshotForPointStream(
         long fromInclusive, long toInclusive, out DataPoint[]? rental)
     {
         rental = null;
+        ReadOnlyMemory<DataPoint> prefix;
         lock (_sync)
         {
-            if (fromInclusive > toInclusive || _points.Count == 0
+            if (fromInclusive > toInclusive || _count == 0
                 || _maxTimestamp < fromInclusive || _minTimestamp > toInclusive)
                 return ReadOnlyMemory<DataPoint>.Empty;
-            if (_isSorted)
-            {
-                ReadOnlySpan<DataPoint> points = CollectionsMarshal.AsSpan(_points);
-                int start = LowerBound(points, fromInclusive);
-                int length = UpperBound(points, toInclusive, start) - start;
-                if (length == 0)
-                    return ReadOnlyMemory<DataPoint>.Empty;
-                if (length is < 1024 or > 8192)
-                    return points.Slice(start, length).ToArray();
-
-                rental = ArrayPool<DataPoint>.Shared.Rent(length);
-                points.Slice(start, length).CopyTo(rental);
-                return rental.AsMemory(0, length);
-            }
+            if (_isSorted && _duplicateTimestampPolicy == DuplicateTimestampPolicy.KeepLast)
+                return CopyForStream(Published, fromInclusive, toInclusive, out rental);
+            prefix = _isSorted ? _points.AsMemory(0, _count) : default;
         }
-        return SnapshotRange(fromInclusive, toInclusive);
+
+        return prefix.IsEmpty
+            ? SnapshotRange(fromInclusive, toInclusive)
+            : CopyForStream(prefix.Span, fromInclusive, toInclusive, out rental);
+    }
+
+    private static ReadOnlyMemory<DataPoint> CopyForStream(
+        ReadOnlySpan<DataPoint> points, long from, long to, out DataPoint[]? rental)
+    {
+        rental = null;
+        int start = LowerBound(points, from);
+        int length = UpperBound(points, to, start) - start;
+        if (length == 0)
+            return ReadOnlyMemory<DataPoint>.Empty;
+        if (length is < 1024 or > 8192)
+            return points.Slice(start, length).ToArray();
+
+        rental = ArrayPool<DataPoint>.Shared.Rent(length);
+        points.Slice(start, length).CopyTo(rental);
+        return rental.AsMemory(0, length);
     }
 
     // 预检须在同一桶锁内检查预算与复制，避免检查 Count 后被并发写入扩大工作量。
@@ -406,7 +425,7 @@ public sealed class MemTableSeries
         {
             if (_maxTimestamp < fromInclusive || _minTimestamp > toInclusive)
                 return ReadOnlyMemory<DataPoint>.Empty;
-            budget.Charge(_points.Count, _estimatedBytes);
+            budget.Charge(_count, _estimatedBytes);
             return SnapshotRange(fromInclusive, toInclusive);
         }
     }
@@ -428,7 +447,7 @@ public sealed class MemTableSeries
         DataPoint[] snapshot;
         lock (_sync)
         {
-            int count = _points.Count;
+            int count = _count;
             if (count == 0 || _maxTimestamp < fromInclusive || _minTimestamp > toInclusive)
                 return false;
 
@@ -438,9 +457,9 @@ public sealed class MemTableSeries
                 return TryGetLatest(cached.Memory.Span, fromInclusive, toInclusive, out point);
 
             if (_isSorted)
-                return TryGetLatest(_points, fromInclusive, toInclusive, out point);
+                return TryGetLatest(Published, fromInclusive, toInclusive, out point);
 
-            snapshot = _points.ToArray();
+            snapshot = Published.ToArray();
         }
 
         var sorted = WrapSnapshot(StableSorted(snapshot));
@@ -453,13 +472,13 @@ public sealed class MemTableSeries
     {
         lock (_sync)
         {
-            if (fromInclusive > toInclusive || _points.Count == 0
+            if (fromInclusive > toInclusive || _count == 0
                 || _maxTimestamp < fromInclusive || _minTimestamp > toInclusive)
                 return 0;
             if (fromInclusive <= _minTimestamp && toInclusive >= _maxTimestamp)
-                return _points.Count;
+                return _count;
             if (_isSorted)
-                return CountSorted(CollectionsMarshal.AsSpan(_points), fromInclusive, toInclusive);
+                return CountSorted(Published, fromInclusive, toInclusive);
         }
 
         // 乱序时沿用快照的版本检查和锁外稳定排序，不为计数再复制切片。
@@ -484,25 +503,6 @@ public sealed class MemTableSeries
         var result = new DataPoint[length];
         sorted.Slice(start, length).CopyTo(result);
         return WrapSnapshot(result);
-    }
-
-    private static bool TryGetLatest(
-        IReadOnlyList<DataPoint> sorted,
-        long fromInclusive,
-        long toInclusive,
-        out DataPoint point)
-    {
-        point = default;
-        int end = UpperBound(sorted, toInclusive, 0);
-        if (end <= 0)
-            return false;
-
-        var candidate = sorted[end - 1];
-        if (candidate.Timestamp < fromInclusive)
-            return false;
-
-        point = candidate;
-        return true;
     }
 
     private static bool TryGetLatest(
@@ -574,21 +574,6 @@ public sealed class MemTableSeries
             result[i] = indexed[i].Point;
 
         return result;
-    }
-
-    private static int UpperBound(IReadOnlyList<DataPoint> sorted, long timestamp, int start)
-    {
-        int lo = start;
-        int hi = sorted.Count;
-        while (lo < hi)
-        {
-            int mid = lo + ((hi - lo) / 2);
-            if (sorted[mid].Timestamp <= timestamp)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        return lo;
     }
 
     private static int LowerBound(ReadOnlySpan<DataPoint> sorted, long timestamp)
