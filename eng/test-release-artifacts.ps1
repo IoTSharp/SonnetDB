@@ -50,7 +50,10 @@ try {
             "$id.nuspec" = "<package><metadata><id>$id</id><version>$version</version></metadata></package>"
         }
     }
-    & $validator -Stage nuget -Version $version -ArtifactRoot $nugetRoot
+    $extra = Join-Path $nugetRoot 'not-a-release.zip'
+    Set-Content -LiteralPath $extra -Value 'unexpected'
+    $allowed = @(& $validator -Stage nuget -Version $version -ArtifactRoot $nugetRoot -PassThru)
+    if ($allowed.Count -ne 22 -or $allowed -contains $extra) { throw 'Only verified packages and their checksums can be uploaded.' }
     $passed++
 
     $capPath = Join-Path $nugetRoot "SonnetDB.CAP.$version.nupkg"

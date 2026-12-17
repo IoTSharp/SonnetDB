@@ -1,4 +1,4 @@
-﻿---
+---
 layout: default
 title: "批量写入"
 description: "使用 TableDirect、Line Protocol、JSON points 和 Bulk VALUES 快路径批量写入数据。"
@@ -220,7 +220,7 @@ curl -X POST "http://127.0.0.1:5080/v1/db/metrics/measurements/cpu/bulk?onerror=
 
 ## JSON 逐项回执与对账
 
-需要区分同一批中哪些点已确认、哪些点明确失败、哪些结果仍未知时，使用下列独立路径。这个接口属于未发布源码，5.2.0 客户端和旧批写入口不会自动切换。
+需要区分同一批中哪些点已确认、哪些点明确失败、哪些结果仍未知时，使用 5.3.0 引入的独立路径。5.2.0 客户端和旧批写入口不会自动切换。
 
 ~~~text
 POST /v1/db/{db}/measurements/{m}/json/receipts/{batchId}
@@ -252,10 +252,14 @@ HTTP 200 响应包含 `batchId`、`payloadSha256` 和 `items`。摘要是原始�
 | `unknown` | `write_unconfirmed` 表示结果尚未确认。写入中或中断后都可能出现，部分点可能已写入。保留原批次，按原路径 GET 对账，持续未知时核查来源与数据。 |
 | 400 / 413 | UUID、参数、整包格式或大小不合法，新请求未进入写入阶段。 |
 | 409 | 同库 ID 已绑定其他目标或其他字节。即使只改变空格也会冲突。 |
-| 429 | 该类别的并发许可已用完，在读取请求体前拒绝。 |
+| 410 `receipt_expired` | 原批次身份已归档。保留来源和原批次供审计，禁止静默重写。 |
+| 413 `backfill_batch_too_large` | 新补算批次超过每秒点数上限，仅拆分明确未准入的批次。 |
+| 429 `receipt_busy` | 在读取请求体前拒绝。等待该类别释放并发或字节额度。 |
+| 429 `backfill_rate_limited` | 已读请求体，补算点数额度暂时不足。按 `Retry-After` 等待，保留原 ID、目标和字节重试。 |
+| 507 `receipt_capacity_exceeded` | 新批次容量不足或容量扫描不完整。先核对容量和既有回执。 |
 | 404 / 503 / 504 / 断链 | 未见该目标的回执或结果暂不可确认。用原 ID 核查，不能据此判定写入失败或换 ID 重发。 |
 
-首次写入先在数据库的 `measurement-receipts/` 目录保存带校验和的 SDBR1 意图，再逐点写入。相同 ID、目标和字节的后续 POST 只返回已有回执，即使仍有未知项也不补写。损坏的记录会拒绝使用。失败和取消不回滚已写的点。整库备份保留活动回执、过期身份和确认标记，排除时序模型或按名称选择 measurement 的备份不包含该库级身份目录。调用方可在独立核对后通过 `/ack` 路径写入确认标记，再由嵌入式 `Tsdb.PruneAcknowledgedReceipts` 按保留期和批次数有界清理。清理先发布不可重写的 `.expired` 身份，旧 ID 返回 410，未知、冲突和未确认批次不会删除。容量查询见 `GET /v1/db/{db}/json/receipts/capacity`，`complete=false` 时不得把结果当作完整容量结论。恢复较旧的备份或迁移时须单独核对批次覆盖范围。
+首次写入先在数据库的 `measurement-receipts/` 目录保存带校验和的 SDBR1 意图，再逐点写入。相同 ID、目标和字节的后续 POST 只返回已有回执，即使仍有未知项也不补写。损坏的记录会拒绝使用。失败和取消不回滚已写的点。整库备份保留活动回执及其确认或冲突标记和过期身份，排除时序模型或按名称选择 measurement 的备份不包含该库级身份目录。调用方可在独立核对后通过 `/ack` 路径将确认标记写入 SDBR2 回执，再由嵌入式 `Tsdb.PruneAcknowledgedReceipts` 按保留期和批次数有界清理。清理先把身份归入 SDBX1 `.expired` 桶，再删除活动回执。原目标、原字节重放返回 410，目标或字节不同返回 409，未知、冲突和未确认批次不会删除。容量查询见 `GET /v1/db/{db}/json/receipts/capacity`，`complete=false` 时不得把结果当作完整容量结论。恢复较旧的备份或迁移时须单独核对批次覆盖范围。
 
 POST 可传 `X-SonnetDB-Workload: realtime`（默认）或 `X-SonnetDB-Workload: backfill`。在 `SonnetDBServer` 下分别配置 `MaxRealtimeReceiptRequestsPerDatabase` 和 `MaxBackfillReceiptRequestsPerDatabase`。每个数据库实例、每个类别独立计数，0 关闭，负值拒绝启动。满额直接拒绝，GET 不占用写许可。底层写锁、WAL、磁盘和后台维护仍然共享。应用负责可信分类和设备内排序。
 

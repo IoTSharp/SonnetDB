@@ -32,7 +32,7 @@ http://127.0.0.1:5080
 
 ## 当前发布说明
 
-[SonnetDB 5.2.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-2-0/) 记录 Quartz 持久调度、Server 备份与恢复、对象存储卷和关系 SQL 的公开版本变更。从 4.x 升级前请核对对应的 5.0 迁移合同。使用发布包时，以对应版本的 GitHub Release、NuGet 资产和镜像标签为准。
+[SonnetDB 5.3.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-3-0/) 说明批写回执、消息恢复、查询与 Quartz 4 升级要求。从 4.x 升级前请核对对应的 5.0 迁移合同。使用发布包时，以对应版本的 GitHub Release、NuGet 资产和镜像标签为准。
 
 - [SonnetDB 5.2.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-2-0/)
 - [SonnetDB 5.1.1]({{ site.docs_baseurl | default: '/help' }}/releases/5-1-1/)
@@ -67,7 +67,9 @@ http://127.0.0.1:5080
 
 恢复证据绑定 repository、tag、版本、精确 commit、批准 manifest、候选制品和当前/冻结 readiness。`-Resume` 没有 `-RecoveryEvidencePath` 会 fail-closed；如只需在本地核验证据而不调用 GitHub CLI，可追加 `-Offline`，该模式不会执行任何外部写入。
 
-如果候选预检已经成功而只需重新验证 readiness，可追加 `-ReuseSuccessfulPreflight`；脚本会校验并复用最新成功的同 commit 预检，不会再次 dispatch。
+如果候选预检已经成功而只需重新验证 readiness，可追加 `-ReuseSuccessfulPreflight`。脚本会校验并复用最新成功的同 commit 预检，不会再次 dispatch。
+
+正常发布在上传前复核标签和文件清单，不允许跳过重复包或覆盖同名资产。若发布已部分完成或写入结果未知，先逐项核对公开包的来源提交、有效载荷和 Release 资产摘要。不要直接重跑写入。下述恢复工具的离线合同与真实中断恢复验收分别记录，后者见 [#402](https://github.com/IoTSharp/SonnetDB/issues/402)。
 
 脚本先从远端解析 tag 的精确 commit，再在该 tag 上运行 `Publish`、`Connectors Release` 和 `Docker Publish` 的非发布预检，拒绝不唯一或失败的 run。每个 workflow 状态查询都受 `DiscoveryTimeoutMinutes` 和最大轮询次数限制，超时会停止恢复。三个预检成功后，它会先用同一 commit/version 运行完整发布就绪核验；未满足的 CI、Parity 或 artifact 证据会写入 `artifacts/tagged-release-recovery/` 并停止，不会进入发布。通过后才按 `Publish`、`Docker Publish`、`Connectors Release` 的顺序重跑原 tag workflow，最后核对 GitHub Release 不是 draft、对应版本的 NuGet 库存可下载（4.0 七包，5.0 十包，5.2.0 起十一包），以及全部 bundle、installer、校验和和连接器资产已经上传。它不会创建、删除或移动 tag；默认不带 `-Resume` 时只显示解析出的 commit 和执行计划。
 

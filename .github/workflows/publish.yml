@@ -229,14 +229,17 @@ jobs:
           path: artifacts/verified-nuget
       - name: Publish to NuGet.org after both platform contracts pass
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) { throw 'NUGET_API_KEY is required for a tagged release.' }
           ./eng/verify-release-artifacts.ps1 -Stage nuget -Version '${{ needs.nuget.outputs.version }}' -ArtifactRoot artifacts/verified-nuget
           Get-ChildItem -LiteralPath artifacts/verified-nuget -Filter *.nupkg | ForEach-Object {
+            $actual = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_REF_NAME" --jq .sha
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $env:GITHUB_SHA) { throw 'Remote tag changed or is unavailable.' }
             dotnet nuget push $_.FullName `
               --api-key $env:NUGET_API_KEY `
-              --source https://api.nuget.org/v3/index.json `
-              --skip-duplicate
+              --source https://api.nuget.org/v3/index.json
             if ($LASTEXITCODE -ne 0) { throw "NuGet publish failed: $($_.Name)" }
           }
 
@@ -258,7 +261,19 @@ jobs:
         with:
           path: artifacts/release-upload
 
-      - name: Create or update GitHub release
+      - name: Revalidate the exact release asset list
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.nuget.outputs.version }}
+        run: |
+          $root = 'artifacts/release-upload'
+          $files = @(./eng/verify-release-artifacts.ps1 -Stage nuget -Version $env:VERSION -ArtifactRoot "$root/nuget-packages-$env:VERSION" -PassThru)
+          foreach ($rid in 'linux-x64', 'win-x64') {
+            $files += ./eng/verify-release-artifacts.ps1 -Stage bundles -Version $env:VERSION -Rid $rid -ArtifactRoot "$root/release-$env:VERSION-$rid" -PassThru
+          }
+          $files | Set-Content -LiteralPath artifacts/release-assets.txt
+
+      - name: Create GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -281,28 +296,21 @@ jobs:
             cp "$notes_source" "$notes_file"
           fi
 
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --draft --title "$title" --notes-file "$notes_file"
-          else
-            gh release edit "$tag" --notes-file "$notes_file"
-          fi
-
-          mapfile -t files < <(find artifacts/release-upload -type f \( \
-            -name '*.nupkg' -o \
-            -name '*.zip' -o \
-            -name '*.tar.gz' -o \
-            -name '*.msi' -o \
-            -name '*.deb' -o \
-            -name '*.rpm' -o \
-            -name '*.sha256' \
-          \))
+          verify_tag() {
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          }
+          mapfile -t files < artifacts/release-assets.txt
 
           if [ "${#files[@]}" -eq 0 ]; then
             echo "No release files found."
             exit 1
           fi
 
-          gh release upload "$tag" "${files[@]}" --clobber
+          verify_tag
+          gh release create "$tag" --verify-tag --draft --title "$title" --notes-file "$notes_file"
+          verify_tag
+          gh release upload "$tag" "${files[@]}"
+          verify_tag
           if [[ "$VERSION" == *-* ]]; then
             gh release edit "$tag" --draft=false --prerelease --latest=false
           else

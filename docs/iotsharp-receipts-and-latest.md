@@ -28,11 +28,11 @@ X-SonnetDB-Payload-SHA256: <64 位十六进制摘要>
 
 `GET /v1/db/{db}/json/receipts/capacity` 需要数据库 `admin` 权限，返回 `bytes`、`liveBatches`、`expiredBatches` 和 `complete`。`complete=false` 表示达到扫描预算，调用方不得把该快照当作完整容量结论。
 
-嵌入式 API `Tsdb.PruneAcknowledgedReceipts(retention, maxBatches)` 只处理已确认且达到保留期的活动回执。它先写入带校验和的 `.expired` 身份文件，再删除活动回执和确认标记。相同 ID 的后续写入返回 HTTP 410。不同目标或不同字节的旧 ID 仍按冲突处理。未知、损坏和未对账记录保留原文件。
+嵌入式 API `Tsdb.PruneAcknowledgedReceipts(retention, maxBatches)` 只处理已确认且达到保留期的活动回执。确认与冲突状态保存在 SDBR2 回执中。清理时先把身份写入带校验和的 SDBX1 `.expired` 桶，再删除对应的 `.receipt`。旧的独立 `.receipt.ack` 只作审计，不能用来授权清理。原 ID、目标和字节一致的后续写入返回 HTTP 410。不同目标或不同字节的旧 ID 仍按冲突处理。未知、损坏和未对账记录保留原文件。
 
 服务器可以设置 `MaxMeasurementReceiptBytes`、`MaxMeasurementReceiptBatches` 和 `MeasurementReceiptMaxScanEntries`。任一容量限制启用时，扫描不完整或容量不足会阻止新的批次并返回 `507 receipt_capacity_exceeded`。限制默认关闭。已有批次仍可按原字节重放或确认。首次确认或冲突标记增加 21 字节，计入后续准入。归档身份仍占用空间，清理后应重新读取容量。逻辑额度不能保证磁盘有足够的物理空间。
 
-整库备份包含活动、过期和确认标记文件。按 measurement 选择或排除时序模型的备份不包含库级回执。恢复即使关闭 manifest 预检，也会在 staging 目录逐个验证回执内层格式、批次 ID、分桶路径和摘要。
+整库备份包含活动回执及其标记和过期身份。按 measurement 选择或排除时序模型的备份不包含库级回执。恢复即使关闭 manifest 预检，也会在 staging 目录逐个验证回执内层格式、批次 ID、分桶路径和摘要。
 
 ## 多字段最新值
 

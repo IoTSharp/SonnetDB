@@ -99,8 +99,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         var transaction = GetTransactionState(transactionState);
 
         byte[]? typedParameters = ParameterBinder.PrepareRemoteRequest(ref sql, parameters);
-        SqlScriptAnalysis analysis = AnalyzeSqlScript(sql);
-        IReadOnlyList<string>? script = analysis.Statements;
+        SqlScriptAnalysis analysis = AnalyzeSqlScript(sql, typedParameters, CancellationToken.None);
+        SqlBatchRequestBody? script = analysis.Batch;
 
         // 客户端拦截 SQL Console 风格元命令：USE <db> 切换当前库；SELECT current_database() / SHOW CURRENT_DATABASE 返回当前库。
         // 这两类命令不会发往服务端，避免命中 SqlParser 的"未知关键字"错误。
@@ -194,8 +194,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         var transaction = GetTransactionState(transactionState);
 
         byte[]? typedParameters = ParameterBinder.PrepareRemoteRequest(ref sql, parameters);
-        SqlScriptAnalysis analysis = AnalyzeSqlScript(sql);
-        IReadOnlyList<string>? script = analysis.Statements;
+        SqlScriptAnalysis analysis = AnalyzeSqlScript(sql, typedParameters, cancellationToken);
+        SqlBatchRequestBody? script = analysis.Batch;
 
         var meta = SqlMetaCommand.TryParse(sql, out var requestedDb);
         if (meta == MetaKind.CurrentDatabase)
@@ -349,16 +349,15 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
     }
 
     private async Task<IExecutionResult> ExecuteBatchSqlRequestAsync(
-        IReadOnlyList<string> statements,
+        SqlBatchRequestBody body,
         CancellationToken cancellationToken)
     {
         if (_http is null || _state != ConnectionState.Open)
             throw new InvalidOperationException("连接未打开。");
 
-        var body = new SqlBatchRequestBody
-        {
-            Statements = statements.Select(static sql => new SqlRequestBody { Sql = sql }).ToList(),
-        };
+        bool precise = body.Statements.Any(static item => item.TypedParameters is not null);
+        if (precise)
+            await EnsureDateTime2CapabilityAsync(cancellationToken).ConfigureAwait(false);
         string json = JsonSerializer.Serialize(body, RemoteJsonContext.Default.SqlBatchRequestBody);
         HttpResponseMessage? response = null;
         try
@@ -367,7 +366,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
                     $"v1/db/{Uri.EscapeDataString(_database)}/sql/batch",
                     json,
                     HttpCompletionOption.ResponseHeadersRead,
-                    cancellationToken)
+                    cancellationToken,
+                    requireDateTime2: precise)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 throw await BuildHttpErrorAsync(response, cancellationToken).ConfigureAwait(false);
@@ -383,10 +383,10 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
                 exception,
                 cancellationToken);
         }
-        catch (Exception exception) when (response is not null
+        catch (Exception exception) when ((response is not null || precise)
             && exception is HttpRequestException or IOException or InvalidDataException or JsonException)
         {
-            response.Dispose();
+            response?.Dispose();
             throw new SndbServerException(
                 "sql_outcome_unknown",
                 "远程多语句 SQL 请求已经发送但响应未完整验证；事务状态未知，客户端不会自动重发。",
@@ -400,13 +400,14 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         }
     }
 
-    private static SqlScriptAnalysis AnalyzeSqlScript(string sql)
+    private static SqlScriptAnalysis AnalyzeSqlScript(string sql, byte[]? typedParameters, CancellationToken cancellationToken)
     {
         IReadOnlyList<SqlStatement> parsed;
+        IReadOnlyList<Range> ranges;
         IReadOnlyList<Token> tokens;
         try
         {
-            parsed = SqlParser.ParseScript(sql, out tokens);
+            parsed = SqlParser.ParseScriptWithRanges(sql, out ranges, out tokens);
         }
         catch (SqlParseException)
         {
@@ -421,30 +422,71 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         if (parsed.Count > 128)
             throw new InvalidOperationException("远程多语句 SQL 脚本最多包含 128 条语句。");
 
-        var statements = new List<string>(parsed.Count);
-        int start = 0;
-        foreach (Token token in tokens)
+        var body = new SqlBatchRequestBody { Statements = new(parsed.Count) };
+        for (int i = 0; i < ranges.Count; i++)
         {
-            if (token.Kind != TokenKind.Semicolon)
-                continue;
-
-            var statement = sql.AsSpan(start, token.Position - start).Trim();
-            if (!statement.IsEmpty)
-                statements.Add(statement.ToString());
-            start = token.Position + 1;
+            cancellationToken.ThrowIfCancellationRequested();
+            Range range = ranges[i];
+            if (i + 1 < ranges.Count && sql[range.End.Value] != ';')
+                throw new InvalidDataException("远程 SQL 脚本的顶层语句之间必须使用分号分隔。");
+            body.Statements.Add(new SqlRequestBody { Sql = sql.AsSpan(range).TrimEnd().ToString() });
         }
+        if (typedParameters is not null)
+            BindScriptParameters(body, ranges, tokens, typedParameters, cancellationToken);
+        return new(body, requiresConnectionSession);
+    }
 
-        var tail = sql.AsSpan(start).Trim();
-        if (!tail.IsEmpty)
-            statements.Add(tail.ToString());
-
-        if (statements.Count != parsed.Count)
-            throw new InvalidDataException("远程 SQL 脚本分割结果与解析语句数量不一致。");
-        return new(statements, requiresConnectionSession);
+    // v7 载荷绑定的是单条 SQL 原文。位置参数跨语句依次消费，命名参数在每条语句内只编码一次。
+    private static void BindScriptParameters(SqlBatchRequestBody body, IReadOnlyList<Range> ranges,
+        IReadOnlyList<Token> tokens, byte[] payload, CancellationToken cancellationToken)
+    {
+        var parameters = SqlExecuteFrameCodec.DecodeRequest(payload).Parameters;
+        bool positional = parameters.Count > 0 && parameters[0].Name.Length == 0;
+        var named = positional ? null : parameters.ToDictionary(static p => p.Name, StringComparer.OrdinalIgnoreCase);
+        int position = 0, tokenIndex = 0, remainingBytes = SqlExecuteFrameCodec.MaxRequestPayloadBytes;
+        var writer = new ArrayBufferWriter<byte>();
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var values = new List<SqlExecuteFrameParameter>();
+        for (int i = 0; i < ranges.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            used.Clear();
+            values.Clear();
+            for (; tokenIndex < tokens.Count && tokens[tokenIndex].Position < ranges[i].End.Value; tokenIndex++)
+            {
+                Token token = tokens[tokenIndex];
+                if (token.Kind != TokenKind.Parameter)
+                    continue;
+                if (positional)
+                {
+                    if (position >= parameters.Count)
+                        throw new InvalidOperationException("远程 SQL 脚本缺少位置参数，请求尚未发送。");
+                    values.Add(parameters[position++]);
+                }
+                else if (used.Add(token.Text))
+                {
+                    if (!named!.TryGetValue(token.Text, out var parameter))
+                        throw new InvalidOperationException($"远程 SQL 脚本缺少参数 '{token.Text}'，请求尚未发送。");
+                    values.Add(parameter);
+                }
+            }
+            if (values.Count == 0)
+                continue;
+            var statement = body.Statements[i];
+            writer.Clear();
+            SqlExecuteFrameCodec.EncodeRequest(writer, 1, string.Empty, statement.Sql, values);
+            var encoded = writer.WrittenSpan[FrameHeader.Size..];
+            if (encoded.Length > remainingBytes)
+                throw new InvalidOperationException("远程 SQL 脚本拆分后的精确参数载荷超过 4 MiB，请求尚未发送。");
+            remainingBytes -= encoded.Length;
+            statement.TypedParameters = encoded.ToArray();
+        }
+        if (positional && position != parameters.Count)
+            throw new InvalidOperationException("远程 SQL 脚本的位置参数数量不匹配，请求尚未发送。");
     }
 
     private readonly record struct SqlScriptAnalysis(
-        IReadOnlyList<string>? Statements,
+        SqlBatchRequestBody? Batch,
         bool RequiresConnectionSession);
 
     private static bool IsUnsupportedSqlResultVersion(IReadOnlyList<FrameMessage>? frames)

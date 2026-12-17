@@ -9,11 +9,13 @@ param(
     [Parameter(Mandatory)]
     [string]$ArtifactRoot,
     [ValidateSet('linux-x64', 'win-x64', 'win-x86')]
-    [string]$Rid
+    [string]$Rid,
+    [switch]$PassThru
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$verifiedFiles = [Collections.Generic.List[string]]::new()
 
 function Assert-Artifact {
     param([string]$Path, [switch]$Checksum)
@@ -26,7 +28,9 @@ function Assert-Artifact {
         $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
         $expected = (Get-Content -LiteralPath $checksumPath -Raw).Trim()
         if ($expected -cne "$actual  $([IO.Path]::GetFileName($Path))") { throw "Checksum mismatch: $Path" }
+        $verifiedFiles.Add($checksumPath)
     }
+    $verifiedFiles.Add($Path)
 }
 
 function Get-ArchiveEntries {
@@ -118,3 +122,4 @@ else {
 }
 
 Write-Host "Verified $Stage artifacts for $Version $Rid."
+if ($PassThru) { $verifiedFiles.ToArray() }

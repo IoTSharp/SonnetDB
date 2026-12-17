@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using SonnetMQ;
 using Xunit;
@@ -886,6 +887,89 @@ public sealed class SonnetMqStoreTests(Xunit.Abstractions.ITestOutputHelper outp
         string path = Path.Combine(_root, topicFolder, segmentName);
         Assert.True(File.Exists(path));
         File.Delete(path);
+    }
+
+    /// <summary>跨主题交错读取不能淘汰另一主题尚在使用的只读句柄。</summary>
+    [Fact]
+    public void ColdPull_AnotherTopicCannotCloseBorrowedHandle()
+    {
+        var options = new SonnetMqOptions { Path = _root, SegmentCacheSize = 1, RetentionInterval = TimeSpan.Zero };
+        using (var store = SonnetMqStore.Open(options))
+        {
+            store.Publish("a", "first"u8);
+            store.Publish("b", "second"u8);
+        }
+        using var reopened = SonnetMqStore.Open(options);
+        bool interleaved = false;
+        reopened.AfterColdHandleAcquireTestHook = topic =>
+        {
+            if (topic != "a")
+                return;
+            Assert.Equal("second"u8.ToArray(), Assert.Single(reopened.Pull("b", 0, 1)).Payload);
+            interleaved = true;
+        };
+        Assert.Equal("first"u8.ToArray(), Assert.Single(reopened.Pull("a", 0, 1)).Payload);
+        Assert.True(interleaved);
+        reopened.AfterColdHandleAcquireTestHook = null;
+        Assert.Equal("second"u8.ToArray(), Assert.Single(reopened.Pull("b", 0, 1)).Payload);
+    }
+
+    /// <summary>时间重置应看到未刷新的冷记录，且返回值与重开后的保留起点一致。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TimeReset_SeeksRetainedColdRecordsAndReturnsDurableOffset(bool flush)
+    {
+        var options = new SonnetMqOptions
+        {
+            Path = _root,
+            HotTailMaxBytes = 1,
+            FlushOnPublish = flush,
+            RetentionInterval = TimeSpan.Zero,
+        };
+        using (var store = SonnetMqStore.Open(options))
+        {
+            store.Publish("t", [1]);
+            store.Publish("t", [2]);
+            store.Publish("t", [3]);
+            Assert.Equal(0, store.ResetConsumerOffset("t", "g", SonnetMqOffsetResetMode.Time, 0));
+            Assert.Equal(1, store.TombstoneBefore("t", 1));
+            Assert.Equal(1, store.ResetConsumerOffset("t", "g", SonnetMqOffsetResetMode.Time, 0));
+            Assert.Equal(1, store.GetStats("t").ConsumerOffsets["g"]);
+        }
+        using var reopened = SonnetMqStore.Open(options);
+        Assert.Equal(1, reopened.GetStats("t").ConsumerOffsets["g"]);
+        Assert.Equal(1, reopened.ResetConsumerOffset("t", "g", SonnetMqOffsetResetMode.Time, 0));
+        Assert.Equal(1, Assert.Single(reopened.Pull("t", "g", 1)).Offset);
+        Assert.Equal(3, reopened.ResetConsumerOffset("t", "g", SonnetMqOffsetResetMode.Time, DateTimeOffset.MaxValue.UtcTicks));
+    }
+
+    /// <summary>模拟时钟回拨，段内仍有新消息时不得按最后一条的时间误删整段。</summary>
+    [Fact]
+    public void TimeRetention_UsesNewestTimestampInSegmentAfterClockRollback()
+    {
+        // 36 字节定长头、单字节主题和单字节正文，每段恰放两条。
+        const int recordSize = 38;
+        var options = new SonnetMqOptions { Path = _root, SegmentMaxBytes = 2 * recordSize, RetentionInterval = TimeSpan.Zero };
+        using (var store = SonnetMqStore.Open(options))
+        {
+            store.Publish("t", [1]);
+            store.Publish("t", [2]);
+            store.Publish("t", [3]);
+        }
+        string first = Path.Combine(_root, Convert.ToHexString("t"u8), "00000000000000000000.smqseg");
+        using (var stream = File.Open(first, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            Assert.Equal(2 * recordSize, stream.Length);
+            stream.Position = recordSize + 28;
+            Span<byte> ticks = stackalloc byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64LittleEndian(ticks, DateTimeOffset.UnixEpoch.UtcTicks);
+            stream.Write(ticks);
+        }
+
+        using var reopened = SonnetMqStore.Open(options with { RetentionMaxAge = TimeSpan.FromDays(1) });
+        Assert.Equal(0, reopened.GetDiagnostics("t").EarliestOffset);
+        Assert.Equal([0L, 1L, 2L], reopened.Pull("t", 0, 3).Select(m => m.Offset).ToArray());
     }
 
     [Fact]

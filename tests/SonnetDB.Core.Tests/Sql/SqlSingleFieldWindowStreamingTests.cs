@@ -46,6 +46,73 @@ public sealed class SqlSingleFieldWindowStreamingTests : IDisposable
         Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
     }
 
+    /// <summary>全量窗口先求值，归并只处理请求前缀，空页无需构造归并队列。</summary>
+    [Theory]
+    [InlineData(false, "ASC")]
+    [InlineData(false, "DESC")]
+    [InlineData(true, "ASC")]
+    [InlineData(true, "DESC")]
+    public void OrderedPage_StopsMergingAfterRequestedPrefix(bool stream, string direction)
+    {
+        using var db = Open();
+        SqlExecutor.Execute(db, "INSERT INTO cpu (time, host, usage) VALUES " +
+            "(0, 'a', 1), (0, 'b', 3), (1, 'a', 4), (1, 'b', 7), (2, 'a', 9), (2, 'b', 12)");
+        string sql = "SELECT time, host, running_sum(usage) FROM cpu ORDER BY time " + direction;
+        var options = new SqlExecutionOptions
+        {
+            CancellationToken = _deadline.Token,
+            EnableSingleFieldWindowStreaming = stream,
+        };
+        var reference = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, null, sql, null, null,
+            options with { BlockingOperatorMemoryLimitBytes = 1024 * 1024 }));
+        Assert.Equal(6, reference.Rows.Count);
+        var canceled = Assert.Throws<RoutineExecutionException>(() => SqlExecutor.Execute(db, null,
+            sql + " LIMIT 1 OFFSET 1", null, null, options with { CancellationToken = new CancellationToken(canceled: true) }));
+        Assert.IsAssignableFrom<OperationCanceledException>(canceled.InnerException);
+        Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+
+        SqlExecutionMetricsSnapshot Measure(string page, int start, int count)
+        {
+            var metrics = new SqlExecutionMetrics();
+            var result = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(db, null, sql + page, null, null,
+                options with { Metrics = metrics }));
+            Assert.Equal(reference.Columns, result.Columns);
+            Assert.Equal(count, result.Rows.Count);
+            for (int i = 0; i < count; i++)
+            {
+                _deadline.Token.ThrowIfCancellationRequested();
+                Assert.Equal(reference.Rows[start + i], result.Rows[i]);
+            }
+            Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+            return metrics.Complete();
+        }
+
+        var full = Measure("", 0, 6);
+        var small = Measure(" LIMIT 1 OFFSET 1", 1, 1);
+        Assert.Equal(6, full.CandidateRows);
+        Assert.Equal(full.CandidateRows, small.CandidateRows);
+        Assert.InRange(small.SortComparisons, 1, full.SortComparisons - 1);
+        Assert.Equal(0, Measure(" LIMIT 0", 0, 0).SortComparisons);
+        Assert.Equal(0, Measure(" LIMIT 1 OFFSET 9223372036854775807", 0, 0).SortComparisons);
+        Measure(" LIMIT 9223372036854775807 OFFSET 1", 1, 5);
+    }
+
+    /// <summary>单序列分页按最终方向定位，倒序读取仍返回从首点开始累加的结果。</summary>
+    [Theory]
+    [InlineData("ASC", 1L, 5d)]
+    [InlineData("DESC", 2L, 12d)]
+    public void OrderedPage_SingleSeriesPreservesWindowState(string direction, long time, double sum)
+    {
+        using var db = Open();
+        SqlExecutor.Execute(db, "INSERT INTO cpu (time, host, usage) VALUES " +
+            "(0, 'a', 2), (1, 'a', 3), (2, 'a', 7), (3, 'a', 11)");
+        string sql = "SELECT time, running_sum(usage) FROM cpu ORDER BY time " + direction;
+        Assert.Equal(new object?[] { time, sum }, Assert.Single(Select(db, sql + " LIMIT 1 OFFSET 1").Rows));
+        Assert.Empty(Select(db, sql + " LIMIT 0").Rows);
+        Assert.Empty(Select(db, sql + " LIMIT 1 OFFSET 4").Rows);
+        Assert.Equal(0, db.SqlMemoryBudget.ReservedBytes);
+    }
+
     /// <summary>批末和下一批首点都有重复值，窗口状态只推进一次且不能在换批时重置。</summary>
     [Theory]
     [InlineData(16)]

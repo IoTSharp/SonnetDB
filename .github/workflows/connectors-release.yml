@@ -155,6 +155,15 @@ jobs:
         with:
           path: artifacts/connectors-release-upload
 
+      - name: Revalidate connector release assets
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $files = foreach ($rid in 'linux-x64', 'win-x64', 'win-x86') {
+            ./eng/verify-release-artifacts.ps1 -Stage connectors -Version $version -Rid $rid -ArtifactRoot "artifacts/connectors-release-upload/connectors-$version-$rid" -PassThru
+          }
+          $files | Set-Content -LiteralPath artifacts/connector-assets.txt
+
       - name: Upload connector zips to GitHub release
         shell: bash
         env:
@@ -173,10 +182,11 @@ jobs:
           if [[ "$published" != true ]]; then echo 'Timed out waiting for Publish.'; exit 1; fi
           gh release view "$tag" >/dev/null
 
-          mapfile -t files < <(find artifacts/connectors-release-upload -type f -name '*.zip')
+          mapfile -t files < artifacts/connector-assets.txt
           if [ "${#files[@]}" -eq 0 ]; then
             echo "No connector zip files found."
             exit 1
           fi
 
-          gh release upload "$tag" "${files[@]}" --clobber
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh release upload "$tag" "${files[@]}"

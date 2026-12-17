@@ -5,11 +5,11 @@
          net10.0 so projects that do not opt into net11 keep their existing
          dependency graph. -->
     <SonnetDbAspNetVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</SonnetDbAspNetVersion>
-    <SonnetDbAspNetVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.15</SonnetDbAspNetVersion>
+    <SonnetDbAspNetVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.16</SonnetDbAspNetVersion>
     <SonnetDbExtensionsVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</SonnetDbExtensionsVersion>
-    <SonnetDbExtensionsVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.15</SonnetDbExtensionsVersion>
+    <SonnetDbExtensionsVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.16</SonnetDbExtensionsVersion>
     <SonnetDbEfCoreVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</SonnetDbEfCoreVersion>
-    <SonnetDbEfCoreVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.15</SonnetDbEfCoreVersion>
+    <SonnetDbEfCoreVersion Condition="'$(TargetFramework)' != 'net11.0'">10.0.16</SonnetDbEfCoreVersion>
     <SonnetDbVectorDataVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</SonnetDbVectorDataVersion>
     <SonnetDbVectorDataVersion Condition="'$(TargetFramework)' != 'net11.0'">10.11.0</SonnetDbVectorDataVersion>
   </PropertyGroup>
@@ -104,7 +104,7 @@
   </ItemGroup>
   <ItemGroup Label="Benchmark">
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageVersion Include="InfluxDB.Client" Version="5.1.0" />
     <PackageVersion Include="LiteDB" Version="5.0.21" />

@@ -125,9 +125,9 @@ internal static partial class SelectExecutor
         bool merged = false;
         SelectExecutionResult result = hasAggregate
             ? ExecuteAggregate(tsdb, schema, classified, matchedSeries, where, groupByTime)
-            : ExecuteRaw(tsdb, schema, classified, matchedSeries, where, orderBy, out merged);
+            : ExecuteRaw(tsdb, schema, classified, matchedSeries, where, orderBy, statement.Pagination, out merged);
 
-        return ApplyOrderByAndPagination(result, merged ? null : orderBy, statement.Pagination);
+        return merged ? result : ApplyOrderByAndPagination(result, orderBy, statement.Pagination);
     }
 
     internal static void ValidateMeasurementAggregateClauses(
@@ -1383,6 +1383,7 @@ internal static partial class SelectExecutor
         IReadOnlyList<SeriesEntry> matchedSeries,
         WhereClause where,
         OrderBySpec? orderBy,
+        PaginationSpec? pagination,
         out bool merged)
     {
         merged = false;
@@ -1494,7 +1495,7 @@ internal static partial class SelectExecutor
             parallelFallbackReason);
         // 通用执行器的 SortedSet 与单字段点流均提供有序且无重复的序列。
         if (orderedSingleField && orderBy is not null
-            && TryMergeWindowSeries(perSeries, projections, orderBy, out var ordered))
+            && TryMergeWindowSeries(perSeries, projections, orderBy, pagination, out var ordered))
         {
             merged = true;
             return new SelectExecutionResult(projections.Select(p => p.ColumnName).ToList(), ordered);
@@ -1520,6 +1521,7 @@ internal static partial class SelectExecutor
         IReadOnlyList<IReadOnlyList<IReadOnlyList<object?>>> series,
         IReadOnlyList<Projection> projections,
         OrderBySpec orderBy,
+        PaginationSpec? pagination,
         out IReadOnlyList<IReadOnlyList<object?>> rows)
     {
         rows = [];
@@ -1534,36 +1536,57 @@ internal static partial class SelectExecutor
         if (time == projections.Count || projections[time].Kind != ProjectionKind.Time)
             return false;
 
+        // 窗口已逐序列完整求值。只物化最终页，先按实际行数裁剪，避免 Int64 OFFSET + FETCH 溢出。
+        resources.ThrowIfCancellationRequested();
+        int total = series.Sum(static source => source.Count);
+        long offset = pagination?.Offset ?? 0;
+        long? fetch = pagination?.Fetch;
+        if (offset >= total || fetch == 0)
+            return true;
+        int start = (int)offset;
+        int take = (int)Math.Min(fetch ?? total, total - start);
         bool descending = orderBy.Direction == SortDirection.Descending;
-        if (series.Count == 1 && !descending)
+        if (series.Count == 1)
         {
-            resources.ThrowIfCancellationRequested();
-            rows = series[0];
+            if (!descending && take == total)
+            {
+                rows = series[0];
+                return true;
+            }
+            var page = new IReadOnlyList<object?>[take];
+            for (int i = 0; i < take; i++)
+            {
+                resources.ThrowIfCancellationRequested();
+                page[i] = series[0][descending ? total - 1 - start - i : start + i];
+            }
+            rows = page;
             return true;
         }
 
-        // 与常规路径一样物化最终行引用。临时队列和游标独立计费，预算不足时走原排序器。
+        // 临时队列和游标独立计费，预算不足时走原排序器。
         using var reservation = resources.CreateReservation();
         if (!reservation.TryReserve(512 + 64L * series.Count))
             return false;
         var comparer = SqlExecutionTelemetry.IsEnabled ? new RawRowPriorityComparer() : null;
         var queue = new PriorityQueue<(int Series, int Index), (long SortTimestamp, int SeriesIndex)>(series.Count, comparer);
         var direction = descending ? QueryDirection.Descending : QueryDirection.Ascending;
-        int total = 0;
         for (int i = 0; i < series.Count; i++)
         {
             int count = series[i].Count;
-            total = checked(total + count);
             if (count != 0)
                 Enqueue(i, descending ? count - 1 : 0);
         }
 
-        var result = new IReadOnlyList<object?>[total];
-        for (int i = 0; i < total; i++)
+        var result = new IReadOnlyList<object?>[take];
+        int end = start + take;
+        for (int i = 0; i < end; i++)
         {
             resources.ThrowIfCancellationRequested();
             var (source, index) = queue.Dequeue();
-            result[i] = series[source][index];
+            if (i >= start)
+                result[i - start] = series[source][index];
+            if (i + 1 == end)
+                break;
             int next = index + (descending ? -1 : 1);
             if ((uint)next < (uint)series[source].Count)
                 Enqueue(source, next);

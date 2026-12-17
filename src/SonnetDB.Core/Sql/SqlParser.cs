@@ -172,13 +172,31 @@ public sealed class SqlParser
     /// <param name="tokens">含 EOF 的词法序列，位置相对于完整脚本。</param>
     /// <returns>语句列表。</returns>
     public static IReadOnlyList<SqlStatement> ParseScript(string source, out IReadOnlyList<Token> tokens)
+        => ParseScriptCore(source, out tokens, null);
+
+    /// <summary>解析脚本并按语句返回原文范围。过程与触发器体内的分号保留在所属语句内。</summary>
+    /// <param name="source">SQL 源文本。</param>
+    /// <param name="ranges">各顶层语句从首个词法单元至分隔符或脚本末尾的范围，不含顶层分号。</param>
+    /// <param name="tokens">同一次词法分析的结果，含脚本末尾的 EOF。</param>
+    /// <returns>与原文范围一一对应的顶层语句。</returns>
+    public static IReadOnlyList<SqlStatement> ParseScriptWithRanges(
+        string source, out IReadOnlyList<Range> ranges, out IReadOnlyList<Token> tokens)
+    {
+        var spans = new List<Range>();
+        ranges = spans;
+        return ParseScriptCore(source, out tokens, spans);
+    }
+
+    private static IReadOnlyList<SqlStatement> ParseScriptCore(string source, out IReadOnlyList<Token> tokens, List<Range>? ranges)
     {
         tokens = SqlLexer.Tokenize(source);
         var parser = new SqlParser(tokens, source);
         var list = new List<SqlStatement>();
         while (parser.Current.Kind != TokenKind.EndOfFile)
         {
+            int start = parser.Current.Position;
             list.Add(parser.ParseStatement());
+            ranges?.Add(start..parser.Current.Position);
             parser.ConsumeOptionalSemicolon();
         }
         return list;

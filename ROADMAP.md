@@ -1,6 +1,6 @@
 # ROADMAP — SonnetDB 产品路线图
 
-2026-12-14（Asia/Shanghai）以 [65040403](https://github.com/IoTSharp/SonnetDB/commit/6504040346f4a396e957cf67a9b0111f5e88648e) 的九模型审计为起点。Server 公开基线仍为 [5.2.0](docs/releases/5.2.0.md)，后续源码见 [Unreleased](CHANGELOG.md#unreleased)。九种原生模型都有实现，整体成熟度仍为 `partial`，Graph 保持 `beta`。[综合审计](docs/audits/comprehensive-capability-audit-20261213.md) · [恢复与运行证据](docs/audits/comprehensive-capability-audit-continuation-20261214.md)
+2026-12-17（Asia/Shanghai）以 [65040403](https://github.com/IoTSharp/SonnetDB/commit/6504040346f4a396e957cf67a9b0111f5e88648e) 的九模型审计为起点。[5.3.0 升级说明](docs/releases/5.3.0.md) 记录自 [5.2.0](docs/releases/5.2.0.md) 以来的变更，实际发布状态以 [GitHub Releases](https://github.com/IoTSharp/SonnetDB/releases) 和各渠道读回为准。九种原生模型都有实现，整体成熟度仍为 `partial`，Graph 保持 `beta`。[综合审计](docs/audits/comprehensive-capability-audit-20261213.md) · [恢复与运行证据](docs/audits/comprehensive-capability-audit-continuation-20261214.md)
 
 **当前优先交付代码。** [当前推进顺序](#当前推进顺序) 维护全仓编码队列。先做 P0-4 SQL 资源控制、P0-6 KV-LSM 和 P0-7 时序。构建、定向回归和提交前检查随代码完成。完整恢复矩阵、性能门槛、木垒备份和线上同版验收转入[独立验证里程碑](docs/roadmap-environment-validation.md#validation-backlog)。木垒日备份 FAIL 和线上版本不符继续保留。
 

@@ -83,7 +83,8 @@ public sealed class RemoteAdoEndToEndTests : IAsyncLifetime
         using var connection = OpenRemote();
         using var command = connection.CreateCommand();
         command.CommandText = "CREATE TEMP TABLE t_probe(Id INT,Label STRING,PRIMARY KEY(Id));"
-            + " /* ; */ INSERT INTO t_probe(Id,Label) VALUES(1,'lane;''1');";
+            + " /* ; */ INSERT INTO t_probe(Id,Label) VALUES(1,'lane;''1');"
+            + (asynchronous ? " -- trailing ;" : " /* trailing ; */");
         Assert.Equal(1, asynchronous ? await command.ExecuteNonQueryAsync(deadline.Token) : command.ExecuteNonQuery());
         command.CommandText = "SELECT Label FROM t_probe WHERE Id=1";
         Assert.Equal("lane;'1", await command.ExecuteScalarAsync(deadline.Token));
@@ -93,6 +94,80 @@ public sealed class RemoteAdoEndToEndTests : IAsyncLifetime
         await Assert.ThrowsAsync<InvalidOperationException>(() => command.ExecuteNonQueryAsync(deadline.Token));
         command.CommandText = "SELECT count(*) FROM t_probe";
         Assert.Equal(1L, await command.ExecuteScalarAsync(deadline.Token));
+    }
+
+    [Fact]
+    public async Task RemoteScript_TriggerBodySemicolonStaysInsideItsStatement()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var connection = OpenRemote();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE script_probe (id INT, value INT, PRIMARY KEY (id))";
+        await command.ExecuteNonQueryAsync(deadline.Token);
+        command.CommandText = """
+            CREATE TRIGGER script_normalize BEFORE INSERT ON script_probe FOR EACH ROW
+            LANGUAGE SQL AS BEGIN
+                SET NEW.value = NEW.value + 1;
+            END;
+            INSERT INTO script_probe (id, value) VALUES (1, 40)
+            """;
+        Assert.Equal(1, await command.ExecuteNonQueryAsync(deadline.Token));
+        command.CommandText = "SELECT value FROM script_probe WHERE id = 1";
+        Assert.Equal(41L, await command.ExecuteScalarAsync(deadline.Token));
+    }
+
+    [Fact]
+    public async Task RemoteScript_MissingPreciseParameterRejectsBeforeWritingPrefix()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var connection = OpenRemote();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE script_missing(id INT, stamp DATETIME2 NULL, PRIMARY KEY(id))";
+        await command.ExecuteNonQueryAsync(deadline.Token);
+        command.CommandText = "INSERT INTO script_missing(id) VALUES(1); INSERT INTO script_missing(id, stamp) VALUES(2, @missing)";
+        command.Parameters.AddWithValue("@known", DateTime.UnixEpoch);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => command.ExecuteNonQueryAsync(deadline.Token));
+        command.CommandText = "INSERT INTO script_missing(id, stamp) VALUES(1, ?); INSERT INTO script_missing(id, stamp) VALUES(2, ?)";
+        Assert.Throws<InvalidOperationException>(() => command.ExecuteNonQuery());
+        command.Parameters.Clear();
+        command.CommandText = "SELECT count(*) FROM script_missing";
+        Assert.Equal(0L, await command.ExecuteScalarAsync(deadline.Token));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RemoteScript_PreciseParametersBindPerStatementAndPreserveTicks(bool positional)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var connection = OpenRemote();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE script_dates(id INT, stamp DATETIME2 NULL, PRIMARY KEY(id))";
+        await command.ExecuteNonQueryAsync(deadline.Token);
+        var first = DateTime.UnixEpoch.AddTicks(1);
+        var second = first.AddTicks(4);
+        command.CommandText = positional
+            ? "INSERT INTO script_dates(id, stamp) VALUES(1, ?); /* ? */ INSERT INTO script_dates(id, stamp) VALUES(2, ?); INSERT INTO script_dates(id, stamp) VALUES(3, ?)"
+            : "INSERT INTO script_dates(id, stamp) VALUES(1, @first); /* @skip */ INSERT INTO script_dates(id, stamp) VALUES(2, :second); INSERT INTO script_dates(id, stamp) VALUES(3, @FIRST)";
+        command.Parameters.AddWithValue("@first", first);
+        command.Parameters.AddWithValue("@second", second);
+        if (positional)
+        {
+            command.Parameters.AddWithValue("@third", first);
+            command.ExecuteNonQuery();
+        }
+        else
+            await command.ExecuteNonQueryAsync(deadline.Token);
+        command.Parameters.Clear();
+        command.CommandText = "SELECT stamp FROM script_dates ORDER BY id";
+        await using var reader = await command.ExecuteReaderAsync(deadline.Token);
+        Assert.True(await reader.ReadAsync(deadline.Token));
+        Assert.Equal(first, reader.GetValue(0));
+        Assert.True(await reader.ReadAsync(deadline.Token));
+        Assert.Equal(second, reader.GetValue(0));
+        Assert.True(await reader.ReadAsync(deadline.Token));
+        Assert.Equal(first, reader.GetValue(0));
+        Assert.False(await reader.ReadAsync(deadline.Token));
     }
 
     [Fact]

@@ -105,6 +105,9 @@ public sealed partial class SonnetMqStore : IDisposable
     // 模拟死信已发布、原组 ACK 尚未写入时的中断。
     internal Action? BeforeDeadLetterAckTestHook { get; set; }
 
+    /// <summary>测试专用，在冷读取得段句柄后交错执行其它主题的读取。</summary>
+    internal Action<string>? AfterColdHandleAcquireTestHook { get; set; }
+
     internal long ColdPayloadBytesSkipped => Interlocked.Read(ref _coldPayloadBytesSkipped);
 
     /// <summary>
@@ -1257,29 +1260,28 @@ public sealed partial class SonnetMqStore : IDisposable
     private long FindOffsetAtOrAfter(TopicState state, DateTimeOffset timestampUtc)
     {
         long threshold = timestampUtc.UtcTicks;
-        if (_options.OpenMode == SonnetMqOpenMode.SingleFile)
+        // 仅扫描保留的冷区。尚未刷新且已经逐出热尾的消息也必须可见。
+        // 热尾还可能包含比目录段更早的 legacy 日志，直接按内存顺序查找。
+        if (state.TrimmedBeforeOffset < state.HotTailStartOffset)
         {
-            for (int i = 0; i < state.HotMessageCount; i++)
+            state.Writer?.Flush(flushToDisk: false);
+            foreach (SegmentState segment in state.Segments)
             {
-                StoredMessage message = state.GetHotMessage(i);
-                if (message.TimestampUtc.UtcTicks >= threshold)
-                    return message.Offset;
-            }
-            return state.NextOffset;
-        }
-
-        foreach (SegmentState segment in state.Segments)
-        {
-            if (!File.Exists(segment.Path))
-                continue;
-            SafeFileHandle handle = _handleCache.Acquire(segment.Path);
-            long length = RandomAccess.GetLength(handle);
-            long position = 0;
-            while (TryReadRecordAt(handle, position, length, long.MaxValue, long.MaxValue, out var record, out long nextPosition))
-            {
-                position = nextPosition;
-                if (record.Type == RecordTypeMessage && record.Ticks >= threshold)
-                    return record.Offset;
+                if (segment.BaseOffset >= state.HotTailStartOffset)
+                    break;
+                using var lease = _handleCache.Acquire(segment.Path);
+                long length = RandomAccess.GetLength(lease.Handle);
+                long position = 0;
+                while (TryReadRecordAt(lease.Handle, position, length, long.MaxValue, long.MaxValue, out var record, out long nextPosition))
+                {
+                    position = nextPosition;
+                    if (record.Type != RecordTypeMessage || record.Offset < state.TrimmedBeforeOffset)
+                        continue;
+                    if (record.Offset >= state.HotTailStartOffset)
+                        break;
+                    if (record.Ticks >= threshold)
+                        return record.Offset;
+                }
             }
         }
 
@@ -1326,7 +1328,9 @@ public sealed partial class SonnetMqStore : IDisposable
                 break;
 
             var segment = state.Segments[segmentIndex];
-            SafeFileHandle handle = _handleCache.Acquire(segment.Path);
+            using var lease = _handleCache.Acquire(segment.Path);
+            AfterColdHandleAcquireTestHook?.Invoke(state.Topic);
+            SafeFileHandle handle = lease.Handle;
             long length = RandomAccess.GetLength(handle);
             window?.Reset();
 
@@ -1554,7 +1558,7 @@ public sealed partial class SonnetMqStore : IDisposable
         if (_options.RetentionMaxAge is { } maxAge)
         {
             // 按段粒度：丢弃「整段最新记录都已超龄」的非活跃段（与 RetentionMaxBytes 的按段裁剪一致，
-            // 也与 Kafka 时间保留一致），无需常驻每条时间戳。段最新记录 ticks = 顺序扫描取最大（ticks 随发布单调）。
+            // 也与 Kafka 时间保留一致），无需常驻每条时间戳。系统时钟可能回拨，取整段最大时间戳。
             long threshold = (DateTimeOffset.UtcNow - maxAge).UtcTicks;
             for (int i = 0; i < state.Segments.Count; i++)
             {
@@ -1592,14 +1596,15 @@ public sealed partial class SonnetMqStore : IDisposable
         }
     }
 
-    /// <summary>顺序扫描一个段，返回其消息记录的最大 ticks（ticks 随发布单调，即最新记录时间戳）。段无消息记录返回 false。</summary>
+    /// <summary>顺序扫描一个段，返回其消息记录的最大 ticks。段无消息记录返回 false。</summary>
     private bool TryGetSegmentNewestTicks(SegmentState segment, out long newestTicks)
     {
         newestTicks = 0;
         if (!File.Exists(segment.Path))
             return false;
 
-        SafeFileHandle handle = _handleCache.Acquire(segment.Path);
+        using var lease = _handleCache.Acquire(segment.Path);
+        SafeFileHandle handle = lease.Handle;
         long length = RandomAccess.GetLength(handle);
         long position = 0;
         bool any = false;
@@ -1615,7 +1620,7 @@ public sealed partial class SonnetMqStore : IDisposable
             position = nextPosition;
             if (record.Type == RecordTypeMessage)
             {
-                newestTicks = record.Ticks;
+                newestTicks = Math.Max(newestTicks, record.Ticks);
                 any = true;
             }
         }
@@ -2529,38 +2534,53 @@ public sealed partial class SonnetMqStore : IDisposable
     }
 
     /// <summary>
-    /// 有界只读段句柄 LRU，落地 <see cref="SonnetMqOptions.SegmentCacheSize"/>。冷读复用已打开句柄，
-    /// 超容量按最近最少使用关闭最久未用句柄。只读句柄可并发 <c>RandomAccess.Read</c>，无需与写序列化；
-    /// 自持一把锁保护 LRU 结构本身。
+    /// 主题之间共享空闲只读段句柄 LRU。同一主题的读取和删段持有同一把主题锁。
+    /// 借出的句柄移出 LRU，避免其它主题的淘汰操作关闭读取中的句柄。
     /// </summary>
     private sealed class SegmentHandleCache : IDisposable
     {
         private readonly int _capacity;
         private readonly object _sync = new();
         private readonly LinkedList<string> _lru = new();
-        private readonly Dictionary<string, (SafeFileHandle Handle, LinkedListNode<string> Node)> _entries =
-            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Lease> _entries = new(StringComparer.Ordinal);
         private bool _disposed;
 
         public SegmentHandleCache(int capacity) => _capacity = capacity;
 
-        public SafeFileHandle Acquire(string path)
+        /// <summary>仅由读取段的调用方持有，离开当前段时归还。</summary>
+        public readonly record struct Lease(SegmentHandleCache Owner, LinkedListNode<string> Node, SafeFileHandle Handle) : IDisposable
+        {
+            /// <summary>让空闲句柄重新参与缓存淘汰。</summary>
+            public void Dispose() => Owner.Return(this);
+        }
+
+        public Lease Acquire(string path)
         {
             lock (_sync)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
-                if (_entries.TryGetValue(path, out var existing))
+                if (_entries.Remove(path, out var existing))
                 {
                     _lru.Remove(existing.Node);
-                    _lru.AddFirst(existing.Node);
-                    return existing.Handle;
+                    return existing;
                 }
+            }
 
-                var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var node = _lru.AddFirst(path);
-                _entries[path] = (handle, node);
+            return new Lease(this, new LinkedListNode<string>(path),
+                File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        }
+
+        private void Return(Lease lease)
+        {
+            lock (_sync)
+            {
+                if (_disposed || !_entries.TryAdd(lease.Node.Value, lease))
+                {
+                    lease.Handle.Dispose();
+                    return;
+                }
+                _lru.AddFirst(lease.Node);
                 EvictIfNeeded();
-                return handle;
             }
         }
 
