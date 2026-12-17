@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { computed, ref, shallowRef, watch, nextTick, h, effectScope } from 'vue';
 import { createPinia, defineStore, disposePinia } from 'pinia';
+import { loadVscodeBridge } from './vscode-bridge-fixture.mjs';
 
 const webRoot = fileURLToPath(new URL('../', import.meta.url));
 
@@ -138,6 +139,7 @@ async function fixture(overrides = {}, bootstrap) {
   await module.link((specifier) => {
     if (specifier === 'vue') return vue;
     if (specifier === 'pinia') return piniaModule;
+    if (specifier === '@/bridge/vscodeBridge') return loadVscodeBridge(context);
     if (specifier === '@/preview/policy') return new SyntheticModule(['previewEnabled'], function () { this.setExport('previewEnabled', false); }, { context });
     assert.equal(specifier, '@/api/studioNativeBridge'); return native;
   });

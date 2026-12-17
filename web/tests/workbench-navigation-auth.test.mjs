@@ -9,6 +9,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { SourceTextModule, SyntheticModule, createContext } from 'node:vm';
 import test from 'node:test';
 import axios from 'axios';
+import { loadVscodeBridge } from './vscode-bridge-fixture.mjs';
 import * as vue from 'vue';
 import { createPinia, defineStore, disposePinia, setActivePinia } from 'pinia';
 import { createRouter, createMemoryHistory } from 'vue-router';
@@ -47,7 +48,7 @@ async function navigationFixture({ base = '/', authenticated = false, setupError
   } };
   const imports = {
     '@/preview/policy': synthetic(context, { previewEnabled: false, previewRouteAllowed: () => true }),
-    'vue-router': synthetic(context, { createRouter, createWebHistory: createMemoryHistory }),
+    'vue-router': synthetic(context, { createRouter, createWebHistory: createMemoryHistory, createWebHashHistory: () => assert.fail('Unexpected webview history') }),
     '@/views/WelcomeView.vue': synthetic(context, { default: {} }),
     '@/stores/auth': synthetic(context, { useAuthStore: () => auth }),
     '@/stores/setup': synthetic(context, { useSetupStore: () => setup }),
@@ -134,7 +135,11 @@ test('Initial setup/login API requests share the explicit deployment base', { ti
     const context = createContext({ console });
     const module = sourceModule(context, 'src/api/client.ts', base);
     const dependency = synthetic(context, { default: axios });
-    await module.link(() => dependency); await module.evaluate({ timeout: 1000 });
+    await module.link((name) => {
+      if (name === '@/bridge/vscodeBridge') return loadVscodeBridge(context);
+      assert.equal(name, 'axios'); return dependency;
+    });
+    await module.evaluate({ timeout: 1000 });
     const api = module.namespace.createApiClient(() => null);
     assert.equal(api.getUri({ url: '/v1/auth/login' }), `${base}v1/auth/login`);
     assert.equal(api.getUri({ url: '/v1/setup/status' }), `${base}v1/setup/status`);
@@ -145,7 +150,11 @@ test('API clients expire only the current token on fulfilled and rejected 401 re
   const context = createContext({ console });
   const module = sourceModule(context, 'src/api/client.ts');
   const dependency = synthetic(context, { default: axios });
-  await module.link(() => dependency); await module.evaluate({ timeout: 1000 });
+  await module.link((name) => {
+    if (name === '@/bridge/vscodeBridge') return loadVscodeBridge(context);
+    assert.equal(name, 'axios'); return dependency;
+  });
+  await module.evaluate({ timeout: 1000 });
 
   const token = 'current';
   let expired = 0;
@@ -188,6 +197,7 @@ test('Auth store clears an expired session once and ignores repeated expiration 
     '@/api/client': synthetic(context, client),
     '@/copilot/browserDirectEntry': synthetic(context, { clearBrowserDirectAccessToken() {} }),
     '@/preview/session': synthetic(context, { clearPreviewSession() {} }),
+    '@/bridge/vscodeBridge': await loadVscodeBridge(context),
   };
   const module = sourceModule(context, 'src/stores/auth.ts');
   await module.link((specifier) => imports[specifier]); await module.evaluate({ timeout: 1000 });
@@ -227,7 +237,11 @@ test('Actual SSE subscriptions stay under deployment base, encode token/channels
     }
     const context = createContext({ console, URLSearchParams, EventSource: EventSourceFixture });
     const module = sourceModule(context, 'src/api/events.ts', base);
-    await module.link(() => {}); await module.evaluate({ timeout: 1000 });
+    await module.link((name) => {
+      assert.equal(name, '@/bridge/vscodeBridge');
+      return loadVscodeBridge(context);
+    });
+    await module.evaluate({ timeout: 1000 });
     for (const channels of [undefined, ['metrics', 'db']]) {
       const token = 'token+/= :&?#';
       const close = module.namespace.subscribeServerEvents(token, { channels, onEvent() {} });
@@ -297,6 +311,7 @@ test('Actual connection store uses configured local path, migrates only old buil
       pinia: synthetic(context, { defineStore }),
       '@/api/studioNativeBridge': synthetic(context, { getStudioNativeBridge: async () => null, readStudioConnectionIdentity: () => null, studioManagedServerPresentation: () => ({}) }),
       '@/preview/policy': synthetic(context, { previewEnabled: false }),
+      '@/bridge/vscodeBridge': await loadVscodeBridge(context),
     };
     const module = sourceModule(context, 'src/stores/connections.ts', '/Gateway/SonnetDB/');
     await module.link((specifier) => imports[specifier]); await module.evaluate({ timeout: 1000 });

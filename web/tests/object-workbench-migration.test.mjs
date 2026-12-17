@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { SourceTextModule, SyntheticModule } from 'node:vm';
 import test from 'node:test';
 import axios from 'axios';
+import { loadVscodeBridge } from './vscode-bridge-fixture.mjs';
 import * as vue from 'vue';
 import { compileScript, parse } from '@vue/compiler-sfc';
 
@@ -70,7 +71,11 @@ async function fixture({ actualAxios = false, honorAbort = true } = {}) {
     });
   };
   const clientModule = new SourceTextModule(stripTypeScriptTypes(source('client').replace('import.meta.env.BASE_URL', "'http://first.invalid'"), { mode: 'transform' }));
-  await clientModule.link(() => synthetic({ default: { create: (config) => axios.create({ ...config, adapter: (request) => transport(request.method, request.url, request.data, request, true) }) } }));
+  await clientModule.link((name) => {
+    if (name === '@/bridge/vscodeBridge') return loadVscodeBridge();
+    assert.equal(name, 'axios');
+    return synthetic({ default: { create: (config) => axios.create({ ...config, adapter: (request) => transport(request.method, request.url, request.data, request, true) }) } });
+  });
   await clientModule.evaluate({ timeout: 3000 });
   const createApiClient = (getToken) => {
     if (actualAxios) return vue.markRaw(clientModule.namespace.createApiClient(getToken));

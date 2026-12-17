@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { createContext, SourceTextModule, SyntheticModule } from 'node:vm';
 import test from 'node:test';
 import axios from 'axios';
+import { loadVscodeBridge } from './vscode-bridge-fixture.mjs';
 import * as vue from 'vue';
 
 const source = readFileSync(new URL('../src/components/MeasurementWorkbench.vue', import.meta.url), 'utf8');
@@ -59,7 +60,11 @@ async function fixture({ autoReads = true, honorAbort = true, actualAxios = fals
   } }));
   if (actualAxios) {
     const client = new SourceTextModule(stripTypeScriptTypes(read('api/client').replace('import.meta.env.BASE_URL', "'http://first.invalid'"), { mode: 'transform' }), { context });
-    await client.link(() => synthetic({ default: { create(options) { const value = makeActualClient(); value.defaults.timeout = options.timeout; return value; } } }));
+    await client.link((name) => {
+      if (name === '@/bridge/vscodeBridge') return loadVscodeBridge(context);
+      assert.equal(name, 'axios');
+      return synthetic({ default: { create(options) { const value = makeActualClient(); value.defaults.timeout = options.timeout; return value; } } });
+    });
     await client.evaluate({ timeout: 3000 }); auth.api = vue.markRaw(client.namespace.createApiClient(() => auth.state?.token ?? null));
   } else auth.api = vue.markRaw({ defaults: vue.reactive({ baseURL: 'http://first.invalid' }), post });
   const native = (name) => new SourceTextModule(stripTypeScriptTypes(read(name), { mode: 'transform' }), { context, identifier: name });

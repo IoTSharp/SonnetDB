@@ -178,6 +178,10 @@ jobs:
         working-directory: extensions/sonnetdb-vscode
         run: npm test
 
+      - name: Install Web Admin dependencies for packaging
+        working-directory: web
+        run: npm ci
+
       - name: Package VS Code extension
         working-directory: extensions/sonnetdb-vscode
         run: npm run package:vsix
@@ -205,6 +209,14 @@ jobs:
       - name: Install extension dependencies
         working-directory: extensions/sonnetdb-vscode
         run: npm ci
+
+      - name: Install Web Admin dependencies for the extension host
+        working-directory: web
+        run: npm ci
+
+      - name: Build embedded Web Admin
+        working-directory: extensions/sonnetdb-vscode
+        run: npm run build:web-admin
 
       - name: Run Extension Host smoke
         working-directory: extensions/sonnetdb-vscode

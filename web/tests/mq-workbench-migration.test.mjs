@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { SourceTextModule, SyntheticModule } from 'node:vm';
 import test from 'node:test';
 import axios from 'axios';
+import { loadVscodeBridge } from './vscode-bridge-fixture.mjs';
 import * as vue from 'vue';
 import { compileScript, parse } from '@vue/compiler-sfc';
 
@@ -66,6 +67,7 @@ async function fixture({ autoReads = true, honorAbort = true, actualAxios = fals
     : { topic, consumerGroup: ' Group:Original ', nextOffset: 101 };
   const clientModule = new SourceTextModule(stripTypeScriptTypes(clientSource.replace('import.meta.env.BASE_URL', "'http://first.invalid'"), { mode: 'transform' }));
   await clientModule.link((name) => {
+    if (name === '@/bridge/vscodeBridge') return loadVscodeBridge();
     assert.equal(name, 'axios');
     return synthetic({ default: { create(config) {
       return axios.create({ ...config, adapter: async (request) => {
