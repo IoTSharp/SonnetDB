@@ -14,7 +14,7 @@
     <SonnetDbVectorDataVersion Condition="'$(TargetFramework)' != 'net11.0'">10.11.0</SonnetDbVectorDataVersion>
   </PropertyGroup>
   <ItemGroup Label="Core">
-    <PackageVersion Include="DotNetCore.CAP" Version="10.0.2" />
+    <PackageVersion Include="DotNetCore.CAP" Version="10.1.0" />
     <PackageVersion Include="Quartz" Version="4.8.1" />
     <PackageVersion Include="Quartz.Serialization.SystemTextJson" Version="4.8.1" />
     <PackageVersion Include="SonnetDB" Version="$(SonnetDbQuartzProviderVersion)" Condition="'$(SonnetDbQuartzProviderVersion)' != ''" />
