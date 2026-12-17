@@ -1,3 +1,10 @@
+## 2026-12-17（Asia/Shanghai）扩展引用安全对齐
+
+- 用户授权处理两个既有子模块差异。MQTTnet.AspNetCore.Routing 子模块原本干净但检出旧提交 `1f1ec475ff3a364ab75f669467c1e2720fdcc73a`；直连远端读取因 TLS EOF 失败，使用本机代理重读 `origin/master` 为 `090900a151bc2d58c0c2ff5415bdc3e996529fc7`。经祖先检查后仅以 `git merge --ff-only` 快进到该 `v5.3.2` 提交，保留 `Fix case-sensitive MQTT route aliases`。子模块前后均无本地源码改动或新提交，父仓 MQTT gitlink 恢复与原记录一致，未形成回退。
+- sonnetdb-grafana 子模块原本干净；父仓引用从 `c37a909396daf7531200bd519681bf0949461a72` 前进到远端已可达的 `afebd9503dc446275a89b9af500263ccc98ecdf7`（`fix(grafana): address Catalog validation feedback` / `v0.1.1`）。未在子模块内创建空提交或重复推送。Grafana 的 npm/build/package/import、完整 CI、运行时和生产验证仍为 NOT_RUN。
+- 本次父仓待提交范围仅为 Grafana gitlink 与本节、CHANGELOG 的事实记录；MQTT 不在父仓差异中。提交前须重跑规定的 restore、format 和暂存差异检查。仅推送 GitHub `origin/main`，不自动处理已分叉的 `gitee/main`。
+- 提交前最终树的 `dotnet restore SonnetDB.slnx`、规定的 `dotnet format ... --verify-no-changes`（工作区加载警告、无格式违规）和 `git diff --cached --check` 均 PASS。未运行 Grafana npm/build/package/import 或完整 CI；这些与子模块引用已可达性和父仓格式门禁分别记录，不能相互替代。
+
 ## 2026-12-16（Asia/Shanghai）main 混合读写深度复测
 
 - 本轮基于 `main@391f6ee18b8c967f0b0bbfe7149179e474dc49ab` 及共享工作树。用户随后授权提交本批时序代码并推送 GitHub main。提交前按独立索引导出精确快照，运行全解决方案还原和格式检查。保留 MQ、SQL 解析、远程 ADO、遥测基准、两个子模块及共享文档中对应段落。未发布、部署或操作业务数据。
