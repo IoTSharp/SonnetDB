@@ -138,6 +138,7 @@ jobs:
 
   upload-coverage-csharp:
     name: Upload Coverage (C#)
+    timeout-minutes: 25
     needs: build-and-test
     if: ${{ !cancelled() && needs.build-and-test.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
@@ -155,6 +156,9 @@ jobs:
           file: coverage.cobertura.xml
           language: C#
           label: code-coverage-agent
+          # Processing is asynchronous. Keep a failed or unprocessed report blocking.
+          wait-for-processing-timeout: 1200
+          fail-on-error: true
 
   format-check:
     name: Format Check
