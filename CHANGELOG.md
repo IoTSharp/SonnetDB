@@ -29,7 +29,7 @@
 
 - [SonnetMQ](docs/mq-high-level-client.md) 支持按消息 ID 查询保留窗口内的发布位点和正文摘要。修复客户端混批去重位点校验、预取取消与拒绝后的重读、消费组跨段裁剪恢复。死信按原主题、组和位点去重，原消息标识保存在 `x-original-message-id`。复用现有日志布局。
 - [批写回执](docs/iotsharp-receipts-and-latest.md) 增加管理员只读核对和按库补算新点限速，限速默认关闭。Server 可配置 MQ 同步、去重窗口和死信阈值。
-- VS Code 扩展开发依赖 `minimatch` 更新到 11.0.8，相应传递依赖更新到 1.1.0。该版本声明 Node.js 20 或 22 及以上。
+- Web 开发依赖 Vite 升至 6.4.6，VS Code 扩展开发依赖 `minimatch` 升至 11.0.10，修复 GHSA-p4f5-76q4-ffq7 和 GHSA-3924-r96c-gp9w。
 
 ### 单字段时序窗口
 

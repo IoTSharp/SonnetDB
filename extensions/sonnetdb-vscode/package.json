@@ -459,7 +459,7 @@
     "package:vsix": "npm run build:web-admin && npm run test && npm run build:language-server && node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && vsce package --no-dependencies --out dist/sonnetdb-vscode.vsix"
   },
   "overrides": {
-    "minimatch": "11.0.8"
+    "minimatch": "11.0.10"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
