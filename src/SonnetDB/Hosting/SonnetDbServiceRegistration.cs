@@ -85,6 +85,9 @@ internal static class SonnetDbServiceRegistration
             {
                 RuntimeMetrics = sp.GetRequiredService<ServerRuntimeMetrics>(),
                 ReceiptClock = sp.GetRequiredService<TimeProvider>(),
+                DatabaseOpenTimeout = options.DatabaseOpenTimeoutSeconds is int seconds
+                    ? TimeSpan.FromSeconds(seconds)
+                    : null,
                 SegmentOptions = new() { BlockWindowWidth = options.TimeSeriesBlockWindowWidth },
                 ReceiptPolicy = new MeasurementReceiptPolicy
                 {

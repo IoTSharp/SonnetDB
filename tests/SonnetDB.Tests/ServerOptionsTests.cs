@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using SonnetDB.Configuration;
 using SonnetDB.Engine;
 using SonnetDB.Hosting;
@@ -8,6 +9,54 @@ namespace SonnetDB.Tests;
 
 public sealed class ServerOptionsTests
 {
+    /// <summary>未配置时保留原预算，显式秒数必须落在有限范围内。</summary>
+    [Fact]
+    public void Bind_DatabaseOpenTimeoutValidatesSeconds()
+    {
+        const string key = "SonnetDBServer:DatabaseOpenTimeoutSeconds";
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.Null(ServerOptionsBinder.Bind(config).DatabaseOpenTimeoutSeconds);
+        config[key] = "1";
+        Assert.Equal(1, ServerOptionsBinder.Bind(config).DatabaseOpenTimeoutSeconds);
+        config[key] = "14400";
+        Assert.Equal(14_400, ServerOptionsBinder.Bind(config).DatabaseOpenTimeoutSeconds);
+        config[key] = "0";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[key] = "-1";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[key] = "14401";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+    }
+
+    /// <summary>通过实际宿主绑定两小时单库期限，自动打开已有库并新建第二个库。</summary>
+    [Fact]
+    public async Task BuildApp_DatabaseOpenTimeoutReachesRegistry()
+    {
+        var root = Directory.CreateTempSubdirectory("sndb-open-budget-");
+        try
+        {
+            using (var seed = new TsdbRegistry(root.FullName))
+                Assert.True(seed.TryCreate("existing", out _));
+
+            await using var host = Program.BuildApp([
+                "--contentRoot", root.FullName, "--hostBuilder:reloadConfigOnChange=false",
+                "--SonnetDBServer:DataRoot", root.FullName,
+                "--SonnetDBServer:DatabaseOpenTimeoutSeconds=7200"
+            ]);
+            var registry = host.Services.GetRequiredService<TsdbRegistry>();
+            Assert.Equal(TimeSpan.FromHours(2), registry.DatabaseOpenTimeout);
+            Assert.True(registry.TryGet("existing", out _));
+            Assert.True(registry.TryCreate("created", out _));
+        }
+        finally
+        {
+            root.Refresh();
+            if (root.Exists && root.LinkTarget is null && root.Name.StartsWith("sndb-open-budget-", StringComparison.Ordinal)
+                && root.Parent?.FullName == Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())))
+                root.Delete(recursive: true);
+        }
+    }
+
     /// <summary>保留空间、单作业与共享池三个额度独立，零值保持旧行为，负数在启动时拒绝。</summary>
     [Fact]
     public void Bind_BackgroundCompactionFreeSpace_PreservesIndependentLimits()

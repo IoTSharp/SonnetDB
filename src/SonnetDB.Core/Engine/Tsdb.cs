@@ -615,7 +615,8 @@ public sealed partial class Tsdb : IDisposable
         ArgumentNullException.ThrowIfNull(options.WalRecovery);
         options.WalRecovery.Validate();
         using var recoveryDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        recoveryDeadline.CancelAfter(options.WalRecovery.EffectiveTimeout);
+        // 大库校验已发布段可能远长于 WAL 回放。仅扩展外层协作期限，不放宽 WAL 自身的恢复预算。
+        recoveryDeadline.CancelAfter(options.DatabaseOpenTimeout ?? options.WalRecovery.EffectiveTimeout);
         cancellationToken = recoveryDeadline.Token;
         ArgumentNullException.ThrowIfNull(options.SqlMemory);
         options.SqlMemory.Validate();

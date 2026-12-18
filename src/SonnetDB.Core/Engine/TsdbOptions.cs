@@ -85,6 +85,9 @@ public sealed record TsdbOptions
         MaxReadBytes: 4L * 1024 * 1024 * 1024,
         Timeout: TimeSpan.FromMinutes(1));
 
+    /// <summary>Server 为单库打开指定的总时限。未指定时沿用 WAL 预算，各 WAL 阶段仍执行自身限制。</summary>
+    internal TimeSpan? DatabaseOpenTimeout { get; init; }
+
     /// <summary>Retention TTL 策略（默认禁用，保持向后兼容）。</summary>
     public RetentionPolicy Retention { get; init; } = RetentionPolicy.Default;
 

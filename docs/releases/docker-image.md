@@ -60,6 +60,12 @@ docker run --rm \
 - `http://127.0.0.1:5080/healthz`
 - `http://127.0.0.1:5080/metrics`
 
+## 大库打开时限
+
+支持此选项的服务端可设置 `SONNETDB_SonnetDBServer__DatabaseOpenTimeoutSeconds=7200`，为每个数据库的打开与恢复设置两小时协作时限。JSON 配置键为 `SonnetDBServer:DatabaseOpenTimeoutSeconds`，有效范围为 1 至 14400 秒。省略时沿用引擎原有的一分钟期限。5.3.0 正式镜像尚未包含此选项。
+
+大库启动时，已发布数据段校验可能先耗尽总时限，随后在 `ReplayWithCheckpoint` 检查取消令牌时退出。应先在副本中核对启动耗时和存储错误，再按实测值设置时限。校验会在支持取消的位置检测截止时间。此项设置不跳过校验，不修改 WAL 自身的记录数、字节数或单独的恢复期限，也不控制整个实例的就绪时间。
+
 ## 首次初始化与远程部署
 
 空数据目录的 `/v1/setup/initialize` 允许创建第一个管理员，因此首次启动应保持主机端口仅对本机开放。仓库 Compose 默认将 HTTP `5080`、Frame `5081`、MQTT `1883` 以及可选观测栈端口全部发布到 `127.0.0.1`。开发用 `docker-compose.override.yml` 只增加镜像构建配置，仍沿用这些端口边界。容器内部继续监听全部容器接口，容器网络内的客户端应处于同一受信任部署边界。

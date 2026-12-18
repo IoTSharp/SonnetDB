@@ -115,6 +115,10 @@ internal static class ServerOptionsBinder
         if (options.Copilot.Docs.Roots.Count == 0)
             options.Copilot.Docs.Roots.AddRange(DefaultCopilotDocsRoots);
 
+        if (options.DatabaseOpenTimeoutSeconds is < 1 or > 14_400)
+            throw new ArgumentOutOfRangeException(nameof(options.DatabaseOpenTimeoutSeconds),
+                "SonnetDBServer:DatabaseOpenTimeoutSeconds 必须在 1 至 14400 秒之间。");
+
         options.RelationalTableWarmupConcurrency = Math.Clamp(
             options.RelationalTableWarmupConcurrency,
             1,

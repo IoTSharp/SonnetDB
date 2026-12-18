@@ -113,6 +113,9 @@ public sealed partial class TsdbRegistry : IDisposable
     /// <summary>新建、挂载及自动加载数据库共同使用的段写入配置。</summary>
     internal SegmentWriterOptions SegmentOptions { get; init; } = SegmentWriterOptions.Default;
 
+    /// <summary>所有新建、重开与挂载数据库共用的单库打开时限。</summary>
+    internal TimeSpan? DatabaseOpenTimeout { get; init; }
+
     /// <summary>新建及自动加载数据库共同使用的回执容量策略。</summary>
     internal MeasurementReceiptPolicy ReceiptPolicy { get; init; } = MeasurementReceiptPolicy.Default;
     internal TimeProvider ReceiptClock { get; init; } = TimeProvider.System;
@@ -360,6 +363,7 @@ public sealed partial class TsdbRegistry : IDisposable
             AllowUserFunctions = false,
             Kv = _kvOptions,
             SegmentWriterOptions = SegmentOptions,
+            DatabaseOpenTimeout = DatabaseOpenTimeout,
             SqlMemory = _sqlMemoryOptions,
             MeasurementSchemaPolicy = _measurementSchemaPolicy,
             ReceiptPolicy = ReceiptPolicy,

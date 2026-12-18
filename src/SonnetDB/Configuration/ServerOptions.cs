@@ -15,6 +15,9 @@ public sealed class ServerOptions
     /// </summary>
     public bool AutoLoadExistingDatabases { get; set; } = true;
 
+    /// <summary>每个数据库打开与恢复的协作时限（秒，1 至 14400）。省略时沿用引擎默认的一分钟。</summary>
+    public int? DatabaseOpenTimeoutSeconds { get; set; }
+
     /// <summary>
     /// 可选的已有嵌入式数据库目录。指定时只挂载这一目录，控制面仍位于 <see cref="DataRoot"/>。
     /// </summary>

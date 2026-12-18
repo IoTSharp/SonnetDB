@@ -511,21 +511,30 @@ public sealed class TsdbAtomicPointWalTests : IDisposable
         Assert.Equal(2, CatalogFileCodec.Load(TsdbPaths.CatalogPath(_root)).PersistenceFormatVersion);
     }
 
-    [Fact]
-    public void RecoveryBudgetOrCancellation_DoesNotTruncateExistingWal()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(7200)]
+    public void RecoveryBudgetOrCancellation_DoesNotTruncateExistingWal(int? timeoutSeconds)
     {
+        var opening = Options with
+        {
+            DatabaseOpenTimeout = timeoutSeconds is int seconds ? TimeSpan.FromSeconds(seconds) : null
+        };
         Tsdb db = Tsdb.Open(Options);
         db.Write(MakePoint(1));
         db.CrashSimulationCloseWal();
         string path = Assert.Single(WalSegmentLayout.Enumerate(TsdbPaths.WalDir(_root))).Path;
         byte[] before = File.ReadAllBytes(path);
-        Assert.Throws<InvalidDataException>(() => Tsdb.Open(Options with { WalRecovery = new AtomicPointWalRecoveryOptions(MaxRecords: 1) }));
+        Assert.Throws<InvalidDataException>(() => Tsdb.Open(opening with { WalRecovery = new AtomicPointWalRecoveryOptions(MaxRecords: 1) }));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Throws<InvalidDataException>(() => Tsdb.Open(opening with { WalRecovery = new AtomicPointWalRecoveryOptions(MaxReadBytes: 64) }));
         Assert.Equal(before, File.ReadAllBytes(path));
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
-        Assert.Throws<OperationCanceledException>(() => Tsdb.Open(Options, cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => Tsdb.Open(opening, cancellation.Token));
         Assert.Equal(before, File.ReadAllBytes(path));
-        using var reopened = Tsdb.Open(Options);
+        using var reopened = Tsdb.Open(opening);
+        Assert.Equal(TimeSpan.FromMinutes(1), reopened.RuntimeOptions.WalRecovery.Timeout);
         AssertPoints(reopened, 1);
     }
 

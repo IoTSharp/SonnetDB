@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+- 新增服务端单库打开时限 `SonnetDBServer:DatabaseOpenTimeoutSeconds`。大库可为数据段校验预留时间，未配置时沿用原期限。保留 WAL 独立预算、完整性校验和外部取消。
+
 ## [5.3.0]
 
 ### 发布前修复与兼容性
