@@ -75,15 +75,17 @@ public sealed class QueryEngine
         IReadOnlySet<string> fieldNames,
         TimeRange range,
         CancellationToken cancellationToken,
-        Action throwIfCancellationRequested)
+        Action throwIfCancellationRequested,
+        TimeSeriesReadBudget? budget = null)
     {
         // Compaction publishes replacement segments before retiring the tombstones they consumed.
         // Reading tombstones first also handles a compaction publish between these two reads.
         var tombstones = _tombstones?.SnapshotByKey();
         var replacements = _vectorReplacements?.Snapshot();
-        var lease = _segments.AcquireSnapshot(cancellationToken: cancellationToken);
+        var lease = _segments.AcquireSnapshot(budget?.MaxSources ?? int.MaxValue, cancellationToken);
         try
         {
+            budget?.CheckSources((long)lease.SealingMemTables.Count + (lease.ActiveMemTable is null ? 0 : 1));
             var activeSlices = new Dictionary<SeriesFieldKey, (FieldType Type, ReadOnlyMemory<DataPoint> Points)>();
             if (lease.ActiveMemTable is { } active)
             {
@@ -111,11 +113,13 @@ public sealed class QueryEngine
             }
 
             return new MeasurementReadView(
-                this, lease, activeSlices, tombstones, replacements, throwIfCancellationRequested);
+                this, lease, activeSlices, tombstones, replacements, throwIfCancellationRequested, budget);
 
             void CaptureBucket(MemTableSeries bucket)
             {
-                var points = bucket.SnapshotRange(range.FromInclusive, range.ToInclusive);
+                var points = budget is null
+                    ? bucket.SnapshotRange(range.FromInclusive, range.ToInclusive)
+                    : bucket.SnapshotRange(range.FromInclusive, range.ToInclusive, budget);
                 activeSlices.Add(bucket.Key, (bucket.FieldType, points));
             }
         }
@@ -133,7 +137,8 @@ public sealed class QueryEngine
         IReadOnlyDictionary<(ulong SeriesId, string FieldName), Tombstone[]>? tombstones,
         (IReadOnlyDictionary<(ulong SeriesId, string FieldName, long Timestamp), FieldValue> Values,
             IReadOnlySet<(ulong SeriesId, string FieldName)> SeriesFields)? replacements,
-        Action throwIfCancellationRequested) : IDisposable
+        Action throwIfCancellationRequested,
+        TimeSeriesReadBudget? budget) : IDisposable
     {
         private bool _disposed;
         private int _openPointReaders;
@@ -157,7 +162,7 @@ public sealed class QueryEngine
         internal IEnumerable<DataPoint> Execute(PointQuery query)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return engine.ExecutePoints(query, budget: null, this);
+            return engine.ExecutePoints(query, budget, this);
         }
 
         internal IReadOnlyList<Tombstone> GetTombstones(in SeriesFieldKey key)
@@ -173,7 +178,7 @@ public sealed class QueryEngine
             foreach (var sealing in lease.SealingMemTables)
             {
                 CheckCancellation();
-                AppendBucketSlice(sealing, in key, from, to, slices, ref type);
+                AppendBucketSlice(sealing, in key, from, to, slices, ref type, budget);
             }
             if (activeSlices.TryGetValue(key, out var active))
             {
@@ -351,7 +356,11 @@ public sealed class QueryEngine
                 ThrowIfFieldTypeMismatch(memFieldType, blockRef);
 
                 if (!readers.TryGetValue(blockRef.SegmentId, out var reader))
+                {
+                    if (budget is not null && readView is not null)
+                        throw new InvalidDataException("有界读视图缺少候选段，不能返回部分数据。");
                     continue;
+                }
 
                 var descriptor = blockRef.Descriptor;
                 long lowerBound = Math.Max(from, descriptor.MinTimestamp);

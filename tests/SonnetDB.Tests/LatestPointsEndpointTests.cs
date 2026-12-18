@@ -21,6 +21,8 @@ namespace SonnetDB.Tests;
 public sealed class LatestPointsEndpointTests : IAsyncLifetime
 {
     private const string Path = "/v1/db/metrics/measurements/cpu/latest";
+    private const string AtPath = "/v1/db/metrics/measurements/cpu/points-at";
+    private const string AtRequest = """{"timestamp":10,"fields":["x"],"limit":1}""";
     private const string Request = """{"tags":{},"fields":["x"],"from":0,"to":9223372036854775807}""";
     private const string ReadToken = "latest-read-only";
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("sndb-latest-http-");
@@ -39,6 +41,9 @@ public sealed class LatestPointsEndpointTests : IAsyncLifetime
         };
         options.SqlHttpAdmission.PermitLimit = 1;
         options.SqlHttpAdmission.QueueLimit = 0;
+        // 使 512 列协议边界不受默认写入建模限额影响。
+        options.MeasurementSchema.MaxColumnsPerMeasurement = 513;
+        options.MeasurementSchema.MaxNewColumnsPerWrite = 513;
         _app = TestServerHost.Build(options);
         await _app.StartAsync(_deadline.Token);
         _client.BaseAddress = new Uri(_app.Services.GetRequiredService<IServer>()
@@ -81,6 +86,122 @@ public sealed class LatestPointsEndpointTests : IAsyncLifetime
         Assert.True(response.Headers.CacheControl?.NoStore);
         using var payload = JsonDocument.Parse(json);
         return payload.RootElement.Clone();
+    }
+
+    /// <summary>同一毫秒跨段和内存的可见点均保留，按请求字段次序返回，精确整数不经浮点转换。</summary>
+    [Fact]
+    public async Task PointsAt_PreservesOrderedDuplicatesAndRefusesPartialResults()
+    {
+        void Write(long t, long x, string key) => _db.Write(Point.Create("cpu", t, fields: new Dictionary<string, FieldValue>
+        {
+            ["x"] = FieldValue.FromLong(x),
+            ["s"] = FieldValue.FromString(key),
+            ["f"] = FieldValue.FromDouble(3.25),
+            ["b"] = FieldValue.FromBool(true)
+        }), _deadline.Token);
+
+        Write(9, 3, "outside");
+        Write(10, long.MinValue, "first");
+        _db.FlushNow();
+        Write(10, 8, "second");
+        Write(10, long.MaxValue, "third");
+        Write(11, 42, "outside");
+        const string body = """{"timestamp":10,"fields":["s","x","f","b"],"limit":3}""";
+        var data = await PostAsync(body, path: AtPath);
+        Assert.Equal(10, data.GetProperty("timestamp").GetInt64());
+        var fields = data.GetProperty("fields");
+        Assert.Equal(["s", "x", "f", "b"], fields.EnumerateArray().Select(x => x.GetProperty("name").GetString()));
+        Assert.Equal(["string", "int64", "float64", "boolean"], fields.EnumerateArray().Select(x => x.GetProperty("type").GetString()));
+        Assert.Equal(["first", "second", "third"], fields[0].GetProperty("values").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal([long.MinValue, 8L, long.MaxValue], fields[1].GetProperty("values").EnumerateArray().Select(x => x.GetInt64()));
+        Assert.Equal(3.25, fields[2].GetProperty("values")[1].GetDouble());
+        Assert.True(fields[3].GetProperty("values")[2].GetBoolean());
+        var overflow = await PostAsync(AtRequest, HttpStatusCode.UnprocessableEntity, path: AtPath);
+        Assert.False(overflow.TryGetProperty("fields", out _));
+        await PostAsync(body.Replace("\"x\"", "\"X\"", StringComparison.Ordinal), HttpStatusCode.UnprocessableEntity, path: AtPath);
+        var series = _db.Catalog.TryGet(new SeriesKey("cpu"));
+        Assert.NotNull(series);
+        _db.Delete(series.Id, "x", 10, 10);
+        await PostAsync(body, HttpStatusCode.UnprocessableEntity, path: AtPath);
+        Assert.Single(_db.Catalog.Snapshot());
+    }
+
+    /// <summary>缺失或多余字段、重复键、超额和带标签序列一律拒绝。</summary>
+    [Fact]
+    public async Task PointsAt_RejectsBadRequestsAndAmbiguousSeries()
+    {
+        await PostAsync("", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("{}", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"fields":[],"limit":1}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"fields":["x","x"],"limit":1}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"fields":[null],"limit":1}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"fields":[" "],"limit":1}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"fields":["x"],"limit":0}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"fields":["x"],"limit":129}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"timestamp":20,"fields":["x"],"limit":1}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync("""{"timestamp":10,"fields":["x"]}""", HttpStatusCode.BadRequest, path: AtPath);
+        await PostAsync(AtRequest.PadRight(65537), HttpStatusCode.RequestEntityTooLarge, path: AtPath, chunked: true);
+        await PostAsync(AtRequest, HttpStatusCode.UnprocessableEntity, path: AtPath);
+        Assert.Equal(0, _db.Catalog.Count);
+
+        var fields = new Dictionary<string, FieldValue> { ["x"] = FieldValue.FromLong(5) };
+        _db.Write(Point.Create("cpu", 10, new Dictionary<string, string> { ["tag"] = "a" }, fields));
+        await PostAsync(AtRequest, HttpStatusCode.UnprocessableEntity, path: AtPath);
+        _db.Write(Point.Create("cpu", 10, fields: fields));
+        await PostAsync(AtRequest, HttpStatusCode.UnprocessableEntity, path: AtPath);
+        Assert.Equal(2, _db.Catalog.Count);
+    }
+
+    /// <summary>单毫秒读取必须通过数据库级授权和查询准入，不允许无权限探测请求格式。</summary>
+    [Fact]
+    public async Task PointsAt_RequiresReadAndSharesSqlAdmission()
+    {
+        await PostAsync(AtRequest, HttpStatusCode.Unauthorized, token: null, path: AtPath);
+        var users = _app.Services.GetRequiredService<UserStore>();
+        users.CreateUser("point-reader", "local-test-password", false);
+        string token = users.IssueToken("point-reader").Token;
+        var grants = _app.Services.GetRequiredService<GrantsStore>();
+        grants.Grant("point-reader", "other", DatabasePermission.Read);
+        await PostAsync("invalid", HttpStatusCode.Forbidden, token, AtPath);
+        grants.Grant("point-reader", "metrics", DatabasePermission.Read);
+        var admission = _app.Services.GetRequiredService<SqlHttpRequestAdmission>();
+        using (var active = await admission.AcquireAsync("metrics", _deadline.Token))
+        {
+            Assert.True(active.IsAcquired);
+            var rejected = await PostAsync("invalid", HttpStatusCode.ServiceUnavailable, token, AtPath);
+            Assert.Equal("sql_overloaded", rejected.GetProperty("error").GetString());
+        }
+        _db.Write(Point.Create("cpu", 10, fields: new Dictionary<string, FieldValue> { ["x"] = FieldValue.FromLong(5) }));
+        var data = await PostAsync(AtRequest, HttpStatusCode.OK, token, AtPath);
+        Assert.Equal(5, data.GetProperty("fields")[0].GetProperty("values")[0].GetInt64());
+        Assert.True(grants.Revoke("point-reader", "metrics"));
+        await PostAsync(AtRequest, HttpStatusCode.Forbidden, token, AtPath);
+    }
+
+    /// <summary>精确限制字段数量、请求字节和完整响应字节，取消时不得输出前缀。</summary>
+    [Fact]
+    public async Task PointsAt_BoundsFieldsAndResponseAndHonorsCancellation()
+    {
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(AtRequest));
+        using var output = new MemoryStream();
+        var context = new DefaultHttpContext { RequestAborted = new CancellationToken(canceled: true) };
+        context.Request.Body = input;
+        context.Response.Body = output;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PointsAtEndpointHandler.HandleAsync(context, _db, "cpu"));
+        Assert.Equal(0, output.Length);
+
+        var fields = Enumerable.Range(0, 512).ToDictionary(i => "field" + i, i => FieldValue.FromLong(i));
+        _db.Write(Point.Create("cpu", 10, fields: fields));
+        var body = JsonSerializer.Serialize(new { timestamp = 10, fields = fields.Keys.ToArray(), limit = 128 });
+        Assert.Equal(512, (await PostAsync(body, path: AtPath)).GetProperty("fields").GetArrayLength());
+        var tooMany = JsonSerializer.Serialize(new { timestamp = 10, fields = fields.Keys.Append("extra").ToArray(), limit = 128 });
+        await PostAsync(tooMany, HttpStatusCode.BadRequest, path: AtPath);
+        _db.Write(Point.Create("cpu", 10, fields: new Dictionary<string, FieldValue>
+        {
+            ["x"] = FieldValue.FromString(new string('\u0001', 400_000))
+        }));
+        var rejected = await PostAsync(AtRequest, HttpStatusCode.UnprocessableEntity, path: AtPath);
+        Assert.False(rejected.TryGetProperty("fields", out _));
     }
 
     /// <summary>校验匿名、数据库级授权、撤销和按库查询准入。过载解除后可安全重试。</summary>

@@ -7,6 +7,7 @@
 
 ## [Unreleased]
 
+- 新增只读 [单毫秒原始点查询](docs/timeseries-query-preflight.md#单毫秒多点核验)，可核验同字段同时间戳的多个可见值。接口共享数据库读取权限和 SQL 查询配额，不返回超限结果的前缀。
 - 新增服务端单库打开时限 `SonnetDBServer:DatabaseOpenTimeoutSeconds`。大库可为数据段校验预留时间，未配置时沿用原期限。保留 WAL 独立预算、完整性校验和外部取消。
 
 ## [5.3.0]

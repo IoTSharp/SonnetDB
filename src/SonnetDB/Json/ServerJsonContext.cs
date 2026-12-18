@@ -23,6 +23,7 @@ namespace SonnetDB.Json;
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = false)]
 [JsonSerializable(typeof(SqlRequest))]
+[JsonSerializable(typeof(PointsAtRequest))]
 [JsonSerializable(typeof(McpModelNamesResult))]
 [JsonSerializable(typeof(McpCollectionSchemaResult))]
 [JsonSerializable(typeof(McpKvValueResult))]

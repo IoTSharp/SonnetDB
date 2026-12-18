@@ -121,25 +121,31 @@ public sealed record TimeSeriesPreflightReport
 [JsonSerializable(typeof(TimeSeriesQueryDiagnostics))]
 public sealed partial class TimeSeriesQueryJsonContext : JsonSerializerContext;
 
-internal sealed class TimeSeriesReadBudget(TimeSeriesPreflightOptions options, CancellationToken cancellationToken)
+internal sealed class TimeSeriesReadBudget(
+    int maxSourcePoints, long maxSourceBytes, int maxSources, CancellationToken cancellationToken)
 {
+    internal TimeSeriesReadBudget(TimeSeriesPreflightOptions options, CancellationToken cancellationToken)
+        : this(options.MaxSourcePoints, options.MaxSourceBytes, options.MaxSources, cancellationToken)
+    {
+    }
+
     private int _points;
     private long _bytes;
 
-    internal int MaxSources => options.MaxSources;
+    internal int MaxSources => maxSources;
     internal CancellationToken CancellationToken => cancellationToken;
 
     internal void CheckSources(long count)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (count > options.MaxSources)
+        if (count > maxSources)
             throw new TimeSeriesPreflightBudgetException("数据源或索引项数量超过 MaxSources。");
     }
 
     internal void Charge(int points, long bytes)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (points > options.MaxSourcePoints - _points || bytes > options.MaxSourceBytes - _bytes)
+        if (points > maxSourcePoints - _points || bytes > maxSourceBytes - _bytes)
             throw new TimeSeriesPreflightBudgetException("排序、合并或解码所需的源数据超过 MaxSourcePoints / MaxSourceBytes。");
         _points += points;
         _bytes += bytes;

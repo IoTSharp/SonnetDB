@@ -34,6 +34,21 @@ internal static partial class SonnetDbEndpoints
         var metrics = app.Services.GetRequiredService<ServerMetrics>();
         var admission = app.Services.GetRequiredService<SqlHttpRequestAdmission>();
 
+        // 单毫秒核验也占用按库读取配额，不能绕过鉴权、准入或关停排空。
+        app.MapPost("/v1/db/{db}/measurements/{m}/points-at", async (HttpContext ctx, string db, string m) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
+                return;
+            var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
+            if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Read).ConfigureAwait(false))
+                return;
+            var result = await TryAcquireSqlHttpAdmissionAsync(ctx, admission, db).ConfigureAwait(false);
+            using var lease = result.Lease;
+            if (lease is not null)
+                await PointsAtEndpointHandler.HandleAsync(ctx, tsdb, m).ConfigureAwait(false);
+        });
+
         // 最新值查询与 SQL 共享按库读取准入，不能绕过排队预算和关停排空。
         app.MapPost("/v1/db/{db}/measurements/{m}/latest", async (HttpContext ctx, string db, string m) =>
         {

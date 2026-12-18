@@ -1,3 +1,8 @@
+## 2026-12-18（Asia/Shanghai）main 单毫秒多点核验
+
+- 基于 `4ac7a32a`。新增 `POST /v1/db/{db}/measurements/{m}/points-at`，仅允许数据库读权限和按库 SQL 准入后的请求。从同一读视图返回唯一无标签序列各字段的可见原始点。请求最多 512 个字段并服从库列数上限，每字段 1 至 128 个点，额外读一个点识别截断。共用 10 秒、8192 个响应点、1 MiB 响应、2,097,152 个候选点和 64 MiB 源预算。跨段顺序、稀疏字段与历史外部副作用需在客户端独立核验，详见[读取边界](docs/timeseries-query-preflight.md#单毫秒多点核验)。
+- 本机复用同一构建的 Release 项目引用，Server Kestrel、权限、SQL 准入与配置 81/81 PASS，Core 点流、预检及原子点 WAL 88/88 PASS。本次实现只在本地提交，未推送或发布。联调方须核对部署的 Core 和 Server 程序集及数据样本。本组 HTTP 与引擎测试只访问临时数据，现场实例的完整性和恢复验收由部署方单独记录。测试子进程和临时实例均已退出，无常驻服务。
+
 ## 2026-12-18（Asia/Shanghai）main 单库打开时限
 
 - 基于 `ba6e10d8`。在含大段文件的隔离副本上，旧版开库在段校验后进入 `WalSegmentSet.ReplayWithCheckpoint` 时收到已取消的令牌。检查发现 5.3.0 的 `Tsdb.Open` 也在校验前启动一分钟的总计时。新增服务端 `SonnetDBServer:DatabaseOpenTimeoutSeconds`，接受 1 至 14400 秒。未设置时沿用原期限。WAL 单独的恢复预算、完整性校验和外部取消保持不变。此变更需同时部署新编译的 Server 和 Core，未改已发布的 5.3.0 标签或包。
