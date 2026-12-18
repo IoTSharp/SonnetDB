@@ -1,3 +1,15 @@
+## 2026-12-18（Asia/Shanghai）main 5.3.0 升级前版本核验
+
+- 本地 `main` 提交 `f203a7cc` 与附注标签 `v5.3.0` 目标一致。Git 祖先检查确认已包含历史遥测追赶优化 `ea7cf62e` 和 EF 远程事务批处理 `8cea0680`。本地发布回执中的 54 个 GitHub 资产和 11 个正式 NuGet 包的版本记录已核对，未发现额外待提交源码。
+- 本次仅归档发布回执，不移动标签、不推送、不重发版本。现场升级、备份、回退和吞吐验证由部署任务单独记录，本条不作为现场验收证据。此项核查无常驻服务和独立临时目录。
+
+## 2026-12-17（Asia/Shanghai）main 5.3.0 正式发布读回
+
+- 截至 20:54，GitHub main 和附注标签 [v5.3.0](https://github.com/IoTSharp/SonnetDB/releases/tag/v5.3.0) 均解析到 `f203a7cc290e5d615a2dbb3ab54e8e3172dcd5cf`，标签对象 `0268d27492d17049cf70ecff0eb896fccd3a7d4d`。发布于 20:17:43，Latest、非草稿、非预发布。72 个提交、412 个文件相对 v5.2.0 变化。依赖告警公开项目授权查询为 0。
+- 最终本地还原和完整格式校验 PASS，格式有工作区加载警告。分支 CI 50035725816、全量 CI 50035975743 和同 SHA 的 12 类发布工作流全部通过，原始 Parity 和 7/7 夜间观察通过。发布、连接器和镜像任务分别为 [50046975285](https://github.com/IoTSharp/SonnetDB/actions/runs/50046975285)、[50046975247](https://github.com/IoTSharp/SonnetDB/actions/runs/50046975247)、[50046975411](https://github.com/IoTSharp/SonnetDB/actions/runs/50046975411)。匿名核对 54 项 GitHub 资产，含 14 个连接器，20 份校验文件与对应资产摘要一致。Docker Hub 的 linux/amd64 `iotsharp/sonnetdb:5.3.0` 摘要为 `sha256:e152558e06846f13b3d8eb30d67f28eec637701bb269ad9adf5ce0452ec478f9`。
+- 实际 NuGet 上传 11/11 PASS。公开索引延迟，首次消费者 Quartz 还原 NU1102，保留 FAIL。最终 11/11 索引及下载成功，去除仓库签名后内容、来源与正式标签产物一致。仅用 NuGet.org 新缓存复验 Core 创建重开、Client 和 Protocol 往返、Testcontainers 构造、Quartz 作业与暂停触发器重开全部 PASS。历史 verifykey 400 保持原探针失败记录。
+- 本地证据 `artifacts/release-530-01a28340/`，含 readiness-f203a7cc.json、github-release.json、两个 inventory、TRX 和 public-final/result.json。临时浏览器、接收器及执行进程已退出。清理两个独占消费者临时目录的递归操作被自动策略拒绝，路径见 consumers 和 public-final 的 result.json。此条为标签后的本地交接。后续先在隔离副本上验证升级，再按原 issue 做 #425 双实例和 #398 净机验证。未改生产服务，未执行现场迁移，混合写入尾延迟和实际恢复资格保持开放。
+
 ## 2026-12-17（Asia/Shanghai）main 5.3.0 发布前核查
 
 - `81e441a47b1073b5f20571c1ff9b1c81dcb83029` 的管理工作台 50029111206 五个任务全部通过，含 Web 浏览器、扩展宿主与 VSIX 打包。50029111335 自动 CI 构建和测试成功，两次上传覆盖率报告成功后服务端均持续 pending，默认 160 秒超时 FAIL。增加服务端等待预算，保留失败阻断。旧提交和新提交的 Actions 结果须分开核对。
