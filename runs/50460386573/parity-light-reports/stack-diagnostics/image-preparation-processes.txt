@@ -1,0 +1,24 @@
+pid=3618 parent=3610 started=2026-12-19T07:36:37Z timeout=30s command=docker buildx inspect sonnetdb-parity-50460386573-1-light-sonnetdb 
+pid=3644 parent=3610 started=2026-12-19T07:36:37Z timeout=10s command=df -h /home/runner/work/SonnetDB/SonnetDB /home/runner/work/_temp 
+pid=3646 parent=3610 started=2026-12-19T07:36:37Z timeout=15s command=docker system df 
+pid=3659 parent=3610 started=2026-12-19T07:36:38Z timeout=60s command=docker buildx create --name sonnetdb-parity-50460386573-1-light-sonnetdb --driver docker-container --driver-opt cpu-period=100000 --driver-opt cpu-quota=200000 --driver-opt restart-policy=no --buildkitd-config /home/runner/work/_temp/sonnetdb-parity-build-50460386573-1-light.R7BJud/buildkitd.toml 
+pid=3684 parent=3610 started=2026-12-19T07:36:38Z timeout=900s command=docker buildx bake --allow=fs.read=/home/runner/work/SonnetDB/SonnetDB --builder sonnetdb-parity-50460386573-1-light-sonnetdb --file docker-compose.parity.yml --load sonnetdb 
+pid=5647 parent=3610 started=2026-12-19T07:43:05Z timeout=30s command=docker compose -f docker-compose.parity.yml --profile light config --images sonnetdb 
+pid=5674 parent=3610 started=2026-12-19T07:43:05Z timeout=30s command=docker image inspect --format \{\{.Id\}\} iotsharp/sonnetdb:parity 
+pid=5684 parent=3610 started=2026-12-19T07:43:05Z timeout=10s command=df -h /home/runner/work/SonnetDB/SonnetDB /home/runner/work/_temp 
+pid=5686 parent=3610 started=2026-12-19T07:43:05Z timeout=15s command=docker system df 
+cleanup pid=5696 parent=3610 started=2026-12-19T07:43:06Z builder=sonnetdb-parity-50460386573-1-light-sonnetdb
+pid=5770 parent=3610 started=2026-12-19T07:43:15Z timeout=10s command=df -h /home/runner/work/SonnetDB/SonnetDB /home/runner/work/_temp 
+pid=5772 parent=3610 started=2026-12-19T07:43:15Z timeout=15s command=docker system df 
+pid=5781 parent=3610 started=2026-12-19T07:43:16Z timeout=30s command=docker buildx inspect sonnetdb-parity-50460386573-1-light-minio 
+pid=5807 parent=3610 started=2026-12-19T07:43:16Z timeout=10s command=df -h /home/runner/work/SonnetDB/SonnetDB /home/runner/work/_temp 
+pid=5809 parent=3610 started=2026-12-19T07:43:16Z timeout=15s command=docker system df 
+pid=5818 parent=3610 started=2026-12-19T07:43:16Z timeout=60s command=docker buildx create --name sonnetdb-parity-50460386573-1-light-minio --driver docker-container --driver-opt cpu-period=100000 --driver-opt cpu-quota=200000 --driver-opt restart-policy=no --buildkitd-config /home/runner/work/_temp/sonnetdb-parity-build-50460386573-1-light.R7BJud/buildkitd.toml 
+pid=5842 parent=3610 started=2026-12-19T07:43:16Z timeout=801s command=docker buildx bake --allow=fs.read=/home/runner/work/SonnetDB/SonnetDB --builder sonnetdb-parity-50460386573-1-light-minio --file docker-compose.parity.yml --load minio 
+pid=16401 parent=3610 started=2026-12-19T07:46:35Z timeout=30s command=docker compose -f docker-compose.parity.yml --profile light config --images minio 
+pid=16427 parent=3610 started=2026-12-19T07:46:35Z timeout=30s command=docker image inspect --format \{\{.Id\}\} sonnetdb-parity-minio:RELEASE.2024-09-22T00-33-43Z 
+pid=16438 parent=3610 started=2026-12-19T07:46:35Z timeout=10s command=df -h /home/runner/work/SonnetDB/SonnetDB /home/runner/work/_temp 
+pid=16440 parent=3610 started=2026-12-19T07:46:35Z timeout=15s command=docker system df 
+cleanup pid=16450 parent=3610 started=2026-12-19T07:46:36Z builder=sonnetdb-parity-50460386573-1-light-minio
+pid=16523 parent=3610 started=2026-12-19T07:46:43Z timeout=10s command=df -h /home/runner/work/SonnetDB/SonnetDB /home/runner/work/_temp 
+pid=16525 parent=3610 started=2026-12-19T07:46:43Z timeout=15s command=docker system df 
