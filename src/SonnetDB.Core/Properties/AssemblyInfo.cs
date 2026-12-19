@@ -6,3 +6,4 @@
 [assembly: InternalsVisibleTo("SonnetDB.Benchmarks")]
 [assembly: InternalsVisibleTo("SonnetDB")]
 [assembly: InternalsVisibleTo("SonnetDB.Cli")]
+[assembly: InternalsVisibleTo("SonnetDB.ReceiptRecovery")]
