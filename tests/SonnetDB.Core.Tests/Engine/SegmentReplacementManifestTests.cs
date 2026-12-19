@@ -1,9 +1,12 @@
 using System.Runtime.InteropServices;
 using SonnetDB.Engine;
+using SonnetDB.Engine.Compaction;
 using SonnetDB.Memory;
 using SonnetDB.Model;
+using SonnetDB.Query;
 using SonnetDB.Storage.Format;
 using SonnetDB.Storage.Segments;
+using SonnetDB.Wal;
 using Xunit;
 
 namespace SonnetDB.Core.Tests.Engine;
@@ -245,6 +248,238 @@ public sealed class SegmentReplacementManifestTests : IDisposable
         Assert.DoesNotContain(100L, relaxed);
         Assert.Contains(1L, relaxed);
     }
+
+    [Fact]
+    public void ConsecutiveCompactions_PreserveDurableCheckpointAcrossPruneAndWalReplay()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var options = new TsdbOptions
+        {
+            RootDirectory = _tempDir,
+            BackgroundFlush = new BackgroundFlushOptions { Enabled = false },
+            Compaction = new CompactionPolicy { Enabled = false },
+        };
+        string checkpointPath = WalSegmentLayout.CheckpointPath(TsdbPaths.WalDir(_tempDir));
+        WalCheckpointState anchor;
+        long lastId;
+        using (var db = Tsdb.Open(options, deadline.Token))
+        {
+            Append(db, 1);
+            Append(db, 2);
+            Append(db, 3);
+            Append(db, 4);
+            anchor = Assert.IsType<WalCheckpointState>(WalCheckpointFile.TryLoad(checkpointPath));
+            Assert.Equal(4, anchor.SegmentId);
+            using var worker = new CompactionWorker(db, new CompactionPolicy { MinTierSize = 2 });
+            worker.RunOnce();
+            Assert.Null(worker.LastError);
+            Assert.Equal(2, db.Segments.SegmentCount);
+            long intermediate = db.Segments.Readers.Max(r => r.Header.SegmentId);
+            worker.RunOnce();
+            Assert.Null(worker.LastError);
+            Assert.Equal(3, worker.ExecutedCount);
+            lastId = Assert.Single(db.Segments.Readers).Header.SegmentId;
+            Assert.False(File.Exists(SegPath(anchor.SegmentId)));
+            Assert.False(File.Exists(SegPath(intermediate)));
+            Assert.True(File.Exists(SegPath(lastId)));
+            Assert.Equal(anchor, WalCheckpointFile.TryLoad(checkpointPath));
+        }
+
+        using (var reopened = Tsdb.Open(options, deadline.Token))
+        {
+            Assert.Equal(lastId, Assert.Single(reopened.Segments.Readers).Header.SegmentId);
+            Assert.Equal([1L, 2L, 3L, 4L], Read(reopened));
+            // 后续无关的清单变更会触发修剪，不能丢掉尚被 checkpoint 引用的第一跳。
+            SegmentReplacementManifest.RecordPendingReplacement(_tempDir, lastId + 1, [lastId]);
+            Assert.True(SegmentReplacementManifest.LoadForRoot(_tempDir)
+                .CoversCheckpointSegment(_tempDir, anchor.SegmentId, opened: reopened.Segments));
+            Assert.Equal(anchor, WalCheckpointFile.TryLoad(checkpointPath));
+            reopened.Write(MakePoint(5), deadline.Token);
+            reopened.CrashSimulationCloseWal();
+        }
+        using var afterPrune = Tsdb.Open(options, deadline.Token);
+        Assert.Equal(lastId, Assert.Single(afterPrune.Segments.Readers).Header.SegmentId);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], Read(afterPrune));
+
+        void Append(Tsdb db, long time)
+        {
+            db.Write(MakePoint(time), deadline.Token);
+            Assert.NotNull(db.FlushNow());
+        }
+
+        static Point MakePoint(long time) => Point.Create("sample", time, fields:
+            new Dictionary<string, FieldValue> { ["v"] = FieldValue.FromLong(time) });
+
+        static long[] Read(Tsdb db)
+            => db.Query.Execute(new PointQuery(Assert.Single(db.Catalog.Snapshot()).Id, "v", TimeRange.All, 6))
+                .Select(static p => p.Value.AsLong()).ToArray();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThreeCommittedHops_OnlyTerminalSegmentIsVisible(bool keepSource)
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        WriteSegment(3);
+        WriteSegment(4);
+        SaveAnchor(1);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1]);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 3, [2]);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 4, [3]);
+        if (!keepSource)
+            File.Delete(SegPath(1));
+        File.Delete(SegPath(2));
+        File.Delete(SegPath(3));
+        SegmentReplacementManifest.RecordPendingReplacement(_tempDir, 9, [4]);
+        var manifest = SegmentReplacementManifest.LoadForRoot(_tempDir);
+        Assert.True(manifest.CoversCheckpointSegment(_tempDir, 1));
+        Assert.False(manifest.CoversCheckpointSegment(_tempDir, 99));
+        if (keepSource)
+            Assert.Contains(1L, manifest.GetSegmentIdsToSuppress(_tempDir));
+        using var manager = SegmentManager.Open(_tempDir);
+        Assert.Equal(4, Assert.Single(manager.Readers).Header.SegmentId);
+        Assert.True(manifest.CoversCheckpointSegment(_tempDir, 1, opened: manager));
+        Assert.False(File.Exists(SegPath(1)));
+        Assert.True(File.Exists(SegPath(4)));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("crc")]
+    [InlineData("wrong-id")]
+    [InlineData("disconnected")]
+    [InlineData("pending-first")]
+    [InlineData("pending-last")]
+    public void UnprovenReplacementChain_CannotAdvanceCheckpoint(string fault)
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        WriteSegment(3);
+        SaveAnchor(1);
+        if (fault == "pending-first")
+            SegmentReplacementManifest.RecordPendingReplacement(_tempDir, 2, [1]);
+        else
+            SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1]);
+        if (fault == "pending-last")
+            SegmentReplacementManifest.RecordPendingReplacement(_tempDir, 3, [2]);
+        else
+            SegmentReplacementManifest.CommitReplacement(_tempDir, 3, fault == "disconnected" ? [8] : [2]);
+        File.Delete(SegPath(1));
+        File.Delete(SegPath(2));
+        switch (fault)
+        {
+            case "missing": File.Delete(SegPath(3)); break;
+            case "crc": CorruptIndexReservedByte(SegPath(3)); break;
+            case "wrong-id":
+                WriteSegment(7);
+                File.Copy(SegPath(7), SegPath(3), overwrite: true);
+                break;
+        }
+        var manifest = SegmentReplacementManifest.LoadForRoot(_tempDir);
+        Assert.False(manifest.CoversCheckpointSegment(_tempDir, 1));
+        if (fault == "crc")
+            Assert.True(manifest.CoversCheckpointSegment(_tempDir, 1, new SegmentReaderOptions { VerifyIndexCrc = false }));
+    }
+
+    [Fact]
+    public void CommittedCycle_WithoutLiveTerminalCannotCoverCheckpoint()
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        WriteSegment(3);
+        SaveAnchor(1);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1, 3]);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 3, [2]);
+        File.Delete(SegPath(1));
+        File.Delete(SegPath(2));
+        File.Delete(SegPath(3));
+        var manifest = SegmentReplacementManifest.LoadForRoot(_tempDir);
+        Assert.False(manifest.CoversCheckpointSegment(_tempDir, 1));
+        Assert.False(manifest.CoversCheckpointSegment(_tempDir, 2));
+    }
+
+    [Fact]
+    public void CommittedCycle_WithLiveFiles_RejectsOpenBeforeDeletingAnySource()
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        WriteSegment(3);
+        SaveAnchor(1);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1, 3]);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 3, [2]);
+        var manifest = SegmentReplacementManifest.LoadForRoot(_tempDir);
+        Assert.False(manifest.CoversCheckpointSegment(_tempDir, 1));
+        Assert.Throws<InvalidDataException>(() => SegmentManager.Open(_tempDir,
+            new SegmentReaderOptions { MemoryMappedFileThresholdBytes = 0 }));
+        Assert.True(File.Exists(SegPath(1)));
+        Assert.True(File.Exists(SegPath(2)));
+        using var exclusive = File.Open(SegPath(3), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.True(exclusive.Length > 0);
+    }
+
+    [Fact]
+    public void UnreadableFinalReplacement_StillUsesValidCommittedIntermediate()
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        WriteSegment(3);
+        SaveAnchor(1);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1]);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 3, [2]);
+        File.Delete(SegPath(1));
+        CorruptIndexReservedByte(SegPath(3));
+        var manifest = SegmentReplacementManifest.LoadForRoot(_tempDir);
+        using var manager = SegmentManager.Open(_tempDir);
+        Assert.Equal(2, Assert.Single(manager.Readers).Header.SegmentId);
+        Assert.True(manifest.CoversCheckpointSegment(_tempDir, 1, opened: manager));
+        Assert.False(File.Exists(SegPath(3)));
+    }
+
+    [Fact]
+    public void CorruptCheckpoint_ConservativePruneKeepsProofUntilAnchorIsKnown()
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        WriteSegment(3);
+        SaveAnchor(1);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1]);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 3, [2]);
+        File.Delete(SegPath(1));
+        File.Delete(SegPath(2));
+        string path = WalSegmentLayout.CheckpointPath(TsdbPaths.WalDir(_tempDir));
+        byte[] bytes = File.ReadAllBytes(path);
+        bytes[48] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        Assert.Null(WalCheckpointFile.TryLoad(path));
+        SegmentReplacementManifest.RecordPendingReplacement(_tempDir, 9, [3]);
+        var manifest = SegmentReplacementManifest.LoadForRoot(_tempDir);
+        Assert.True(manifest.CoversCheckpointSegment(_tempDir, 1));
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void CommittedChainEndingInExplicitDrop_CoversCheckpointAfterPrune()
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        SaveAnchor(1);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1]);
+        SegmentReplacementManifest.CommitDroppedSegments(_tempDir, [2]);
+        File.Delete(SegPath(1));
+        File.Delete(SegPath(2));
+        SegmentReplacementManifest.RecordPendingReplacement(_tempDir, 8, [7]);
+        var manifest = SegmentReplacementManifest.LoadForRoot(_tempDir);
+        Assert.True(manifest.CoversCheckpointSegment(_tempDir, 1));
+        Assert.False(manifest.CoversCheckpointSegment(_tempDir, 7));
+        using var manager = SegmentManager.Open(_tempDir);
+        Assert.Empty(manager.Readers);
+    }
+
+    private void SaveAnchor(long id)
+        => WalCheckpointFile.Save(WalSegmentLayout.CheckpointPath(TsdbPaths.WalDir(_tempDir)),
+            new WalCheckpointState(1, id, new FileInfo(SegPath(id)).Length, DateTime.UtcNow.Ticks));
 
     private static void CorruptIndexReservedByte(string path)
     {

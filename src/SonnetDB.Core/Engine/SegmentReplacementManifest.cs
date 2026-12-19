@@ -146,9 +146,12 @@ internal sealed class SegmentReplacementManifest
         // SegmentReader（S7）：只有当 id 确实在盘上时，才付出一次 reader 打开验证 header 的代价。
         var existingSegmentIds = SnapshotExistingSegmentIds(root);
 
+        // 提交按追加顺序保存。由新到旧传递已经验证的覆盖关系，不能用缺失或 Pending 的段作证。
+        var covered = new HashSet<long>();
         var suppressed = new HashSet<long>();
-        foreach (var record in _records)
+        for (int i = _records.Count - 1; i >= 0; i--)
         {
+            var record = _records[i];
             if (record.State == SegmentReplacementState.Pending)
             {
                 if (record.ReplacementSegmentId > 0)
@@ -156,7 +159,10 @@ internal sealed class SegmentReplacementManifest
                 continue;
             }
 
-            if (record.ReplacementSegmentId > 0
+            if (record.ReplacementSegmentId > 0 && record.SourceSegmentIds.Any(id => id >= record.ReplacementSegmentId))
+                throw new InvalidDataException("已提交的替换段号没有递增，禁止按此清单清理源段。");
+
+            if (record.ReplacementSegmentId > 0 && !covered.Contains(record.ReplacementSegmentId)
                 && (!existingSegmentIds.Contains(record.ReplacementSegmentId) || !IsReplacementSegmentReadable(
                     root,
                     record.ReplacementSegmentId,
@@ -167,7 +173,10 @@ internal sealed class SegmentReplacementManifest
             }
 
             foreach (long sourceId in record.SourceSegmentIds)
+            {
                 suppressed.Add(sourceId);
+                covered.Add(sourceId);
+            }
         }
 
         return suppressed;
@@ -191,22 +200,28 @@ internal sealed class SegmentReplacementManifest
         ArgumentNullException.ThrowIfNull(root);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(segmentId);
 
+        // 后续压实可能已经移除直接后继。只沿已提交且段号严格递增的链，绝不以缺失的中间文件为终点。
+        var reachable = new HashSet<long> { segmentId };
         foreach (var record in _records)
         {
             if (record.State != SegmentReplacementState.Committed
-                || !record.SourceSegmentIds.Contains(segmentId))
+                || !record.SourceSegmentIds.Any(reachable.Contains))
             {
                 continue;
             }
 
-            // replacement id 0 is the explicit retention/drop record: the data is
-            // intentionally gone and must not be resurrected from WAL.
+            // 显式淘汰也是链终点，不能从 WAL 复活已经删除的数据。
             if (record.ReplacementSegmentId == 0)
                 return true;
 
-            // A committed replacement is safe only while its replacement artifact can
-            // be opened with the same options as the main recovery path.
-            if (IsReplacementSegmentReadable(root, record.ReplacementSegmentId, readerOptions, opened: opened))
+            if (record.SourceSegmentIds.Any(id => id >= record.ReplacementSegmentId))
+                return false;
+            reachable.Add(record.ReplacementSegmentId);
+        }
+
+        foreach (long candidate in reachable)
+        {
+            if (candidate != segmentId && IsReplacementSegmentReadable(root, candidate, readerOptions, opened: opened))
                 return true;
         }
 
@@ -282,9 +297,7 @@ internal sealed class SegmentReplacementManifest
     }
 
     /// <summary>
-    /// 修剪已无意义的 Committed 记录：当一条 committed replacement 的 replacement 段与全部 source 段
-    /// 都已不在盘上时，它不再需要抑制任何段（source 文件已物理删除、启动枚举不到，无法复活），
-    /// 可安全丢弃。避免 committed 记录无限累积导致每次 Mutate 重写 O(N)、会话内趋 O(N²)（S7）。
+    /// 保留从当前检查点和仍在盘上的源段出发的完整替换链。其余目标段也已消失的提交可回收。
     /// Pending 记录一律保留（其 replacement 可能仍待落盘或崩溃中断，需继续抑制）。
     /// </summary>
     private static void PruneObsoleteRecords(string root, List<SegmentReplacementRecord> records)
@@ -293,31 +306,28 @@ internal sealed class SegmentReplacementManifest
             return;
 
         var existingSegmentIds = SnapshotExistingSegmentIds(root);
+        var required = new HashSet<long>(existingSegmentIds);
+        string checkpoint = WalSegmentLayout.CheckpointPath(TsdbPaths.WalDir(root));
+        if (WalCheckpointFile.TryLoad(checkpoint) is { } state)
+            required.Add(state.SegmentId);
+        else if (File.Exists(checkpoint))
+            return; // 无法确定当前锚点时不丢弃任何历史证据。
 
-        for (int i = records.Count - 1; i >= 0; i--)
+        int keep = 0;
+        for (int i = 0; i < records.Count; i++)
         {
             var record = records[i];
-            if (record.State != SegmentReplacementState.Committed)
-                continue;
-
-            bool replacementAlive = record.ReplacementSegmentId > 0
-                && existingSegmentIds.Contains(record.ReplacementSegmentId);
-            if (replacementAlive)
-                continue;
-
-            bool anySourceAlive = false;
-            foreach (long sourceId in record.SourceSegmentIds)
+            if (record.State == SegmentReplacementState.Committed)
             {
-                if (existingSegmentIds.Contains(sourceId))
-                {
-                    anySourceAlive = true;
-                    break;
-                }
+                bool needed = record.SourceSegmentIds.Any(required.Contains);
+                if (!needed && !existingSegmentIds.Contains(record.ReplacementSegmentId))
+                    continue;
+                if (needed && record.ReplacementSegmentId > 0)
+                    required.Add(record.ReplacementSegmentId);
             }
-
-            if (!anySourceAlive)
-                records.RemoveAt(i);
+            records[keep++] = record;
         }
+        records.RemoveRange(keep, records.Count - keep);
     }
 
     private static void RemoveByReplacementId(List<SegmentReplacementRecord> records, long replacementSegmentId)
