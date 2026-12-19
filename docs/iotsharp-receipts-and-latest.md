@@ -13,7 +13,9 @@ permalink: /iotsharp-receipts-and-latest/
 
 `POST /v1/db/{db}/measurements/{measurement}/json/receipts/{batchId}` 和原有 `GET` 路径保持不变。请求体上限为 1 MiB，每批 1 至 512 个点，摘要使用原始 UTF-8 请求字节的 SHA-256。`confirmed`、`failed` 和 `unknown` 按原下标返回。
 
-调用方在独立读取并核对 `batchId`、摘要、条数和每个 `index` 后，可以发送一次确认。
+当前源码新增 `POST` 和 `GET /v1/db/{db}/points/receipts/{batchId}` 用于同库多设备稀疏上报。每批 1 至 640 点且不超过 1 MiB，显式使用毫秒精度，逐点携带 `measurement`。每个设备保持独立测量和摄取键，同毫秒不同消息保留不同的原始下标。调用方按可信设备归属隔离租户。两条写入路径共用 UUID 空间、容量、准入及管理入口。多表回执为 SDBR3，产生后不允许直接降级到旧服务端。详见[跨 measurement 逐项回执](bulk-ingest.md#跨-measurement-逐项回执)。
+
+调用方在独立读取并核对 `batchId`、摘要、条数和每个 `index` 后，可以向原路径追加 `/ack` 发送一次确认。
 
 ```http
 POST /v1/db/metrics/measurements/cpu/json/receipts/00000000-0000-0000-0000-000000000001/ack
@@ -28,7 +30,7 @@ X-SonnetDB-Payload-SHA256: <64 位十六进制摘要>
 
 `GET /v1/db/{db}/json/receipts/capacity` 需要数据库 `admin` 权限，返回 `bytes`、`liveBatches`、`expiredBatches` 和 `complete`。`complete=false` 表示达到扫描预算，调用方不得把该快照当作完整容量结论。
 
-嵌入式 API `Tsdb.PruneAcknowledgedReceipts(retention, maxBatches)` 只处理已确认且达到保留期的活动回执。确认与冲突状态保存在 SDBR2 回执中。清理时先把身份写入带校验和的 SDBX1 `.expired` 桶，再删除对应的 `.receipt`。旧的独立 `.receipt.ack` 只作审计，不能用来授权清理。原 ID、目标和字节一致的后续写入返回 HTTP 410。不同目标或不同字节的旧 ID 仍按冲突处理。未知、损坏和未对账记录保留原文件。
+嵌入式 API `Tsdb.PruneAcknowledgedReceipts(retention, maxBatches)` 只处理已确认且达到保留期的活动回执。确认与冲突状态保存在单表 SDBR2 或多表 SDBR3 回执中。清理时先把身份写入带校验和的 SDBX1 `.expired` 桶，再删除对应的 `.receipt`。旧的独立 `.receipt.ack` 只作审计，不能用来授权清理。原 ID、目标和字节一致的后续写入返回 HTTP 410。不同目标或不同字节的旧 ID 仍按冲突处理。未知、损坏和未对账记录保留原文件。
 
 服务器可以设置 `MaxMeasurementReceiptBytes`、`MaxMeasurementReceiptBatches` 和 `MeasurementReceiptMaxScanEntries`。任一容量限制启用时，扫描不完整或容量不足会阻止新的批次并返回 `507 receipt_capacity_exceeded`。限制默认关闭。已有批次仍可按原字节重放或确认。首次确认或冲突标记增加 21 字节，计入后续准入。归档身份仍占用空间，清理后应重新读取容量。逻辑额度不能保证磁盘有足够的物理空间。
 

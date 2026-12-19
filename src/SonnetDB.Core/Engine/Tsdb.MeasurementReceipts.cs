@@ -17,6 +17,11 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
 
     internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    // 0xff 不是合法的 UTF-8 字节，和所有单表目标的 UTF-8 输入分域。各点的表名由原文摘要绑定。
+    private static readonly string MultiTarget = Hash([0xff, 0x01]);
+    internal static string Target(string? measurement)
+        => measurement is null ? MultiTarget : Hash(Encoding.UTF8.GetBytes(measurement));
+
     internal static string PathFor(string root, Guid id)
     {
         string key = id.ToString("N");
@@ -65,9 +70,11 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
         catch (DirectoryNotFoundException) { return null; }
 
         string[] parts = Encoding.ASCII.GetString(bytes).Split('\n');
-        bool marked = parts[0] == "SDBR2";
+        bool multi = parts[0] == "SDBR3";
+        bool marked = parts[0] == "SDBR2" || (multi && parts.Length == 7);
         if (parts.Length != (expired ? 5 : marked ? 7 : 6)
-            || (expired ? parts[0] != "SDBE1" : !marked && parts[0] != "SDBR1")
+            || (expired ? parts[0] != "SDBE1" : parts[0] is not ("SDBR1" or "SDBR2" or "SDBR3"))
+            || (!expired && multi != (parts[2] == MultiTarget))
             || parts[1] != id.ToString("N")
             || parts[2].Length != 64 || !parts[2].All(char.IsAsciiHexDigit)
             || parts[3].Length != 64 || !parts[3].All(char.IsAsciiHexDigit)
@@ -75,7 +82,8 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
             throw new InvalidDataException("批写回执格式、标识或校验和无效，禁止重新写入。");
         if (expired)
             return new(id, parts[2], parts[3], string.Empty, true);
-        if (parts[4].Length is < 1 or > 512 || parts[4].Any(static state => state is not (Invalid or Rejected or Confirmed or Unknown)))
+        int limit = multi ? JsonPointsReader.MultiReceiptLimit : JsonPointsReader.SingleReceiptLimit;
+        if (parts[4].Length < 1 || parts[4].Length > limit || parts[4].Any(static state => state is not (Invalid or Rejected or Confirmed or Unknown)))
             throw new InvalidDataException("回执状态无效。");
         var receipt = new MeasurementReceipt(id, parts[2], parts[3], parts[4]);
         if (!marked)
@@ -132,7 +140,7 @@ internal sealed record MeasurementReceipt(Guid BatchId, string TargetHash, strin
         }
         string marker = Conflict ? "X0000000000000000000\n" : AcknowledgedAt > 0
             ? "A" + AcknowledgedAt.ToString("D19", CultureInfo.InvariantCulture) + "\n" : "";
-        string version = marker.Length == 0 ? "SDBR1" : "SDBR2";
+        string version = TargetHash == MultiTarget ? "SDBR3" : marker.Length == 0 ? "SDBR1" : "SDBR2";
         byte[] body = Encoding.ASCII.GetBytes($"{version}\n{BatchId:N}\n{TargetHash}\n{PayloadSha256}\n{States}\n{marker}");
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool ownsTemp = false;
@@ -165,10 +173,10 @@ public sealed partial class Tsdb
     internal Func<DateTimeOffset> ReceiptUtcNow { get; set; } = static () => DateTimeOffset.UtcNow;
     private ReceiptCapacitySnapshot? _receiptCapacity;
 
-    internal MeasurementReceipt? FindReceipt(Guid id, string measurement)
+    internal MeasurementReceipt? FindReceipt(Guid id, string? measurement)
     {
         var receipt = InspectReceipt(id, default);
-        return receipt?.TargetHash == MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement)) ? receipt : null;
+        return receipt?.TargetHash == MeasurementReceipt.Target(measurement) ? receipt : null;
     }
 
     internal MeasurementReceipt? InspectReceipt(Guid id, CancellationToken token)
@@ -242,8 +250,9 @@ public sealed partial class Tsdb
             PublishReceipt(receipt with { Conflict = true, AcknowledgedAt = 0 }, receipt, CancellationToken.None);
     }
 
+    /// <summary>单表路径指定固定目标，多表路径传 null 并要求每个点声明 measurement。共用库级 UUID 和同步屏障。</summary>
     internal async Task<(MeasurementReceipt? Receipt, int Inserted)> WriteReceiptAsync(
-        Guid id, string measurement, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
+        Guid id, string? measurement, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
         Action<int>? admitNewBatch = null)
     {
         if (body.Length > MeasurementReceipt.MaxBytes)
@@ -257,7 +266,7 @@ public sealed partial class Tsdb
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string target = MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement));
+                string target = MeasurementReceipt.Target(measurement);
                 string digest = MeasurementReceipt.Hash(body.Span);
                 if (ReadReceipt(id, cancellationToken) is { } existing)
                 {
@@ -271,7 +280,7 @@ public sealed partial class Tsdb
                     return (existing, 0);
                 }
                 using var reader = new JsonPointsReader(body, measurementOverride: measurement);
-                var points = reader.ReadReceiptPoints(cancellationToken);
+                var points = reader.ReadReceiptPoints(cancellationToken, multi: measurement is null);
                 cancellationToken.ThrowIfCancellationRequested();
                 admitNewBatch?.Invoke(points.Length);
                 char[] states = points.Select(static p => p is null ? MeasurementReceipt.Invalid : MeasurementReceipt.Unknown).ToArray();
@@ -334,6 +343,12 @@ public sealed partial class Tsdb
     public ReceiptDecision AcknowledgeReceipt(Guid id, string measurement, string digest, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(measurement);
+        return AcknowledgeReceiptCore(id, measurement, digest, cancellationToken);
+    }
+
+    /// <summary>按路径对应的目标域及请求摘要核对身份，防止同一 UUID 跨单表和多表接口确认。</summary>
+    internal ReceiptDecision AcknowledgeReceiptCore(Guid id, string? measurement, string digest, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(digest);
         if (digest.Length != 64 || !digest.All(char.IsAsciiHexDigit))
             throw new ArgumentException("需要 SHA-256 摘要。", nameof(digest));
@@ -342,7 +357,7 @@ public sealed partial class Tsdb
             var receipt = ReadReceipt(id, cancellationToken);
             if (receipt is null)
                 return ReceiptDecision.Missing;
-            if (receipt.TargetHash != MeasurementReceipt.Hash(Encoding.UTF8.GetBytes(measurement))
+            if (receipt.TargetHash != MeasurementReceipt.Target(measurement)
                 || !string.Equals(receipt.PayloadSha256, digest, StringComparison.OrdinalIgnoreCase))
             {
                 MarkConflict(receipt);

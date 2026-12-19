@@ -28,6 +28,42 @@ public sealed class TsdbMeasurementReceiptTests : IDisposable
         ReceiptPolicy = receiptPolicy ?? MeasurementReceiptPolicy.Default,
     });
 
+    /// <summary>多表写入中断后重开，未知项不能被重写或清理，单表路径也不能查询。</summary>
+    [Fact]
+    public async Task MultiReceipt_InterruptedAfterPrefixKeepsIntentAcrossReopen()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        byte[] body = """
+            {"precision":"ms","points":[
+              {"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":1.5}},
+              {"t":10,"fields":{"value":3.5}},
+              {"measurement":"other","t":10,"fields":{"value":2.5}}
+            ]}
+            """u8.ToArray();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        using (var db = Open())
+        {
+            int attempts = 0;
+            db.BeforeAtomicPointAppendTestHook = () =>
+            {
+                if (++attempts == 2)
+                    request.Cancel();
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => db.WriteReceiptAsync(_id, null, body, request.Token));
+            Assert.Equal(2, attempts);
+            Assert.Equal("UIU", db.FindReceipt(_id, null)?.States);
+            AssertValues(db, 1.5);
+        }
+        using var reopened = Open();
+        Assert.Null(reopened.FindReceipt(_id, "cpu"));
+        var replay = await reopened.WriteReceiptAsync(_id, null, body, deadline.Token);
+        Assert.Equal(0, replay.Inserted);
+        Assert.Equal("UIU", replay.Receipt?.States);
+        Assert.Equal(ReceiptDecision.NotEligible, reopened.AcknowledgeReceiptCore(_id, null, MeasurementReceipt.Hash(body), deadline.Token));
+        Assert.Equal(ReceiptDecision.NotEligible, reopened.ExpireReceipt(_id, TimeSpan.Zero, true, deadline.Token));
+        AssertValues(reopened, 1.5);
+    }
+
     /// <summary>逻辑字节已满时仍可确认，归档后按实际占用重新计算可用余额。</summary>
     [Fact]
     public async Task ReceiptCapacity_ByteLimitStillAllowsReconciliationAndArchive()

@@ -263,6 +263,35 @@ HTTP 200 响应包含 `batchId`、`payloadSha256` 和 `items`。摘要是原始�
 
 POST 可传 `X-SonnetDB-Workload: realtime`（默认）或 `X-SonnetDB-Workload: backfill`。在 `SonnetDBServer` 下分别配置 `MaxRealtimeReceiptRequestsPerDatabase` 和 `MaxBackfillReceiptRequestsPerDatabase`。每个数据库实例、每个类别独立计数，0 关闭，负值拒绝启动。满额直接拒绝，GET 不占用写许可。底层写锁、WAL、磁盘和后台维护仍然共享。应用负责可信分类和设备内排序。
 
+### 跨 measurement 逐项回执
+
+当前源码新增同一数据库内多个 measurement 共用一个批次的写入、查询和确认路径，尚未包含在 5.3.0 发布包中。
+
+~~~text
+POST /v1/db/{db}/points/receipts/{batchId}
+GET  /v1/db/{db}/points/receipts/{batchId}
+POST /v1/db/{db}/points/receipts/{batchId}/ack
+~~~
+
+三条路径都要求数据库写权限，沿用上面的 UUID、原始字节摘要、逐项状态、WAL 同步和原批查询规则。请求体最多 1 MiB，含 1 至 640 个点。必须显式给出一次 `"precision":"ms"`，顶层不允许 `m` 和 `measurement`。每个点必须给出唯一的 `measurement`、非负整数毫秒 `t` 和非空 `fields`，可选 `tags`。不能用缩写 `m` 指定单点目标。重复的目标、时间、标签或字段会使对应点失败。整数必须在有符号 64 位范围内，使用小数点或指数表示有限浮点数。其他字段值可以是字符串或布尔值。嵌套对象需要调用方按业务规则转换。
+
+~~~json
+{
+  "precision": "ms",
+  "points": [
+    {"measurement":"deviceA","t":100,"tags":{},"fields":{"source":"q:1","current":1.0}},
+    {"measurement":"deviceB","t":100,"tags":{},"fields":{"source":"q:2","online":true}},
+    {"measurement":"deviceA","t":100,"tags":{},"fields":{"source":"q:3","count":2}}
+  ]
+}
+~~~
+
+服务端按数组顺序处理，逐点提交。同一毫秒内的多次上报各占一个下标。一个点被拒绝时，后续点仍可能完成。调用方必须保留每一点的来源，只可按业务顺序推进已确认的连续前缀。聚合查询和按时间去重的结果不足以核对物理点数。响应丢失后只用同一路径 GET 对账，严禁切换到单表、普通批写或 SQL 重发。
+
+单表与多表路径共用库内 UUID、容量、补算配额及管理员维护入口。两种目标分开校验，即使原文相同也不能交换路径。跨目标查询返回 404，错误目标或摘要的提交和确认会标记冲突。已标记冲突的多表批次在原路径查询或再次提交返回 409，需要人工核对。确认使用与单表相同的 `X-SonnetDB-Payload-SHA256` 请求头，不代替业务规则或消费确认。
+
+多表活动回执使用 SDBR3，原单表继续读写 SDBR1 和 SDBR2。整库备份保留两种路径的身份，归档仍使用 SDBX1。升级前保留整库备份。一旦产生 SDBR3 记录，旧版本无法核验这些活动回执，不能直接降级后继续写入。回退前须保全新增数据和待处理消息，先在独立目录恢复兼容备份并核对位点、身份及规则副作用。
+
 ## 普通批写响应体
 
 三个端点统一返回：

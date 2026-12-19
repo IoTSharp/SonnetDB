@@ -110,6 +110,8 @@ public sealed partial class TsdbRegistry : IDisposable
 
     internal ServerRuntimeMetrics? RuntimeMetrics { get; init; }
 
+    internal Action<string, long, int, int>? OpenStage { get; init; }
+
     /// <summary>新建、挂载及自动加载数据库共同使用的段写入配置。</summary>
     internal SegmentWriterOptions SegmentOptions { get; init; } = SegmentWriterOptions.Default;
 
@@ -360,9 +362,15 @@ public sealed partial class TsdbRegistry : IDisposable
         var database = Tsdb.Open(new TsdbOptions
         {
             RootDirectory = path,
+            OpenStage = OpenStage,
             AllowUserFunctions = false,
             Kv = _kvOptions,
             SegmentWriterOptions = SegmentOptions,
+            SegmentReaderOptions = new SegmentReaderOptions
+            {
+                RecoveryCacheRoot = SegmentOpenIndex.ResolveRoot(
+                    Environment.GetEnvironmentVariable("SONNETDB_RECOVERY_CACHE_ROOT"), path),
+            },
             DatabaseOpenTimeout = DatabaseOpenTimeout,
             SqlMemory = _sqlMemoryOptions,
             MeasurementSchemaPolicy = _measurementSchemaPolicy,

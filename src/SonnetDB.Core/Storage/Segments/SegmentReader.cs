@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using SonnetDB.Buffers;
 using SonnetDB.Catalog;
+using SonnetDB.Engine;
 using SonnetDB.Model;
 using SonnetDB.Storage.Format;
 
@@ -73,6 +74,69 @@ public sealed class SegmentReader : IDisposable
 
     /// <summary>所有 <see cref="BlockDescriptor"/>，按写入顺序（即 (SeriesId, FieldName) 升序）。</summary>
     public IReadOnlyList<BlockDescriptor> Blocks => _blocks;
+
+    internal bool RecoveryCacheHit { get; private init; }
+    internal bool RecoveryCacheWritten { get; private init; }
+
+    /// <summary>
+    /// 只读预热指定库中已发布的大段，未打开数据库、未执行孤儿清理或 WAL 恢复。
+    /// </summary>
+    /// <param name="rootDirectory">单个数据库根目录。缓存由 SONNETDB_RECOVERY_CACHE_ROOT 指定。</param>
+    /// <param name="cancellationToken">逐段、分批次检查的取消信号。</param>
+    /// <param name="progress">每个候选大段完成后报告已检查数和命中或已创建缓存的段数。</param>
+    /// <returns>命中或已创建缓存的大段数。生产进程仍须独立校验身份。</returns>
+    public static int WarmRecoveryCache(string rootDirectory, CancellationToken cancellationToken = default,
+        Action<int, int>? progress = null)
+        => WarmRecoveryCacheCore(rootDirectory, new SegmentReaderOptions
+        {
+            RecoveryCacheRoot = Environment.GetEnvironmentVariable("SONNETDB_RECOVERY_CACHE_ROOT"),
+            RecoveryCancellation = cancellationToken,
+        }, progress);
+
+    internal static int WarmRecoveryCacheCore(string rootDirectory, SegmentReaderOptions options, Action<int, int>? progress)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+        options.RecoveryCancellation.ThrowIfCancellationRequested();
+        if (!Directory.Exists(rootDirectory))
+            throw new DirectoryNotFoundException(rootDirectory);
+        if (SegmentOpenIndex.ResolveRoot(options.RecoveryCacheRoot, rootDirectory) == null)
+            throw new ArgumentException("预热需要指定独立的外置绝对路径 SONNETDB_RECOVERY_CACHE_ROOT。", nameof(options));
+
+        int done = 0, ready = 0, remaining = 100_000;
+        string segments = TsdbPaths.SegmentsDir(rootDirectory);
+        if (!Directory.Exists(segments))
+            return 0;
+        var enumeration = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            MaxRecursionDepth = 3,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
+        foreach (string path in Directory.EnumerateFiles(segments, "*" + TsdbPaths.SegmentFileExtension, enumeration))
+        {
+            options.RecoveryCancellation.ThrowIfCancellationRequested();
+            if (--remaining < 0)
+                throw new InvalidDataException("时序预热超出候选段上限。");
+            if (!TsdbPaths.TryParseSegmentId(System.IO.Path.GetFileName(path), out _))
+                continue;
+            try
+            {
+                if (!ShouldUseMemoryMappedSource(new FileInfo(path).Length, options))
+                    continue;
+                using var source = MemoryMappedSegmentByteSource.Open(path);
+                _ = OpenCore(path, source, options, warmOnly: true, out bool cached);
+                if (cached)
+                    ready++;
+            }
+            catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // 在线预热期间，压实可能已按正常流程移走这一代。启动时由清单决定存活集合。
+            }
+            progress?.Invoke(++done, ready);
+        }
+        return ready;
+    }
 
     /// <summary>
     /// 计算段文件的编码 / 字节统计快照（PR #31）。按需遍历所有 <see cref="BlockDescriptor"/>，
@@ -189,7 +253,7 @@ public sealed class SegmentReader : IDisposable
         var source = OpenByteSource(path, options);
         try
         {
-            return OpenCore(path, source, options);
+            return OpenCore(path, source, options, warmOnly: false, out _)!;
         }
         catch
         {
@@ -198,11 +262,14 @@ public sealed class SegmentReader : IDisposable
         }
     }
 
-    private static SegmentReader OpenCore(
+    private static SegmentReader? OpenCore(
         string path,
         SegmentByteSource source,
-        SegmentReaderOptions options)
+        SegmentReaderOptions options,
+        bool warmOnly,
+        out bool cached)
     {
+        cached = false;
         long length = source.Length;
         int minLen = FormatSizes.SegmentHeaderSize + FormatSizes.SegmentFooterSize;
 
@@ -263,10 +330,56 @@ public sealed class SegmentReader : IDisposable
                     $"BlockIndexEntry[] CRC32 校验失败（期望 0x{footer.Crc32:X8}，实际 0x{computedCrc:X8}）。");
         }
 
-        // 遍历 BlockHeader 构建 BlockDescriptor[]
-        var blocks = new BlockDescriptor[footer.IndexCount];
-        for (int i = 0; i < footer.IndexCount; i++)
+        var cache = SegmentOpenIndex.TryCreate(options, source, header, footer, indexBytes);
+        if (warmOnly && cache == null)
+            return null;
+        // 在线只读预热无需建立查询索引，避免为大段分配多份描述符及其分组副本。
+        var blocks = warmOnly ? null : new BlockDescriptor[footer.IndexCount];
+        bool hit = false, written = false;
+        if (cache != null)
         {
+            try
+            {
+                using var reader = new SegmentOpenIndex.Reader(cache);
+                ReadDescriptors(path, source, header, indexEntries, blocks, reader, null, options.RecoveryCancellation);
+                hit = reader.Verify();
+            }
+            catch (Exception ex) when (SegmentOpenIndex.IsCacheError(ex))
+            {
+                // 解析派生数据和读取真实块严格分开。未通过任一检查就从第一个原始块重新开始。
+                hit = false;
+            }
+        }
+        if (!hit)
+        {
+            using var writer = cache == null ? null : new SegmentOpenIndex.Writer(cache);
+            ReadDescriptors(path, source, header, indexEntries, blocks, null, writer, options.RecoveryCancellation);
+            written = writer?.Publish() == true;
+        }
+
+        cached = hit || written;
+        if (blocks == null)
+            return null;
+        var blocksBySeries = BuildBlocksBySeriesIndex(blocks);
+        var blocksByTimeRange = BlockTimeRangeIndex.Build(blocks);
+        return new SegmentReader(
+            path, source, header, footer, blocks, blocksBySeries, blocksByTimeRange,
+            embeddedExtensionOffset, embeddedExtensionLength, options)
+        {
+            RecoveryCacheHit = hit,
+            RecoveryCacheWritten = written,
+        };
+    }
+
+    private static void ReadDescriptors(string path, SegmentByteSource source, SegmentHeader header,
+        ReadOnlySpan<BlockIndexEntry> indexEntries, BlockDescriptor[]? blocks,
+        SegmentOpenIndex.Reader? reader, SegmentOpenIndex.Writer? writer, CancellationToken cancellationToken)
+    {
+        long length = source.Length;
+        for (int i = 0; i < indexEntries.Length; i++)
+        {
+            if ((i & 255) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
             BlockIndexEntry entry = indexEntries[i];
             long headerStart = entry.FileOffset;
 
@@ -274,11 +387,15 @@ public sealed class SegmentReader : IDisposable
                 ? FormatSizes.BlockHeaderSize
                 : FormatSizes.LegacyBlockHeaderSizeV4;
 
-            if (headerStart + blockHeaderSize > length)
+            if (headerStart < 0 || headerStart > length - blockHeaderSize)
                 throw new SegmentCorruptedException(path, headerStart,
                     $"BlockIndexEntry[{i}].FileOffset={headerStart} 指向越界区域。");
 
-            var bh = ReadBlockHeader(source.ReadSpan(headerStart, blockHeaderSize), blockHeaderSize);
+            var rawHeader = reader == null
+                ? source.ReadSpan(headerStart, blockHeaderSize)
+                : reader.Read(blockHeaderSize);
+            var bh = ReadBlockHeader(rawHeader, blockHeaderSize);
+            writer?.Append(rawHeader);
 
             const BlockEncoding knownEncodings = BlockEncoding.DeltaTimestamp | BlockEncoding.DeltaValue
                 | BlockEncoding.VectorRaw | BlockEncoding.GeoPointRaw | BlockEncoding.Int64Rle;
@@ -305,12 +422,13 @@ public sealed class SegmentReader : IDisposable
                     $"Block[{i}] MaxTimestamp 不一致：BlockHeader={bh.MaxTimestamp}, IndexEntry={entry.MaxTimestamp}。");
 
             // 校验 BlockLength 一致性
-            int expectedBlockLen = blockHeaderSize
+            long expectedBlockLen = (long)blockHeaderSize
                 + bh.FieldNameUtf8Length
                 + bh.TimestampPayloadLength
                 + bh.ValuePayloadLength;
 
-            if (expectedBlockLen != entry.BlockLength)
+            if (bh.FieldNameUtf8Length < 0 || bh.TimestampPayloadLength < 0 || bh.ValuePayloadLength < 0
+                || expectedBlockLen != entry.BlockLength || expectedBlockLen > length - headerStart)
                 throw new SegmentCorruptedException(path, headerStart,
                     $"Block[{i}] BlockLength 不一致：根据 BlockHeader 计算 {expectedBlockLen}，IndexEntry={entry.BlockLength}。");
 
@@ -320,8 +438,13 @@ public sealed class SegmentReader : IDisposable
                 throw new SegmentCorruptedException(path, fieldNameStart,
                     $"Block[{i}] FieldName 区域越界。");
 
-            string fieldName = Encoding.UTF8.GetString(
-                source.ReadSpan(fieldNameStart, bh.FieldNameUtf8Length));
+            var rawName = reader == null
+                ? source.ReadSpan(fieldNameStart, bh.FieldNameUtf8Length)
+                : reader.Read(bh.FieldNameUtf8Length);
+            writer?.Append(rawName);
+            if (blocks == null)
+                continue;
+            string fieldName = Encoding.UTF8.GetString(rawName);
 
             blocks[i] = new BlockDescriptor
             {
@@ -360,20 +483,6 @@ public sealed class SegmentReader : IDisposable
                 HeaderSize = blockHeaderSize,
             };
         }
-
-        var blocksBySeries = BuildBlocksBySeriesIndex(blocks);
-        var blocksByTimeRange = BlockTimeRangeIndex.Build(blocks);
-        return new SegmentReader(
-            path,
-            source,
-            header,
-            footer,
-            blocks,
-            blocksBySeries,
-            blocksByTimeRange,
-            embeddedExtensionOffset,
-            embeddedExtensionLength,
-            options);
     }
 
     /// <summary>
@@ -845,7 +954,7 @@ public sealed class SegmentReader : IDisposable
     {
         long fileLength = new FileInfo(path).Length;
         if (ShouldUseMemoryMappedSource(fileLength, options)
-            && TryOpenMemoryMappedSource(path, fileLength, out var memoryMappedSource))
+            && TryOpenMemoryMappedSource(path, out var memoryMappedSource))
         {
             return memoryMappedSource;
         }
@@ -864,12 +973,11 @@ public sealed class SegmentReader : IDisposable
 
     private static bool TryOpenMemoryMappedSource(
         string path,
-        long fileLength,
         out SegmentByteSource source)
     {
         try
         {
-            source = MemoryMappedSegmentByteSource.Open(path, fileLength);
+            source = MemoryMappedSegmentByteSource.Open(path);
             return true;
         }
         catch (Exception ex) when (ex is IOException

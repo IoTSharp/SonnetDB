@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Hashing;
 using SonnetDB.IO;
+using SonnetDB.Storage.Segments;
 using SonnetDB.Wal;
 
 namespace SonnetDB.Engine;
@@ -132,10 +133,12 @@ internal sealed class SegmentReplacementManifest
     /// </summary>
     /// <param name="root">数据库根目录。</param>
     /// <param name="readerOptions">验证 replacement 段时使用的读取选项；必须与主恢复路径一致。</param>
+    /// <param name="validated">仅供当前一次开库使用。调用方接管通过核验的不可变段，并释放未采用的 reader。</param>
     /// <returns>应抑制的段 ID 集合。</returns>
     public HashSet<long> GetSegmentIdsToSuppress(
         string root,
-        Storage.Segments.SegmentReaderOptions? readerOptions = null)
+        Storage.Segments.SegmentReaderOptions? readerOptions = null,
+        Dictionary<string, SegmentReader>? validated = null)
     {
         ArgumentNullException.ThrowIfNull(root);
 
@@ -154,11 +157,10 @@ internal sealed class SegmentReplacementManifest
             }
 
             if (record.ReplacementSegmentId > 0
-                && !IsReplacementSegmentReadable(
+                && (!existingSegmentIds.Contains(record.ReplacementSegmentId) || !IsReplacementSegmentReadable(
                     root,
                     record.ReplacementSegmentId,
-                    existingSegmentIds,
-                    readerOptions))
+                    readerOptions, validated)))
             {
                 suppressed.Add(record.ReplacementSegmentId);
                 continue;
@@ -178,11 +180,13 @@ internal sealed class SegmentReplacementManifest
     /// <param name="root">数据库根目录。</param>
     /// <param name="segmentId">待判断的源段 ID。</param>
     /// <param name="readerOptions">验证 replacement 段时使用的读取选项。</param>
+    /// <param name="opened">同一次恢复中已完成校验的活跃段集合。尚未打开时仍从原路径验证。</param>
     /// <returns>数据已被 replacement 保留或被显式淘汰时返回 <c>true</c>。</returns>
     public bool CoversCheckpointSegment(
         string root,
         long segmentId,
-        Storage.Segments.SegmentReaderOptions? readerOptions = null)
+        Storage.Segments.SegmentReaderOptions? readerOptions = null,
+        SegmentManager? opened = null)
     {
         ArgumentNullException.ThrowIfNull(root);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(segmentId);
@@ -202,7 +206,7 @@ internal sealed class SegmentReplacementManifest
 
             // A committed replacement is safe only while its replacement artifact can
             // be opened with the same options as the main recovery path.
-            if (IsReplacementSegmentReadable(root, record.ReplacementSegmentId, readerOptions))
+            if (IsReplacementSegmentReadable(root, record.ReplacementSegmentId, readerOptions, opened: opened))
                 return true;
         }
 
@@ -220,28 +224,36 @@ internal sealed class SegmentReplacementManifest
     private static bool IsReplacementSegmentReadable(
         string root,
         long segmentId,
-        HashSet<long> existingSegmentIds,
-        Storage.Segments.SegmentReaderOptions? readerOptions)
-    {
-        // 盘上根本没有该段：无需打开 reader，直接判为不可读。
-        if (!existingSegmentIds.Contains(segmentId))
-            return false;
-
-        return IsReplacementSegmentReadable(root, segmentId, readerOptions);
-    }
-
-    private static bool IsReplacementSegmentReadable(
-        string root,
-        long segmentId,
-        Storage.Segments.SegmentReaderOptions? readerOptions = null)
+        SegmentReaderOptions? readerOptions,
+        Dictionary<string, SegmentReader>? validated = null,
+        SegmentManager? opened = null)
     {
         if (!TsdbPaths.TryGetSegmentPath(root, segmentId, out string path))
             return false;
 
         try
         {
-            using var reader = Storage.Segments.SegmentReader.Open(path, readerOptions);
-            return reader.Header.SegmentId == segmentId;
+            if (opened?.VerifiedOnOpen(segmentId, path) != null)
+                return true;
+            if (validated != null && validated.TryGetValue(path, out var existing))
+                return existing.Header.SegmentId == segmentId;
+
+            SegmentReader? reader = SegmentReader.Open(path, readerOptions);
+            try
+            {
+                if (reader.Header.SegmentId != segmentId)
+                    return false;
+                if (validated != null)
+                {
+                    validated.Add(path, reader);
+                    reader = null;
+                }
+                return true;
+            }
+            finally
+            {
+                reader?.Dispose();
+            }
         }
         catch (Storage.Segments.SegmentCorruptedException)
         {

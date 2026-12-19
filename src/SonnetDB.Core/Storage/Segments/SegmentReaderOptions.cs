@@ -6,6 +6,14 @@
 public sealed record SegmentReaderOptions
 {
     /// <summary>
+    /// 可丢弃的开库缓存根目录，须指定受保护、与数据目录分离的绝对路径。默认关闭。
+    /// 只用于校验索引和块 CRC 的内存映射路径，未命中时读取原始段。
+    /// </summary>
+    public string? RecoveryCacheRoot { get; init; }
+
+    internal CancellationToken RecoveryCancellation { get; init; }
+
+    /// <summary>
     /// 是否在 Open 时校验 <see cref="SonnetDB.Storage.Format.SegmentFooter"/> 的 IndexCrc32（默认 true）。
     /// </summary>
     public bool VerifyIndexCrc { get; init; } = true;

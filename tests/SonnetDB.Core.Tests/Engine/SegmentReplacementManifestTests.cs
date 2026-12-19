@@ -57,6 +57,44 @@ public sealed class SegmentReplacementManifestTests : IDisposable
     }
 
     [Fact]
+    public void StartupReusesOnlyValidatedLiveReplacementsAndReleasesSuppressedReaders()
+    {
+        WriteSegment(1);
+        WriteSegment(2);
+        WriteSegment(3);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 2, [1]);
+        SegmentReplacementManifest.CommitReplacement(_tempDir, 3, [2]);
+        using (var manager = SegmentManager.Open(_tempDir, new SegmentReaderOptions { MemoryMappedFileThresholdBytes = 1 }))
+        {
+            var reader = Assert.Single(manager.Readers);
+            Assert.Equal(3, reader.Header.SegmentId);
+            Assert.Equal(1, manager.ReusedOnOpen);
+            Assert.Same(reader, manager.VerifiedOnOpen(3, SegPath(3)));
+            Assert.Null(manager.VerifiedOnOpen(3, SegPath(2)));
+            Assert.Null(manager.VerifiedOnOpen(2, SegPath(2)));
+            Assert.False(File.Exists(SegPath(2)));
+        }
+        using var exclusive = File.Open(SegPath(3), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.True(exclusive.Length > 0);
+    }
+
+    [Fact]
+    public void StartupReportsPerStageTimesWithoutSkippingRecovery()
+    {
+        var stages = new List<string>();
+        using var database = Tsdb.Open(new TsdbOptions
+        {
+            RootDirectory = _tempDir,
+            OpenStage = (stage, elapsed, _, _) =>
+            {
+                Assert.True(elapsed >= 0);
+                stages.Add(stage);
+            }
+        });
+        Assert.Equal(new[] { "begin", "catalog-publications", "segments", "checkpoint", "wal-replay", "finish" }, stages);
+    }
+
+    [Fact]
     public void Commit_ThenSourceAndReplacementDeleted_PrunesObsoleteRecordOnNextMutate()
     {
         // committed 后源段与 replacement 段都被物理删除（replacement 在后续轮次又被并入更新的段）：

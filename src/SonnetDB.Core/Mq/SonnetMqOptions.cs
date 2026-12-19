@@ -16,6 +16,12 @@ public sealed record SonnetMqOptions
     public required string Path { get; init; }
 
     /// <summary>
+    /// 可选的受信任外置缓存绝对目录。未设置时不生成或读取已封口段摘要。
+    /// 不可与队列目录重叠，不同实例应各用独立目录。
+    /// </summary>
+    public string? RecoveryCacheRoot { get; init; }
+
+    /// <summary>
     /// 存储打开模式。默认使用单目录模式。
     /// </summary>
     public SonnetMqOpenMode OpenMode { get; init; } = SonnetMqOpenMode.Directory;

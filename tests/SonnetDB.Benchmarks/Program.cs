@@ -1,6 +1,12 @@
 ﻿using BenchmarkDotNet.Running;
 using SonnetDB.Benchmarks.Benchmarks;
 
+if (args is ["--mq-replay", ..])
+{
+    MqReplayProbe.Run(args);
+    return;
+}
+
 if (args is ["--window-concurrent", ..])
 {
     await WindowConcurrentProbe.RunAsync(args);

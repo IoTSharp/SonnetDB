@@ -627,8 +627,16 @@ public sealed partial class Tsdb : IDisposable
         WalSegmentSet? walSet = null;
         SegmentManager? segmentManager = null;
         Tsdb? tsdb = null;
+        long stageStarted = Stopwatch.GetTimestamp();
+        void ReportOpenStage(string stage)
+        {
+            options.OpenStage?.Invoke(stage, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds,
+                segmentManager?.SegmentCount ?? 0, segmentManager?.ReusedOnOpen ?? 0);
+            stageStarted = Stopwatch.GetTimestamp();
+        }
         try
         {
+            ReportOpenStage("begin");
             Directory.CreateDirectory(TsdbPaths.WalDir(root));
             Directory.CreateDirectory(TsdbPaths.SegmentsDir(root));
             Directory.CreateDirectory(TsdbPaths.KvDir(root));
@@ -689,17 +697,24 @@ public sealed partial class Tsdb : IDisposable
             // 先打开全部已发布 canonical 段。任何未被 replacement manifest 抑制的损坏段
             // 都必须在 WAL replay 前 fail closed；WAL 在成功 flush 后已经允许回收，不能
             // 把这类段当作可忽略的临时文件。
+            ReportOpenStage("catalog-publications");
             segmentManager = SegmentManager.Open(
                 root,
                 options.SegmentReaderOptions,
                 options.SegmentWriterOptions.TempFileSuffix);
+            ReportOpenStage("segments");
+            if (!string.IsNullOrWhiteSpace(options.SegmentReaderOptions.RecoveryCacheRoot))
+                options.OpenStage?.Invoke("segment-header-cache", 0, segmentManager.SegmentCount,
+                    segmentManager.Readers.Count(static reader => reader.RecoveryCacheHit));
 
             _ = SqlSpillWorkspace.CleanupStale(root);
             long durableCheckpointLsn = GetVerifiedDurableCheckpointLsn(
                 root,
                 walDir,
                 options.SegmentReaderOptions,
-                segmentReplacementManifest);
+                segmentReplacementManifest,
+                segmentManager);
+            ReportOpenStage("checkpoint");
 
             // 兼容引入独立 checkpoint 文件之前创建的数据库：旧版本只把 checkpoint
             // 记录写入 WAL，因此不存在 checkpoint.SDBWCKP。只要恢复阶段没有 pending
@@ -751,6 +766,7 @@ public sealed partial class Tsdb : IDisposable
                     memTable.Append(point.SeriesId, point.PointTimestamp, field.Key, field.Value, point.Lsn);
             }
             long checkpointLsn = result.CheckpointLsn;
+            ReportOpenStage("wal-replay");
             bool catalogDirty = catalog.Count != catalogCountBeforeReplay;
 
             var seriesWithWalRecord = catalog.Snapshot().Select(e => e.Id).ToHashSet();
@@ -839,6 +855,7 @@ public sealed partial class Tsdb : IDisposable
                 tsdb._kvExpirerWorker.Start();
             }
 
+            ReportOpenStage("finish");
             tsdb._meterRegistration = SonnetDbMeter.RegisterEngine(tsdb);
             tsdb._rootDirectoryOwnership = Interlocked.Exchange(ref rootDirectoryOwnership, null);
             return tsdb;
@@ -3409,7 +3426,8 @@ public sealed partial class Tsdb : IDisposable
         string root,
         string walDirectory,
         SegmentReaderOptions? readerOptions,
-        SegmentReplacementManifest replacementManifest)
+        SegmentReplacementManifest replacementManifest,
+        SegmentManager opened)
     {
         ArgumentNullException.ThrowIfNull(replacementManifest);
         WalCheckpointState? checkpoint = WalCheckpointFile.TryLoad(
@@ -3417,7 +3435,7 @@ public sealed partial class Tsdb : IDisposable
         if (checkpoint is not { } state)
             return 0L;
 
-        return IsCheckpointSegmentPresent(root, state, readerOptions, replacementManifest)
+        return IsCheckpointSegmentPresent(root, state, readerOptions, replacementManifest, opened)
             ? state.CheckpointLsn
             : 0L;
     }
@@ -3426,9 +3444,10 @@ public sealed partial class Tsdb : IDisposable
         string root,
         WalCheckpointState state,
         SegmentReaderOptions? readerOptions,
-        SegmentReplacementManifest? replacementManifest = null)
+        SegmentReplacementManifest? replacementManifest = null,
+        SegmentManager? opened = null)
     {
-        if (replacementManifest?.CoversCheckpointSegment(root, state.SegmentId, readerOptions) == true)
+        if (replacementManifest?.CoversCheckpointSegment(root, state.SegmentId, readerOptions, opened) == true)
             return true;
 
         if (!TsdbPaths.TryGetSegmentPath(root, state.SegmentId, out string segmentPath))
@@ -3438,6 +3457,8 @@ public sealed partial class Tsdb : IDisposable
         {
             // checkpoint 不只是长度提示：它会让 WAL replay 跳过此前记录，必须确认关联段
             // 可以被完整解析并且 header 中的 SegmentId 与 checkpoint 一致。
+            if (opened?.VerifiedOnOpen(state.SegmentId, segmentPath) is { } verified)
+                return verified.FileLength == state.SegmentLength;
             using var reader = SegmentReader.Open(segmentPath, readerOptions);
             return reader.Header.SegmentId == state.SegmentId
                 && reader.FileLength == state.SegmentLength;

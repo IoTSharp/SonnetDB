@@ -1,4 +1,5 @@
 using System.IO.MemoryMappedFiles;
+using Microsoft.Win32.SafeHandles;
 
 namespace SonnetDB.Storage.Segments;
 
@@ -53,15 +54,18 @@ internal sealed class ByteArraySegmentByteSource : SegmentByteSource
 internal sealed class MemoryMappedSegmentByteSource : SegmentByteSource
 {
     private readonly long _length;
+    internal SafeFileHandle Handle { get; }
     private MemoryMappedFile? _mappedFile;
     private MemoryMappedViewAccessor? _accessor;
 
     private MemoryMappedSegmentByteSource(
         long length,
+        SafeFileHandle handle,
         MemoryMappedFile mappedFile,
         MemoryMappedViewAccessor accessor)
     {
         _length = length;
+        Handle = handle;
         _mappedFile = mappedFile;
         _accessor = accessor;
     }
@@ -70,24 +74,25 @@ internal sealed class MemoryMappedSegmentByteSource : SegmentByteSource
 
     public override bool IsMemoryMapped => true;
 
-    public static MemoryMappedSegmentByteSource Open(string path, long length)
+    public static MemoryMappedSegmentByteSource Open(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        var mappedFile = MemoryMappedFile.CreateFromFile(
-            path,
-            FileMode.Open,
-            mapName: null,
-            capacity: 0L,
-            MemoryMappedFileAccess.Read);
+        var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        MemoryMappedFile? mappedFile = null;
         try
         {
+            // 身份校验与实际读取必须基于同一个文件对象，避免通过路径二次打开时恰好发生换代。
+            long length = RandomAccess.GetLength(handle);
+            mappedFile = MemoryMappedFile.CreateFromFile(handle, mapName: null, capacity: 0L,
+                MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: false);
             var accessor = mappedFile.CreateViewAccessor(0L, 0L, MemoryMappedFileAccess.Read);
-            return new MemoryMappedSegmentByteSource(length, mappedFile, accessor);
+            return new MemoryMappedSegmentByteSource(length, handle, mappedFile, accessor);
         }
         catch
         {
-            mappedFile.Dispose();
+            mappedFile?.Dispose();
+            handle.Dispose();
             throw;
         }
     }

@@ -60,26 +60,26 @@ internal static partial class SonnetDbEndpoints
         });
 
         app.MapPost("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}/ack", async
-            (HttpContext ctx, string db, string m, string batchId) =>
+            (HttpContext ctx, string db, string m, string batchId) => await HandleReceiptAsync(ctx, db, m, batchId, true));
+        app.MapMethods("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}", ["POST", "GET"],
+            async (HttpContext ctx, string db, string m, string batchId) => await HandleReceiptAsync(ctx, db, m, batchId, false));
+        app.MapPost("/v1/db/{db}/points/receipts/{batchId}/ack", async
+            (HttpContext ctx, string db, string batchId) => await HandleReceiptAsync(ctx, db, null, batchId, true));
+        app.MapMethods("/v1/db/{db}/points/receipts/{batchId}", ["POST", "GET"],
+            async (HttpContext ctx, string db, string batchId) => await HandleReceiptAsync(ctx, db, null, batchId, false));
+
+        async Task HandleReceiptAsync(HttpContext ctx, string db, string? measurement, string batchId, bool acknowledge)
         {
             if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
                 return;
             var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
             if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Write).ConfigureAwait(false))
                 return;
-            await MeasurementReceiptHandler.HandleAcknowledgeAsync(ctx, tsdb, m, batchId).ConfigureAwait(false);
-        });
-
-        app.MapMethods("/v1/db/{db}/measurements/{m}/json/receipts/{batchId}", ["POST", "GET"],
-            async (HttpContext ctx, string db, string m, string batchId) =>
-            {
-                if (!TryResolveDatabase(ctx, registry, db, out var tsdb))
-                    return;
-                var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, db);
-                if (!await TryRequireDatabasePermissionAsync(ctx, db, permission, DatabasePermission.Write).ConfigureAwait(false))
-                    return;
-                await MeasurementReceiptHandler.HandleAsync(ctx, tsdb, m, batchId, metrics, admission).ConfigureAwait(false);
-            });
+            if (acknowledge)
+                await MeasurementReceiptHandler.HandleAcknowledgeAsync(ctx, tsdb, measurement, batchId).ConfigureAwait(false);
+            else
+                await MeasurementReceiptHandler.HandleAsync(ctx, tsdb, measurement, batchId, metrics, admission).ConfigureAwait(false);
+        }
 
         app.MapGet("/v1/db/{db}/geo/{measurement}/trajectory", async (HttpContext ctx, string db, string measurement) =>
         {

@@ -23,10 +23,13 @@ namespace SonnetDB.Ingest;
 /// </remarks>
 public sealed class JsonPointsReader : IPointReader, IDisposable
 {
+    internal const int SingleReceiptLimit = 512;
+    internal const int MultiReceiptLimit = 640;
     private readonly ReadOnlyMemory<byte> _utf8Memory;
     private readonly byte[]? _pooledBuffer; // 非 null 时需在 Dispose 中返还到 ArrayPool
     private readonly TimePrecision _precision;
     private readonly string? _measurementOverride;
+    private bool _multiReceipt;
 
     private string? _measurementFromBody;
     private TimePrecision _precisionFromBody;
@@ -73,12 +76,15 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
         => TryReadCore(out point, receipt: false, CancellationToken.None);
 
     /// <summary>完整校验逐项回执的信封，按原下标为错误点保留空位。</summary>
-    internal Point?[] ReadReceiptPoints(CancellationToken cancellationToken)
+    internal Point?[] ReadReceiptPoints(CancellationToken cancellationToken, bool multi = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var input = new JsonPointsReader(_utf8Memory, _precision, _measurementOverride);
+        if (multi && _measurementOverride is not null)
+            throw new BulkIngestException("JSON: 多表回执不能指定统一目标。");
+        using var input = new JsonPointsReader(_utf8Memory, _precision, _measurementOverride) { _multiReceipt = multi };
         var points = new List<Point?>();
-        for (int i = 0; i <= 512; i++)
+        int limit = multi ? MultiReceiptLimit : SingleReceiptLimit;
+        for (int i = 0; i <= limit; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -96,7 +102,7 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
                 points.Add(null);
             }
         }
-        throw new BulkIngestException("JSON: 逐项回执最多接受 512 个点。");
+        throw new BulkIngestException($"JSON: 逐项回执最多接受 {limit} 个点。");
     }
 
     private bool TryReadCore(out Point point, bool receipt, CancellationToken cancellationToken)
@@ -205,6 +211,8 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
             throw new BulkIngestException("JSON: 顶层必须是对象 '{'。");
 
         bool seenPointsArray = false;
+        bool multi = _multiReceipt;
+        bool seenPrecision = false;
 
         while (reader.Read())
         {
@@ -223,12 +231,17 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
             {
                 case "m":
                 case "measurement":
+                    if (multi)
+                        throw new BulkIngestException("JSON: 多表回执禁止指定顶层 measurement。");
                     if (reader.TokenType != JsonTokenType.String)
                         throw new BulkIngestException($"JSON: '{propName}' 必须为字符串。");
                     _measurementFromBody = reader.GetString();
                     break;
 
                 case "precision":
+                    if (multi && seenPrecision)
+                        throw new BulkIngestException("JSON: 多表回执不能重复提供 precision。");
+                    seenPrecision = true;
                     if (reader.TokenType != JsonTokenType.String)
                         throw new BulkIngestException("JSON: 'precision' 必须为字符串。");
                     _precisionFromBody = ParsePrecision(reader.GetString()!);
@@ -258,6 +271,8 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
 
         if (!seenPointsArray)
             throw new BulkIngestException("JSON: 缺少 'points' 数组。");
+        if (multi && !seenPrecision)
+            throw new BulkIngestException("JSON: 多表回执要求显式指定毫秒精度。");
         if (reader.TokenType != JsonTokenType.EndObject || reader.Read())
             throw new BulkIngestException("JSON: 顶层必须是单一完整对象。");
         if (receipt && _precisionFromBody != TimePrecision.Milliseconds)
@@ -270,6 +285,7 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
         Dictionary<string, string>? tags = null;
         Dictionary<string, FieldValue>? fields = null;
         string? perPointMeasurement = null;
+        bool multi = _multiReceipt;
 
         while (reader.Read())
         {
@@ -288,20 +304,28 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
                 case "t":
                 case "time" when !receipt:
                 case "timestamp" when !receipt:
+                    if (multi && timestamp.HasValue)
+                        throw new BulkIngestException("JSON point: 不能重复提供 t。");
                     timestamp = ConvertTimestamp(reader.GetInt64());
                     break;
 
                 case "m":
                 case "measurement":
+                    if (multi && (name != "measurement" || perPointMeasurement is not null || reader.TokenType != JsonTokenType.String))
+                        throw new BulkIngestException("JSON point: 需要唯一的 measurement 字符串。");
                     perPointMeasurement = reader.GetString();
                     break;
 
                 case "tags":
-                    tags = ReadStringDict(ref reader);
+                    if (multi && tags is not null)
+                        throw new BulkIngestException("JSON point: 不能重复提供 tags。");
+                    tags = ReadStringDict(ref reader, multi);
                     break;
 
                 case "fields":
-                    fields = ReadFieldsDict(ref reader);
+                    if (multi && fields is not null)
+                        throw new BulkIngestException("JSON point: 不能重复提供 fields。");
+                    fields = ReadFieldsDict(ref reader, multi);
                     break;
 
                 default:
@@ -336,7 +360,7 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
         _ => raw,
     };
 
-    private static Dictionary<string, string> ReadStringDict(ref Utf8JsonReader reader)
+    private static Dictionary<string, string> ReadStringDict(ref Utf8JsonReader reader, bool strict)
     {
         if (reader.TokenType != JsonTokenType.StartObject)
             throw new BulkIngestException($"JSON: 'tags' 必须为对象，实际 {reader.TokenType}。");
@@ -349,12 +373,14 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
             string k = reader.GetString()!;
             if (!reader.Read() || reader.TokenType != JsonTokenType.String)
                 throw new BulkIngestException($"JSON: tag '{k}' 必须为字符串。");
+            if (strict && dict.ContainsKey(k))
+                throw new BulkIngestException("JSON point: 标签重复。");
             dict[k] = reader.GetString()!;
         }
         throw new BulkIngestException("JSON: tags 对象未闭合。");
     }
 
-    private static Dictionary<string, FieldValue> ReadFieldsDict(ref Utf8JsonReader reader)
+    private static Dictionary<string, FieldValue> ReadFieldsDict(ref Utf8JsonReader reader, bool strict)
     {
         if (reader.TokenType != JsonTokenType.StartObject)
             throw new BulkIngestException($"JSON: 'fields' 必须为对象，实际 {reader.TokenType}。");
@@ -367,9 +393,12 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
             string k = reader.GetString()!;
             if (!reader.Read())
                 throw new BulkIngestException($"JSON: field '{k}' 缺少值。");
+            if (strict && dict.ContainsKey(k))
+                throw new BulkIngestException("JSON point: 字段重复。");
 
             FieldValue v = reader.TokenType switch
             {
+                JsonTokenType.Number when strict => ReadReceiptNumber(ref reader),
                 JsonTokenType.Number => reader.TryGetInt64(out long l) && !LooksLikeDouble(reader)
                     ? FieldValue.FromLong(l)
                     : FieldValue.FromDouble(reader.GetDouble()),
@@ -381,6 +410,17 @@ public sealed class JsonPointsReader : IPointReader, IDisposable
             dict[k] = v;
         }
         throw new BulkIngestException("JSON: fields 对象未闭合。");
+    }
+
+    /// <summary>整数越界时不可静默改写为浮点数，浮点数要求有限。</summary>
+    private static FieldValue ReadReceiptNumber(ref Utf8JsonReader reader)
+    {
+        if (reader.ValueSpan.IndexOfAny((byte)'.', (byte)'e', (byte)'E') < 0)
+            return FieldValue.FromLong(reader.GetInt64());
+        double value = reader.GetDouble();
+        if (!double.IsFinite(value))
+            throw new BulkIngestException("JSON point: 需要有限的浮点值。");
+        return FieldValue.FromDouble(value);
     }
 
     // Utf8JsonReader 没有"是不是带小数点"的直接判定；采用保守策略：能转 long 即为 long

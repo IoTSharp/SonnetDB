@@ -147,6 +147,9 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
     private static string ReceiptPath(string batchId, string measurement = "cpu")
         => $"/v1/db/{_dbName}/measurements/{measurement}/json/receipts/{batchId}";
 
+    private static string MultiReceiptPath(string batchId)
+        => $"/v1/db/{_dbName}/points/receipts/{batchId}";
+
     private const string CapacityPath = $"/v1/db/{_dbName}/json/receipts/capacity";
     private const string CleanupPath = $"/v1/db/{_dbName}/json/receipts/cleanup";
     private const string ReviewPath = $"/v1/db/{_dbName}/json/receipts/review";
@@ -184,6 +187,145 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
         var values = db.Query.Execute(new PointQuery(series.Id, "value", TimeRange.All))
             .Take(expected.Length + 1).Select(point => point.Value.AsDouble());
         Assert.Equal(expected, values);
+    }
+
+    /// <summary>同毫秒的两个原始摄取键及字段均保留，混合失败按原下标返回。重查和重复提交都不增加物理点。</summary>
+    [Fact]
+    public async Task MultiReceipts_PreserveMixedValuesOriginalOrderAndIdentity()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        using var writer = CreateClient(_readWriteToken);
+        string id = Guid.NewGuid().ToString("D");
+        string path = MultiReceiptPath(id);
+        const string body = """
+            {"precision":"ms","points":[
+              {"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":1.5}},
+              {"measurement":"other","t":10,"fields":{"key":"a","n":9223372036854775807,"online":true}},
+              {"t":10,"fields":{"value":2.5}},
+              {"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":"bad"}},
+              {"measurement":"other","t":10,"fields":{"key":"b","message":"中文\"转义"}},
+              {"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":3.5}}
+            ]}
+            """;
+        string saved = await ReceiptRequestAsync(writer, path, body, HttpStatusCode.OK, token);
+        using var result = JsonDocument.Parse(saved);
+        var root = result.RootElement;
+        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
+        Assert.Equal(id, root.GetProperty("batchId").GetString());
+        Assert.Equal(digest, root.GetProperty("payloadSha256").GetString());
+        var items = root.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(Enumerable.Range(0, 6), items.Select(item => item.GetProperty("index").GetInt32()));
+        Assert.Equal(["confirmed", "confirmed", "failed", "failed", "confirmed", "confirmed"],
+            items.Select(item => item.GetProperty("status").GetString()));
+        Assert.Equal("invalid_point", items[2].GetProperty("errorCode").GetString());
+        Assert.Equal("point_rejected", items[3].GetProperty("errorCode").GetString());
+        Assert.Equal(saved, await ReceiptRequestAsync(writer, path, null, HttpStatusCode.OK, token));
+        Assert.Equal(saved, await ReceiptRequestAsync(writer, path, body, HttpStatusCode.OK, token));
+        await ReceiptRequestAsync(writer, ReceiptPath(id), null, HttpStatusCode.NotFound, token);
+        using var ack = new HttpRequestMessage(HttpMethod.Post, path + "/ack");
+        ack.Headers.Add("X-SonnetDB-Payload-SHA256", digest);
+        using var response = await writer.SendAsync(ack, token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        AssertReceiptValues(1.5, 3.5);
+        Assert.True(_app!.Services.GetRequiredService<TsdbRegistry>().TryGet(_dbName, out var db));
+        var series = Assert.Single(db!.Catalog.Find("other", new Dictionary<string, string>()));
+        var points = db.Query.Execute(new PointQuery(series.Id, "key", TimeRange.All, 3)).ToArray();
+        Assert.Equal(["a", "b"], points.Select(p => p.Value.AsString()));
+        Assert.All(points, p => Assert.Equal(10, p.Timestamp));
+        Assert.Equal(long.MaxValue, Assert.Single(db.Query.Execute(new PointQuery(series.Id, "n", TimeRange.All, 2))).Value.AsLong());
+        Assert.True(Assert.Single(db.Query.Execute(new PointQuery(series.Id, "online", TimeRange.All, 2))).Value.AsBool());
+        Assert.Equal("中文\"转义", Assert.Single(db.Query.Execute(new PointQuery(series.Id, "message", TimeRange.All, 2))).Value.AsString());
+    }
+
+    /// <summary>跨路由复用 UUID 标记冲突，即使请求原文相同也不能错误确认。</summary>
+    [Fact]
+    public async Task MultiReceipts_BindsIdentityToTargetAndRefusesConflict()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        using var writer = CreateClient(_readWriteToken);
+        string id = Guid.NewGuid().ToString("D");
+        string path = MultiReceiptPath(id);
+        const string body = """{"precision":"ms","points":[{"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":1.5}}]}""";
+        await ReceiptRequestAsync(writer, path, body, HttpStatusCode.OK, token);
+        await ReceiptRequestAsync(writer, ReceiptPath(id), body, HttpStatusCode.Conflict, token);
+        await ReceiptRequestAsync(writer, path, null, HttpStatusCode.Conflict, token);
+        await ReceiptRequestAsync(writer, path, body, HttpStatusCode.Conflict, token);
+        using var ack = new HttpRequestMessage(HttpMethod.Post, path + "/ack");
+        ack.Headers.Add("X-SonnetDB-Payload-SHA256", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body))));
+        using var response = await writer.SendAsync(ack, token);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>多表和单表共用请求体预算，各自限制点数。错误信封不得先写入前缀。</summary>
+    [Fact]
+    public async Task MultiReceipts_EnforcesEnvelopeAndSeparateLimits()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var token = deadline.Token;
+        using var writer = CreateClient(_readWriteToken);
+        string id = Guid.NewGuid().ToString("D");
+        string path = MultiReceiptPath(id);
+        const string point = """{"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":1.5}}""";
+        static string Batch(int count)
+            => "{\"precision\":\"ms\",\"points\":[" + string.Join(',', Enumerable.Repeat(point, count)) + "]}";
+        await ReceiptRequestAsync(writer, path, ReceiptBody, HttpStatusCode.BadRequest, token);
+        await ReceiptRequestAsync(writer, path, """{"precision":"ms","points":[]}""", HttpStatusCode.BadRequest, token);
+        await ReceiptRequestAsync(writer, path, Batch(1).Replace("\"ms\"", "\"ns\""), HttpStatusCode.BadRequest, token);
+        await ReceiptRequestAsync(writer, path, Batch(1).Insert(1, "\"m\":\"cpu\","), HttpStatusCode.BadRequest, token);
+        await ReceiptRequestAsync(writer, path, Batch(1).Insert(1, "\"precision\":\"ms\","), HttpStatusCode.BadRequest, token);
+        await ReceiptRequestAsync(writer, path, Batch(641), HttpStatusCode.BadRequest, token);
+        await ReceiptRequestAsync(writer, path, new string(' ', 1024 * 1024 + 1), HttpStatusCode.RequestEntityTooLarge, token);
+        await ReceiptRequestAsync(writer, ReceiptPath(id), Batch(513), HttpStatusCode.BadRequest, token);
+        await ReceiptRequestAsync(writer, path, null, HttpStatusCode.NotFound, token);
+        using var result = JsonDocument.Parse(await ReceiptRequestAsync(writer, path, Batch(640), HttpStatusCode.OK, token));
+        var items = result.RootElement.GetProperty("items");
+        Assert.Equal(640, items.GetArrayLength());
+        Assert.All(items.EnumerateArray(), item => Assert.Equal("confirmed", item.GetProperty("status").GetString()));
+        AssertReceiptValues(Enumerable.Repeat(1.5, 640).ToArray());
+    }
+
+    /// <summary>同批次拒绝重复身份字段和超范围数值，后续合法点继续写入。</summary>
+    [Fact]
+    public async Task MultiReceipts_RejectsAmbiguousPointsWithoutChangingOtherItems()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var writer = CreateClient(_readWriteToken);
+        string path = MultiReceiptPath(Guid.NewGuid().ToString("D"));
+        const string body = """
+            {"precision":"ms","points":[
+              {"measurement":"cpu","measurement":"other","t":1,"fields":{"v":1.5}},
+              {"m":"cpu","t":1,"fields":{"v":1.5}},
+              {"measurement":"cpu","t":1,"t":2,"fields":{"v":1.5}},
+              {"measurement":"cpu","t":1,"tags":{"host":"a","host":"b"},"fields":{"v":1.5}},
+              {"measurement":"cpu","t":1,"fields":{"v":1.5,"v":2.5}},
+              {"measurement":"cpu","t":1,"fields":{"v":9223372036854775808}},
+              {"measurement":"cpu","t":1,"fields":{"v":1e309}},
+              {"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":1.5}}
+            ]}
+            """;
+        using var result = JsonDocument.Parse(await ReceiptRequestAsync(writer, path, body, HttpStatusCode.OK, deadline.Token));
+        var items = result.RootElement.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(8, items.Length);
+        Assert.All(items[..7], item => Assert.Equal("invalid_point", item.GetProperty("errorCode").GetString()));
+        Assert.Equal("confirmed", items[7].GetProperty("status").GetString());
+        AssertReceiptValues(1.5);
+    }
+
+    /// <summary>多表写入、回读和回执确认都要求目标库写权限。</summary>
+    [Theory]
+    [InlineData(null, HttpStatusCode.Unauthorized)]
+    [InlineData(_readOnlyToken, HttpStatusCode.Forbidden)]
+    public async Task MultiReceipts_RequiresDatabaseWrite(string? credential, HttpStatusCode expected)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = CreateClient(credential);
+        string path = MultiReceiptPath(Guid.NewGuid().ToString("D"));
+        await ReceiptRequestAsync(client, path, null, expected, deadline.Token);
+        await ReceiptRequestAsync(client, path, ReceiptBody, expected, deadline.Token);
+        await ReceiptRequestAsync(client, path + "/ack", "", expected, deadline.Token);
     }
 
     /// <summary>混合批次按原下标记录结果，原字节重放和按批次查询均保持原回执。</summary>

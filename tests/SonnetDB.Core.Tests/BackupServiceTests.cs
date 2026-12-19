@@ -65,6 +65,44 @@ public sealed class BackupServiceTests : IDisposable
         Assert.Single(restored.Query.Execute(new SonnetDB.Query.PointQuery(series.Id, "v", SonnetDB.Query.TimeRange.All)));
     }
 
+    /// <summary>整库恢复同时保留已确认的多表回执和旧单表回执，归档后仍能核对原目标。</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(640)]
+    public async Task MeasurementReceipts_SingleAndMultiSurviveRestore(int count)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var service = new BackupService();
+        string backup = Path.Combine(_rootDirectory, "multi-full");
+        string restore = Path.Combine(_rootDirectory, "multi-restored");
+        Guid id = Guid.NewGuid();
+        Guid single = Guid.NewGuid();
+        const string point = """{"measurement":"cpu","t":7,"fields":{"v":3}}""";
+        byte[] body = Encoding.UTF8.GetBytes("{\"precision\":\"ms\",\"points\":[" + string.Join(',', Enumerable.Repeat(point, count)) + "]}");
+        byte[] legacy = """{"points":[{"t":7,"fields":{"v":3}}]}"""u8.ToArray();
+        using (var db = Tsdb.Open(new TsdbOptions { RootDirectory = Path.Combine(_rootDirectory, "source") }))
+        {
+            Assert.Equal(1, (await db.WriteReceiptAsync(single, "legacy", legacy, token)).Inserted);
+            Assert.Equal(count, (await db.WriteReceiptAsync(id, null, body, token)).Inserted);
+            Assert.Equal(ReceiptDecision.Acknowledged, db.AcknowledgeReceiptCore(id, null, MeasurementReceipt.Hash(body), token));
+            service.Create(db, new BackupCreateOptions { DestinationDirectory = backup });
+        }
+        Assert.StartsWith("SDBR3\n", await File.ReadAllTextAsync(MeasurementReceipt.PathFor(backup, id), token), StringComparison.Ordinal);
+        service.Restore(new BackupRestoreOptions { BackupDirectory = backup, TargetDirectory = restore });
+        using var restored = Tsdb.Open(new TsdbOptions { RootDirectory = restore });
+        var replay = await restored.WriteReceiptAsync(id, null, body, token);
+        Assert.Equal(0, replay.Inserted);
+        Assert.Equal(new string('C', count), replay.Receipt?.States);
+        Assert.Equal("C", restored.FindReceipt(single, "legacy")?.States);
+        Assert.Null(restored.FindReceipt(single, null));
+        Assert.Null(restored.FindReceipt(id, "cpu"));
+        Assert.Equal(ReceiptDecision.AlreadyAcknowledged, restored.AcknowledgeReceiptCore(id, null, MeasurementReceipt.Hash(body), token));
+        Assert.Equal(ReceiptDecision.Expired, restored.ExpireReceipt(id, TimeSpan.Zero, true, token));
+        Assert.True(restored.FindReceipt(id, null)?.Expired);
+        await Assert.ThrowsAsync<ReceiptExpiredException>(() => restored.WriteReceiptAsync(id, null, body, token));
+    }
+
     /// <summary>即使调用方关闭恢复前总校验，staging 发布前也必须拒绝损坏的批写回执。</summary>
     [Fact]
     public async Task Restore_WithoutPreflightVerification_RejectsCorruptMeasurementReceiptInStaging()

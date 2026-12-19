@@ -1044,6 +1044,66 @@ public sealed class SonnetMqStoreTests(Xunit.Abstractions.ITestOutputHelper outp
         Assert.Equal("published-after-restart"u8.ToArray(), replayed[^1].Payload);
     }
 
+    /// <summary>使第二条记录的固定头或元数据恰好跨越段首 4 KiB 窗口，后续大正文不能改变控制记录位置。</summary>
+    [Theory]
+    [InlineData(12)]
+    [InlineData(48)]
+    public void Open_ReplaysHeadersAcrossWindowAndResetsBetweenSegments(int remaining)
+    {
+        const string topic = "window";
+        var options = new SonnetMqOptions
+        {
+            Path = _root,
+            SegmentMaxBytes = 300 * 1024,
+            TrimAcknowledgedMessages = false,
+            MessageIdDeduplicationWindow = 16,
+            RetentionInterval = TimeSpan.Zero
+        };
+        var id = new SonnetMqPublishOptions(new Dictionary<string, string>
+        {
+            ["message-id"] = "cross-window",
+            ["tag"] = new string('x', 8192)
+        });
+        var large = new byte[280 * 1024];
+        large[^1] = 77;
+        using (var writer = SonnetMqStore.Open(options))
+        {
+            writer.Publish(topic, new byte[4096 - remaining - 36 - topic.Length]);
+            writer.Publish(topic, large, id);
+            writer.Ack(topic, "group", 0);
+            writer.Publish(topic, new byte[16 * 1024]);
+        }
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var store = SonnetMqStore.Open(options, deadline.Token);
+        Assert.Equal(2, store.ReplayedSegments);
+        Assert.True(store.ReplaySegmentBytes > 300 * 1024);
+        Assert.Equal(0, store.ColdPayloadBytesRead);
+        Assert.Equal(1, store.Publish(topic, "duplicate"u8, id));
+        var messages = store.Pull(topic, "group", 2);
+        Assert.Equal([1L, 2L], messages.Select(m => m.Offset));
+        Assert.Equal(large, messages[0].Payload);
+        Assert.Equal(new string('x', 8192), messages[0].Headers["tag"]);
+        Assert.Equal(16 * 1024, messages[1].Payload.Length);
+    }
+
+    /// <summary>已取消的打开不截短未处理的活跃尾部，下次正常打开仍能恢复。</summary>
+    [Fact]
+    public void Open_CancelledBeforeReplayLeavesTailUntouched()
+    {
+        var options = new SonnetMqOptions { Path = _root, RetentionInterval = TimeSpan.Zero };
+        using (var writer = SonnetMqStore.Open(options))
+            writer.Publish("a", "record"u8);
+        string path = Assert.Single(Directory.EnumerateFiles(Path.Combine(_root, "61"), "*.smqseg").Take(2));
+        var length = new FileInfo(path).Length;
+        using (var stream = File.Open(path, FileMode.Append, FileAccess.Write, FileShare.None))
+            stream.Write(new byte[4097]);
+        Assert.Throws<OperationCanceledException>(() => SonnetMqStore.Open(options, new CancellationToken(true)));
+        Assert.Equal(length + 4097, new FileInfo(path).Length);
+        using var reopened = SonnetMqStore.Open(options);
+        Assert.Equal(length, new FileInfo(path).Length);
+        Assert.Equal(1, reopened.GetStats("a").NextOffset);
+    }
+
     [Fact]
     public void Open_WithLargeNativeHistory_DefersPayloadsAndRestoresHeaderDeduplication()
     {

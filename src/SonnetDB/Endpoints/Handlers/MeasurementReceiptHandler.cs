@@ -11,12 +11,12 @@ namespace SonnetDB.Endpoints;
 
 internal static class MeasurementReceiptHandler
 {
-    internal static async Task HandleAcknowledgeAsync(HttpContext context, Tsdb db, string measurement, string batchId)
+    internal static async Task HandleAcknowledgeAsync(HttpContext context, Tsdb db, string? measurement, string batchId)
     {
         context.Response.Headers.CacheControl = "no-store";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        if (string.IsNullOrWhiteSpace(measurement) || measurement.Length > 255 || batchId.Length != 36
+        if (InvalidMeasurement(measurement) || batchId.Length != 36
             || context.Request.Query.Count != 0 || !Guid.TryParseExact(batchId, "D", out Guid id) || id == Guid.Empty)
         {
             await EndpointIngestUtils.WriteJsonErrorAsync(context, 400, "bad_request", "需要合法的批次 UUID 且不带查询参数。");
@@ -30,7 +30,7 @@ internal static class MeasurementReceiptHandler
         }
         try
         {
-            var decision = db.AcknowledgeReceipt(id, measurement, digest, deadline.Token);
+            var decision = db.AcknowledgeReceiptCore(id, measurement, digest, deadline.Token);
             if (decision is ReceiptDecision.NotEligible or ReceiptDecision.Conflict or ReceiptDecision.Expired)
             {
                 bool expired = decision == ReceiptDecision.Expired;
@@ -192,15 +192,18 @@ internal static class MeasurementReceiptHandler
         }
     }
 
-    internal static async Task HandleAsync(HttpContext context, Tsdb db, string measurement, string batchId,
+    private static bool InvalidMeasurement(string? measurement)
+        => measurement is not null && (string.IsNullOrWhiteSpace(measurement) || measurement.Length > 255);
+
+    internal static async Task HandleAsync(HttpContext context, Tsdb db, string? measurement, string batchId,
         ServerMetrics metrics, ReceiptAdmission admission)
     {
         var request = context.Request;
         context.Response.Headers.CacheControl = "no-store";
-        if (string.IsNullOrWhiteSpace(measurement) || measurement.Length > 255 || request.Query.Count != 0
+        if (InvalidMeasurement(measurement) || request.Query.Count != 0
             || batchId.Length != 36 || !Guid.TryParseExact(batchId, "D", out Guid id) || id == Guid.Empty)
         {
-            await Error(400, "bad_request", "需要合法的 measurement、非空 UUID 和无查询参数的回执路径。");
+            await Error(400, "bad_request", "需要合法的回执路径和非空 UUID，不能带查询参数。");
             return;
         }
 
@@ -305,6 +308,11 @@ internal static class MeasurementReceiptHandler
             return;
         }
 
+        if (measurement is null && receipt.Conflict)
+        {
+            await Error(409, "batch_conflict", "该多表批次已标记冲突，请人工核对。");
+            return;
+        }
         var items = receipt.States.Select(static (state, index) => state switch
         {
             MeasurementReceipt.Confirmed => new MeasurementReceiptItem(index, "confirmed"),

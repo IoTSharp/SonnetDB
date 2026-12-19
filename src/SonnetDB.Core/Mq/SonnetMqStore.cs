@@ -49,6 +49,7 @@ public sealed partial class SonnetMqStore : IDisposable
     private SonnetMqStore(SonnetMqOptions options)
     {
         _options = options;
+        _recoveryDirectory = GetRecoveryDirectory(options);
         _offsetIndexStride = Math.Max(1, options.OffsetIndexStride);
         // 单文件模式（共享单流、无 per-topic 段边界）保持全量常驻，热尾上限视为无穷；目录模式启用有界热尾。
         _residentHotTailMaxBytes = options.OpenMode == SonnetMqOpenMode.SingleFile
@@ -66,6 +67,10 @@ public sealed partial class SonnetMqStore : IDisposable
     /// <param name="options">打开选项。</param>
     /// <returns>已加载历史记录的队列实例。</returns>
     public static SonnetMqStore Open(SonnetMqOptions options)
+        => Open(options, CancellationToken.None);
+
+    /// <summary>服务启动期间可取消历史重放。未完成时释放目录租约和已打开的文件。</summary>
+    internal static SonnetMqStore Open(SonnetMqOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.Path);
@@ -76,6 +81,7 @@ public sealed partial class SonnetMqStore : IDisposable
         if (options.MessageIdDeduplicationWindow < 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MessageIdDeduplicationWindow 不能为负数。");
 
+        cancellationToken.ThrowIfCancellationRequested();
         var store = new SonnetMqStore(options);
         try
         {
@@ -84,7 +90,8 @@ public sealed partial class SonnetMqStore : IDisposable
             else
                 store.AcquireDirectoryOwnership();
 
-            store.Replay();
+            store.Replay(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             store.SeekWritableSegmentsToEnd();
             store.TrimRetention();
             store.StartRetentionWorkerIfNeeded();
@@ -98,6 +105,9 @@ public sealed partial class SonnetMqStore : IDisposable
     }
 
     internal long ColdPayloadBytesRead => Interlocked.Read(ref _coldPayloadBytesRead);
+
+    internal long ReplayedSegments { get; private set; }
+    internal long ReplaySegmentBytes { get; private set; }
 
     // 仅供测试在实际 Topic writer 关闭后注入失败，验证其余 owned 资源仍被回收。
     internal Action<string>? AfterTopicDisposeTestHook { get; set; }
@@ -836,7 +846,7 @@ public sealed partial class SonnetMqStore : IDisposable
         _singleFileStream = OpenLogStream(logPath);
     }
 
-    private void Replay()
+    private void Replay(CancellationToken cancellationToken)
     {
         if (_options.OpenMode == SonnetMqOpenMode.SingleFile)
         {
@@ -844,7 +854,7 @@ public sealed partial class SonnetMqStore : IDisposable
             ReplayStream(
                 _singleFileStream ?? throw new InvalidOperationException("Single-file stream is not open."),
                 null,
-                repairTornTail: true);
+                repairTornTail: true, cancellationToken: cancellationToken);
             return;
         }
 
@@ -852,20 +862,23 @@ public sealed partial class SonnetMqStore : IDisposable
         if (File.Exists(legacyLogPath))
         {
             using var legacy = File.Open(legacyLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            ReplayStream(legacy, null);
+            ReplayStream(legacy, null, cancellationToken: cancellationToken);
         }
 
-        using var replayHeaders = new ReplayMessageHeaders();
+        using var replay = new SegmentReplayReader();
         foreach (string topicDirectory in Directory.EnumerateDirectories(RootDirectory))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             // 根目录可能包含其它模型或运维目录，仅恢复有效 Topic 名称对应的目录。
             if (!TryDecodeTopicDirectory(Path.GetFileName(topicDirectory), out string topic))
                 continue;
 
             var state = GetOrCreateTopic(topic);
+            var expectedTopic = Encoding.UTF8.GetBytes(topic);
             string[] segmentPaths = EnumerateSegmentPaths(topicDirectory).ToArray();
             for (int index = 0; index < segmentPaths.Length; index++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 string segmentPath = segmentPaths[index];
                 long baseOffset = ParseSegmentBaseOffset(segmentPath);
                 state.AddSegment(new SegmentState(segmentPath, baseOffset));
@@ -875,7 +888,13 @@ public sealed partial class SonnetMqStore : IDisposable
                     FileMode.Open,
                     isActiveSegment ? FileAccess.ReadWrite : FileAccess.Read,
                     FileShare.Read);
-                ReplayStream(stream, state, baseOffset, repairTornTail: isActiveSegment, replayHeaders: replayHeaders);
+                replay.BeginSegment(stream, expectedTopic);
+                if (!isActiveSegment && _recoveryDirectory is not null && state.HotMessageCount == 0)
+                    ReplaySealedSegment(stream, state, baseOffset, replay, cancellationToken);
+                else
+                    ReplayStream(stream, state, baseOffset, isActiveSegment, replay, cancellationToken);
+                ReplayedSegments++;
+                ReplaySegmentBytes += replay.Length;
             }
         }
     }
@@ -886,26 +905,34 @@ public sealed partial class SonnetMqStore : IDisposable
         TopicState? knownTopicState,
         long segmentBaseOffset = -1,
         bool repairTornTail = false,
-        ReplayMessageHeaders? replayHeaders = null)
+        SegmentReplayReader? replay = null,
+        CancellationToken cancellationToken = default,
+        RecoverySummary? summary = null)
     {
-        stream.Seek(0, SeekOrigin.Begin);
+        if (replay is null)
+            stream.Seek(0, SeekOrigin.Begin);
         Span<byte> header = stackalloc byte[HeaderSize];
         long recordPosition = 0;
 
-        while (recordPosition < stream.Length)
+        // 目录持有独占实例租约，按初始段长顺序重放，结束时复核长度。旧共享日志维持原有流行为。
+        while (recordPosition < (replay?.Length ?? stream.Length))
         {
-            long remainingBytes = stream.Length - recordPosition;
+            cancellationToken.ThrowIfCancellationRequested();
+            long remainingBytes = (replay?.Length ?? stream.Length) - recordPosition;
             if (remainingBytes < HeaderSize)
             {
                 if (repairTornTail)
                 {
-                    TruncateTornTail(stream, recordPosition);
-                    break;
+                    RepairTail();
+                    return;
                 }
                 throw new InvalidDataException("SonnetMQ log header is truncated.");
             }
 
-            ReadExactOrThrow(stream, header);
+            if (replay is null)
+                ReadExactOrThrow(stream, header);
+            else
+                replay.Read(recordPosition, header);
             uint magic = BinaryPrimitives.ReadUInt32LittleEndian(header);
             ushort version = BinaryPrimitives.ReadUInt16LittleEndian(header[4..]);
             byte type = header[6];
@@ -918,10 +945,10 @@ public sealed partial class SonnetMqStore : IDisposable
             if (magic != Magic || !IsSupportedVersion(version) || topicLength < 0 || metaLength < 0 || payloadLength < 0
                 || offsetOrNext < 0 || (type == RecordTypeMessage && offsetOrNext == long.MaxValue))
             {
-                if (repairTornTail && IsZeroFilledTail(stream, recordPosition))
+                if (repairTornTail && IsZeroFilledTail(stream, recordPosition, cancellationToken))
                 {
-                    TruncateTornTail(stream, recordPosition);
-                    break;
+                    RepairTail();
+                    return;
                 }
                 throw new InvalidDataException("SonnetMQ log header is invalid.");
             }
@@ -933,25 +960,25 @@ public sealed partial class SonnetMqStore : IDisposable
             {
                 if (repairTornTail)
                 {
-                    TruncateTornTail(stream, recordPosition);
-                    break;
+                    RepairTail();
+                    return;
                 }
                 throw new InvalidDataException("SonnetMQ log record is truncated.");
             }
 
             // 原生目录段可以按定位索引冷读。若旧共享日志仍有常驻记录，保留该主题既有的连续热尾。
-            if (type == RecordTypeMessage && replayHeaders is not null
+            if (type == RecordTypeMessage && replay is not null
                 && knownTopicState is { HotMessageCount: 0 })
             {
                 // 即使跳过正文，也必须绑定段所属主题，避免错放的段推进另一主题位点。
-                replayHeaders.ValidateTopic(stream, topicLength, knownTopicState.Topic);
-                string? messageId = replayHeaders.ReadMessageId(stream, metaLength,
-                    _options.MessageIdDeduplicationWindow > 0 && offsetOrNext >= knownTopicState.TrimmedBeforeOffset);
+                string? messageId = replay.ReadMessageId(recordPosition + HeaderSize, topicLength, metaLength, payloadLength,
+                    summary is not null || (_options.MessageIdDeduplicationWindow > 0 && offsetOrNext >= knownTopicState.TrimmedBeforeOffset));
                 // DATETIME 的范围校验与旧重放一致。消息体根据已验证的记录长度跳过，拉取时再读取。
                 _ = new DateTimeOffset(ticks, TimeSpan.Zero);
-                stream.Seek(recordPosition + recordBytes, SeekOrigin.Begin);
+                summary?.AppendMessage(offsetOrNext, recordPosition, messageId);
                 knownTopicState.ReplayColdMessage(offsetOrNext, new RecordLocation(segmentBaseOffset, recordPosition),
-                    _offsetIndexStride, _options.MessageIdDeduplicationWindow, messageId);
+                    _offsetIndexStride, _options.MessageIdDeduplicationWindow,
+                    _options.MessageIdDeduplicationWindow > 0 ? messageId : null);
                 recordPosition += recordBytes;
                 continue;
             }
@@ -961,9 +988,19 @@ public sealed partial class SonnetMqStore : IDisposable
             byte[] payload = ArrayPool<byte>.Shared.Rent(Math.Max(payloadLength, 1));
             try
             {
-                ReadExactOrThrow(stream, topicBytes.AsSpan(0, topicLength));
-                ReadExactOrThrow(stream, metaBytes.AsSpan(0, metaLength));
-                ReadExactOrThrow(stream, payload.AsSpan(0, payloadLength));
+                if (replay is null)
+                {
+                    ReadExactOrThrow(stream, topicBytes.AsSpan(0, topicLength));
+                    ReadExactOrThrow(stream, metaBytes.AsSpan(0, metaLength));
+                    ReadExactOrThrow(stream, payload.AsSpan(0, payloadLength));
+                }
+                else
+                {
+                    long start = recordPosition + HeaderSize;
+                    replay.Read(start, topicBytes.AsSpan(0, topicLength));
+                    replay.Read(start + topicLength, metaBytes.AsSpan(0, metaLength));
+                    replay.Read(start + topicLength + metaLength, payload.AsSpan(0, payloadLength));
+                }
 
                 string topic = Encoding.UTF8.GetString(topicBytes.AsSpan(0, topicLength));
                 if (knownTopicState is not null && topic != knownTopicState.Topic)
@@ -981,38 +1018,12 @@ public sealed partial class SonnetMqStore : IDisposable
                         _residentHotTailMaxBytes,
                         _options.MessageIdDeduplicationWindow);
                 }
-                else if (type == RecordTypeAck)
-                {
-                    string consumerGroup = Encoding.UTF8.GetString(metaBytes.AsSpan(0, metaLength));
-                    state.SetConsumerOffset(consumerGroup, Math.Min(offsetOrNext, state.NextOffset));
-                    long deadLetteredOffset = offsetOrNext - 1;
-                    if (_options.MaxDeliveryAttempts > 0
-                        && deadLetteredOffset >= 0
-                        && state.GetDeliveryAttempt(consumerGroup, deadLetteredOffset) >= _options.MaxDeliveryAttempts)
-                        state.MarkDeadLettered(state.GetDeliveryReason(consumerGroup, deadLetteredOffset));
-                    state.ClearDeliveryAttempts(consumerGroup, offsetOrNext);
-                }
-                else if (type == RecordTypeNack)
-                {
-                    string consumerGroup = Encoding.UTF8.GetString(metaBytes.AsSpan(0, metaLength));
-                    string reason = payloadLength == 0 ? string.Empty : Encoding.UTF8.GetString(payload.AsSpan(0, payloadLength));
-                    state.IncrementDeliveryAttempt(consumerGroup, offsetOrNext, reason);
-                }
-                else if (type == RecordTypeOffsetReset)
-                {
-                    if (metaLength < 1 + sizeof(long))
-                        throw new InvalidDataException("SonnetMQ offset reset record metadata is truncated.");
-                    string consumerGroup = Encoding.UTF8.GetString(metaBytes.AsSpan(1 + sizeof(long), metaLength - 1 - sizeof(long)));
-                    state.ResetConsumerOffset(consumerGroup, Math.Min(offsetOrNext, state.NextOffset));
-                    state.ClearDeliveryAttempts(consumerGroup, offsetOrNext);
-                }
-                else if (type == RecordTypeTombstone)
-                {
-                    state.ApplyTombstone(offsetOrNext);
-                }
                 else
                 {
-                    throw new InvalidDataException($"SonnetMQ log record type {type} is not supported.");
+                    var meta = metaBytes.AsSpan(0, metaLength);
+                    var body = payload.AsSpan(0, payloadLength);
+                    ApplyControl(state, type, offsetOrNext, meta, body);
+                    summary?.AppendControl(type, offsetOrNext, meta, body);
                 }
             }
             finally
@@ -1024,16 +1035,68 @@ public sealed partial class SonnetMqStore : IDisposable
 
             recordPosition += HeaderSize + topicLength + metaLength + payloadLength;
         }
+        VerifyLength();
+
+        void VerifyLength()
+        {
+            if (replay is not null && stream.Length != replay.Length)
+                throw new InvalidDataException("SonnetMQ 重放期间段长度发生变化。");
+        }
+
+        void RepairTail()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            VerifyLength();
+            TruncateTornTail(stream, recordPosition);
+        }
+    }
+
+    /// <summary>原始记录与摘要共用控制事件处理，保留跨段的投递次数、组位点和裁剪语义。</summary>
+    private void ApplyControl(TopicState state, byte type, long offsetOrNext, ReadOnlySpan<byte> meta, ReadOnlySpan<byte> payload)
+    {
+        if (type == RecordTypeAck)
+        {
+            string consumerGroup = Encoding.UTF8.GetString(meta);
+            state.SetConsumerOffset(consumerGroup, Math.Min(offsetOrNext, state.NextOffset));
+            long deadLetteredOffset = offsetOrNext - 1;
+            if (_options.MaxDeliveryAttempts > 0
+                && deadLetteredOffset >= 0
+                && state.GetDeliveryAttempt(consumerGroup, deadLetteredOffset) >= _options.MaxDeliveryAttempts)
+                state.MarkDeadLettered(state.GetDeliveryReason(consumerGroup, deadLetteredOffset));
+            state.ClearDeliveryAttempts(consumerGroup, offsetOrNext);
+        }
+        else if (type == RecordTypeNack)
+        {
+            string consumerGroup = Encoding.UTF8.GetString(meta);
+            state.IncrementDeliveryAttempt(consumerGroup, offsetOrNext, Encoding.UTF8.GetString(payload));
+        }
+        else if (type == RecordTypeOffsetReset)
+        {
+            if (meta.Length < 1 + sizeof(long))
+                throw new InvalidDataException("SonnetMQ offset reset record metadata is truncated.");
+            string consumerGroup = Encoding.UTF8.GetString(meta[(1 + sizeof(long))..]);
+            state.ResetConsumerOffset(consumerGroup, Math.Min(offsetOrNext, state.NextOffset));
+            state.ClearDeliveryAttempts(consumerGroup, offsetOrNext);
+        }
+        else if (type == RecordTypeTombstone)
+        {
+            state.ApplyTombstone(offsetOrNext);
+        }
+        else
+        {
+            throw new InvalidDataException($"SonnetMQ log record type {type} is not supported.");
+        }
     }
 
     /// <summary>确认从当前记录起点到物理文件尾部全部为零，避免把中间非零损坏误判为撕裂尾部。</summary>
-    private static bool IsZeroFilledTail(Stream stream, long recordPosition)
+    private static bool IsZeroFilledTail(Stream stream, long recordPosition, CancellationToken cancellationToken)
     {
         stream.Seek(recordPosition, SeekOrigin.Begin);
         Span<byte> buffer = stackalloc byte[4096];
         int read;
         while ((read = stream.Read(buffer)) > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (buffer[..read].ContainsAnyExcept((byte)0))
                 return false;
         }
@@ -1400,10 +1463,9 @@ public sealed partial class SonnetMqStore : IDisposable
         return -1;
     }
 
-    // 每次批拉至多借用一个 64 KiB 窗口，跨段失效。只有实际命中需要返回的消息才启动预读。
-    private sealed class ColdReadWindow : IDisposable
+    // 批拉首次命中后借用 64 KiB，启动重放独占更大的窗口，跨段失效。
+    private sealed class ColdReadWindow(int capacity = 64 * 1024) : IDisposable
     {
-        private const int Capacity = 64 * 1024;
         private byte[]? _buffer;
         private long _start;
         private int _count;
@@ -1417,17 +1479,18 @@ public sealed partial class SonnetMqStore : IDisposable
                 ? _buffer.AsSpan((int)index, size) : default;
         }
 
-        public ReadOnlySpan<byte> ReadBody(SafeFileHandle handle, long position, int size, long length)
+        public ReadOnlySpan<byte> ReadBody(SafeFileHandle handle, long position, int size, long length, bool shortRead = false)
         {
-            if (size > Capacity)
+            if (size > capacity)
                 return default;
             var cached = Slice(position, size);
             if (cached.Length == size)
                 return cached;
 
-            _buffer ??= ArrayPool<byte>.Shared.Rent(Capacity);
+            _buffer ??= ArrayPool<byte>.Shared.Rent(capacity);
             _start = position;
-            _count = (int)Math.Min(Capacity, length - position);
+            int prefetch = shortRead ? Math.Max(size, 4096) : capacity;
+            _count = (int)Math.Min(prefetch, length - position);
             ReadExactAt(handle, _buffer.AsSpan(0, _count), position);
             return _buffer.AsSpan(0, size);
         }
@@ -1680,6 +1743,7 @@ public sealed partial class SonnetMqStore : IDisposable
             var segment = state.Segments[i];
             _handleCache.Invalidate(segment.Path);
             try { File.Delete(segment.Path); } catch (IOException) { continue; }
+            DeleteRetiredSummary(state.Topic, segment.BaseOffset);
             state.Segments.RemoveAt(i);
             state.RemoveSegmentIndexEntries(segment.BaseOffset);
         }
@@ -1888,31 +1952,54 @@ public sealed partial class SonnetMqStore : IDisposable
         return result;
     }
 
-    /// <summary>以可复用缓冲区校验已编码头部，只物化去重索引需要的有效消息 ID。</summary>
-    private sealed class ReplayMessageHeaders : IDisposable
+    /// <summary>跨段复用顺序窗口，按物理位置读取记录头和控制记录。大消息只跳过正文，不按正文长度分配。</summary>
+    private sealed class SegmentReplayReader : IDisposable
     {
+        private readonly ColdReadWindow _window = new(256 * 1024);
+        private bool _shortRead;
+        private SafeFileHandle _handle = null!;
+        private byte[] _expectedTopic = [];
         private byte[]? _bytes;
         private char[]? _chars;
 
-        public void ValidateTopic(Stream stream, int length, string expected)
+        internal long Length { get; private set; }
+
+        /// <summary>句柄由调用方持有，仅在当前文件的重放范围内使用。</summary>
+        internal void BeginSegment(FileStream stream, byte[] expectedTopic)
         {
-            Span<byte> topic = stackalloc byte[MaxNameBytes];
-            ReadExactOrThrow(stream, topic[..length]);
-            Span<byte> encoded = stackalloc byte[MaxNameBytes];
-            if (expected.Length != length || Encoding.UTF8.GetBytes(expected, encoded) != length
-                || !topic[..length].SequenceEqual(encoded[..length]))
-                throw new InvalidDataException("SonnetMQ 消息主题与段目录不匹配。");
+            _window.Reset();
+            _shortRead = true;
+            _handle = stream.SafeFileHandle;
+            Length = stream.Length;
+            _expectedTopic = expectedTopic;
         }
 
-        public string? ReadMessageId(Stream stream, int length, bool takeMessageId)
+        internal void Read(long position, Span<byte> destination)
         {
+            if (destination.IsEmpty)
+                return;
+            var bytes = _window.ReadBody(_handle, position, destination.Length, Length, _shortRead);
+            if (bytes.IsEmpty)
+                ReadExactAt(_handle, destination, position);
+            else
+                bytes.CopyTo(destination);
+        }
+
+        /// <summary>按段校验主题，验证全部头部编码，只物化去重索引需要的有效消息 ID。</summary>
+        internal string? ReadMessageId(long position, int topicLength, int length, int payloadLength, bool takeMessageId)
+        {
+            // 主题和头部的合计上限小于预读窗口，跨窗口时从当前主题起点重新读取。
+            // 连续大消息仅需头部附近的数据，不在每条消息体中预读整个窗口。
+            _shortRead = payloadLength >= 4096;
+            var metadata = _window.ReadBody(_handle, position, topicLength + length, Length, _shortRead);
+            if (!metadata[..topicLength].SequenceEqual(_expectedTopic))
+                throw new InvalidDataException("SonnetMQ 消息主题与段目录不匹配。");
             if (length == 0)
                 return null;
 
             var bytes = (_bytes ??= ArrayPool<byte>.Shared.Rent(MaxHeadersBytes)).AsSpan(0, length);
             var chars = (_chars ??= ArrayPool<char>.Shared.Rent(MaxHeadersBytes)).AsSpan();
-            ReadExactOrThrow(stream, bytes);
-            ReadOnlySpan<char> text = chars[..Encoding.UTF8.GetChars(bytes, chars)];
+            ReadOnlySpan<char> text = chars[..Encoding.UTF8.GetChars(metadata[topicLength..], chars)];
             int idLength = 0;
             // 同名头部最后一次出现生效。单独保留 ID 字节，供后续头部共享解码缓冲。
             Span<byte> idBuffer = stackalloc byte[MaxMessageIdBytes];
@@ -1949,6 +2036,7 @@ public sealed partial class SonnetMqStore : IDisposable
 
         public void Dispose()
         {
+            _window.Dispose();
             if (_bytes is not null)
                 ArrayPool<byte>.Shared.Return(_bytes);
             if (_chars is not null)
@@ -2104,6 +2192,11 @@ public sealed partial class SonnetMqStore : IDisposable
 
         public void AddSegment(SegmentState segment)
         {
+            if (Segments.Count == 0 || Segments[^1].BaseOffset < segment.BaseOffset)
+            {
+                Segments.Add(segment);
+                return;
+            }
             if (!Segments.Any(s => string.Equals(s.Path, segment.Path, StringComparison.Ordinal)))
                 Segments.Add(segment);
             Segments.Sort(static (a, b) => a.BaseOffset.CompareTo(b.BaseOffset));

@@ -12,6 +12,9 @@ namespace SonnetDB.Engine;
 /// </summary>
 public sealed record TsdbOptions
 {
+    /// <summary>仅在开库时报告阶段、阶段毫秒数、活跃段数及复用数，不传递数据库路径或业务数据。</summary>
+    internal Action<string, long, int, int>? OpenStage { get; init; }
+
     /// <summary>数据库根目录路径（默认为当前工作目录 "."）。</summary>
     public string RootDirectory { get; init; } = ".";
 

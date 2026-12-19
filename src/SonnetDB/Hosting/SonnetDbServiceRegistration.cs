@@ -29,6 +29,14 @@ namespace SonnetDB.Hosting;
 /// </summary>
 internal static class SonnetDbServiceRegistration
 {
+    private static readonly Action<ILogger, Exception?> _mqOpening =
+        LoggerMessage.Define(LogLevel.Information, new EventId(5910, "SonnetMqOpenStarted"), "SonnetMQ 实例恢复开始。");
+
+    private static readonly Action<ILogger, long, long, long, long, long, long, Exception?> _mqOpened =
+        LoggerMessage.Define<long, long, long, long, long, long>(LogLevel.Information, new EventId(5911, "SonnetMqOpenCompleted"),
+            "SonnetMQ 实例恢复完成，重放 {SegmentCount} 个目录段，段文件合计 {SegmentBytes} 字节，耗时 {ElapsedMilliseconds} ms。" +
+            "封口段摘要命中 {RecoveryCacheHits}，未命中 {RecoveryCacheMisses}，新建 {RecoveryCacheWrites}。");
+
     /// <summary>
     /// 按服务器配置注册运行期所需的服务集合。
     /// </summary>
@@ -77,6 +85,7 @@ internal static class SonnetDbServiceRegistration
             var options = sp.GetRequiredService<IOptions<ServerOptions>>().Value;
             var kvOptions = CreateKvOptions(options.Kv);
             SqlMemoryOptions sqlMemoryOptions = CreateSqlMemoryOptions(options.SqlExecution);
+            var openLogger = sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TsdbRegistry>>();
             var registry = new TsdbRegistry(
                 options.DataRoot,
                 sp.GetRequiredService<EventBroadcaster>(),
@@ -86,6 +95,10 @@ internal static class SonnetDbServiceRegistration
                 options.ObjectStorage.RootDirectory)
             {
                 RuntimeMetrics = sp.GetRequiredService<ServerRuntimeMetrics>(),
+                OpenStage = (stage, elapsedMs, segments, reused) =>
+                    Microsoft.Extensions.Logging.LoggerExtensions.LogInformation(openLogger,
+                        "Database open stage={Stage} elapsedMs={ElapsedMs} segments={Segments} reused={Reused}",
+                        stage, elapsedMs, segments, reused),
                 ReceiptClock = sp.GetRequiredService<TimeProvider>(),
                 DatabaseOpenTimeout = options.DatabaseOpenTimeoutSeconds is int seconds
                     ? TimeSpan.FromSeconds(seconds)
@@ -125,14 +138,30 @@ internal static class SonnetDbServiceRegistration
             var mqOptions = sp.GetRequiredService<IOptions<ServerOptions>>().Value;
             ArgumentOutOfRangeException.ThrowIfNegative(mqOptions.MqMaxDeliveryAttempts);
             ArgumentOutOfRangeException.ThrowIfNegative(mqOptions.MqMessageIdDeduplicationWindow);
-            return SonnetMqStore.Open(new SonnetMqOptions
+            var logger = sp.GetRequiredService<ILogger<SonnetMqStore>>();
+            var stopping = sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+            _mqOpening(logger, null);
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            var store = SonnetMqStore.Open(new SonnetMqOptions
             {
                 Path = Path.Combine(systemDirectory, "mq"),
+                RecoveryCacheRoot = Environment.GetEnvironmentVariable("SONNETDB_RECOVERY_CACHE_ROOT"),
                 FlushOnPublish = true,
                 SyncOnPublish = mqOptions.MqSyncOnPublish,
                 MessageIdDeduplicationWindow = mqOptions.MqMessageIdDeduplicationWindow,
                 MaxDeliveryAttempts = mqOptions.MqMaxDeliveryAttempts,
-            });
+            }, stopping);
+            try
+            {
+                _mqOpened(logger, store.ReplayedSegments, store.ReplaySegmentBytes, elapsed.ElapsedMilliseconds,
+                    store.RecoveryCacheHits, store.RecoveryCacheMisses, store.RecoveryCacheWrites, null);
+                return store;
+            }
+            catch
+            {
+                store.Dispose();
+                throw;
+            }
         });
         builder.Services.AddSingleton(sp => new UserStore(GetSystemDirectory(sp)));
         builder.Services.AddSingleton(sp => new GrantsStore(GetSystemDirectory(sp)));

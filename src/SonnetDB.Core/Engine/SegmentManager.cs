@@ -65,6 +65,19 @@ public sealed class SegmentManager : IDisposable
 
     internal SegmentManagerSnapshot CurrentSnapshot => Volatile.Read(ref _snapshot);
 
+    /// <summary>本次开库实际复用的已校验压实段数。每个目录单独统计。</summary>
+    internal int ReusedOnOpen { get; private set; }
+
+    /// <summary>仅用于启动阶段。尚未启动写入和后台压实时，按原路径、段号和长度核对同一不可变段。</summary>
+    internal SegmentReader? VerifiedOnOpen(long id, string path)
+    {
+        if (!_readerById.TryGetValue(id, out var state))
+            return null;
+        var reader = state.Reader;
+        return reader.Header.SegmentId == id && reader.Path == path && new FileInfo(path).Length == reader.FileLength
+            ? reader : null;
+    }
+
     private SegmentManager(SegmentReaderOptions? readerOptions)
     {
         _readerOptions = readerOptions;
@@ -104,12 +117,13 @@ public sealed class SegmentManager : IDisposable
 
         var manager = new SegmentManager(readerOptions);
         var readers = new SortedDictionary<long, SegmentReaderLeaseState>();
+        var validated = new Dictionary<string, SegmentReader>(StringComparer.Ordinal);
 
         try
         {
             var suppressedSegmentIds = SegmentReplacementManifest
                 .LoadForRoot(rootDirectory)
-                .GetSegmentIdsToSuppress(rootDirectory, readerOptions);
+                .GetSegmentIdsToSuppress(rootDirectory, readerOptions, validated);
 
             var segments = TsdbPaths.EnumerateSegments(rootDirectory)
                 .Where(t => !suppressedSegmentIds.Contains(t.SegmentId))
@@ -124,7 +138,15 @@ public sealed class SegmentManager : IDisposable
                 // publication marker 或 replacement manifest 排除。
                 try
                 {
-                    var reader = SegmentReader.Open(path, readerOptions);
+                    // 清单核验与初始快照使用同一 reader，避免逐块读取大型压实段两次。
+                    if (validated.TryGetValue(path, out var reader) && reader.Header.SegmentId == segId
+                        && new FileInfo(path).Length == reader.FileLength)
+                    {
+                        validated.Remove(path);
+                        manager.ReusedOnOpen++;
+                    }
+                    else
+                        reader = SegmentReader.Open(path, readerOptions);
                     readers[segId] = new SegmentReaderLeaseState(reader);
                 }
                 catch (SegmentCorruptedException) when (IsZeroLengthOrphan(path))
@@ -133,6 +155,11 @@ public sealed class SegmentManager : IDisposable
                     // 非空 canonical 文件仍必须抛出，避免把真实损坏误当作临时文件。
                 }
             }
+
+            // 被下一轮替代的中间段可能也通过了校验。清理磁盘孤儿之前必须先释放这些映射。
+            foreach (var unused in validated.Values)
+                DisposeUnpublishedReader(unused);
+            validated.Clear();
 
             // S12：清理被 manifest 抑制、但因上次删除失败（Windows 文件锁等）残留在盘上的死段文件及其
             // 向量/聚合索引 sidecar。此前这些孤儿文件被 Open 跳过加载后就再无人删除，永久泄漏磁盘；
@@ -156,6 +183,8 @@ public sealed class SegmentManager : IDisposable
         }
         catch
         {
+            foreach (var unused in validated.Values)
+                DisposeUnpublishedReader(unused);
             DisposeUnpublishedReaderStates(readers.Values);
             throw;
         }
@@ -538,6 +567,64 @@ public sealed class SegmentManager : IDisposable
                 DisposeUnpublishedReader(newReader);
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// 在维护锁和源快照租约保护下准备后台压实段。打开大段及建立段内索引期间允许并发密封和 flush 发布。
+    /// </summary>
+    /// <param name="root">持有替换清单的数据库目录。</param>
+    /// <param name="result">本轮压实实际写出的段和将被替代的源段。</param>
+    /// <param name="sources">计算压实结果时持有租约的 reader 集合。</param>
+    /// <param name="cancellationToken">只在提交替换清单之前接受取消。</param>
+    internal void PublishCompaction(string root, Compaction.CompactionResult result,
+        IReadOnlyDictionary<long, SegmentReader> sources, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        long newId = result.NewSegmentId;
+        var options = (_readerOptions ?? SegmentReaderOptions.Default) with { RecoveryCancellation = cancellationToken };
+        var reader = SegmentReader.Open(result.NewSegmentPath, options);
+        try
+        {
+            if (reader.Header.SegmentId != newId || reader.FileLength != result.OutputBytes
+                || reader.BlockCount != result.OutputBlockCount)
+                throw new InvalidDataException("压实输出与待发布段不一致。");
+
+            cancellationToken.ThrowIfCancellationRequested();
+            BeforeSegmentIndexBuildTestHook?.Invoke(reader, newId);
+            var prepared = SegmentIndex.Build(reader, newId);
+
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                cancellationToken.ThrowIfCancellationRequested();
+                // 仅替代本次实际读取的源段。基于最新发布状态构造副本，保留准备期间的所有并发 flush。
+                var next = new SortedDictionary<long, SegmentReaderLeaseState>(_readerById);
+                var retired = new List<SegmentReaderLeaseState>(result.RemovedSegmentIds.Count);
+                if (next.ContainsKey(newId))
+                    throw new InvalidOperationException("压实目标段号已被占用。");
+                foreach (long id in result.RemovedSegmentIds)
+                {
+                    if (!next.TryGetValue(id, out var current) || !sources.TryGetValue(id, out var expected)
+                        || !ReferenceEquals(current.Reader, expected))
+                        throw new InvalidOperationException("待替换的压实源段已变化。");
+                    next.Remove(id);
+                    retired.Add(current);
+                }
+
+                next.Add(newId, new SegmentReaderLeaseState(reader));
+                var snapshot = CreatePreparedSnapshotLocked(next, newId, _activeMemTable, _sealingMemTables,
+                    out var nextIndexes, prepared);
+                cancellationToken.ThrowIfCancellationRequested();
+                // 所有候选分配成功才提交。清单一旦生效就必须发布快照，不能响应取消或删除新段。
+                SegmentReplacementManifest.CommitReplacement(root, newId, result.RemovedSegmentIds);
+                CommitPreparedSnapshotLocked(next, nextIndexes, snapshot, _activeMemTable, _sealingMemTables, retired);
+            }
+        }
+        catch
+        {
+            DisposeUnpublishedReader(reader);
+            throw;
         }
     }
 
@@ -1001,7 +1088,8 @@ public sealed class SegmentManager : IDisposable
         long? invalidatedSegmentId,
         MemTable? activeMemTable,
         IReadOnlyList<MemTable> sealingMemTables,
-        out Dictionary<long, SegmentIndex> candidateIndexes)
+        out Dictionary<long, SegmentIndex> candidateIndexes,
+        SegmentIndex? preparedIndex = null)
     {
         var indices = new SegmentIndex[candidateReaders.Count];
         var readerStates = new SegmentReaderLeaseState[candidateReaders.Count];
@@ -1011,7 +1099,11 @@ public sealed class SegmentManager : IDisposable
         foreach (var (segId, state) in candidateReaders)
         {
             SegmentIndex index;
-            if (invalidatedSegmentId != segId
+            if (preparedIndex != null && preparedIndex.SegmentId == segId)
+            {
+                index = preparedIndex;
+            }
+            else if (invalidatedSegmentId != segId
                 && _indexById.TryGetValue(segId, out var cachedIndex))
             {
                 index = cachedIndex;

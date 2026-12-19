@@ -207,14 +207,9 @@ internal sealed class CompactionWorker : IDisposable
                     _owner.Measurements,
                     _cts.Token);
 
-                SegmentReplacementManifest.CommitReplacement(
-                    _owner.RootDirectory,
-                    newId,
-                    plan.SourceSegmentIds);
+                _owner.Segments.PublishCompaction(_owner.RootDirectory, result, readerDict, _cts.Token);
 
-                _owner.Segments.SwapSegments(plan.SourceSegmentIds, newPath);
-
-                // SwapSegments 已把旧 reader 标记 retire（本 lease 释放后才真正 Dispose）；删除旧文件（失败不抛）
+                // 清单和读快照均已发布，旧 reader 由租约保护到本轮结束。删除旧文件失败可在下次开库清理。
                 foreach (long oldId in plan.SourceSegmentIds)
                 {
                     foreach (string artifactPath in TsdbPaths.SegmentArtifactPaths(_owner.RootDirectory, oldId))
