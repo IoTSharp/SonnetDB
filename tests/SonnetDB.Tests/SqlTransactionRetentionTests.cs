@@ -20,20 +20,90 @@ public sealed class SqlTransactionRetentionTests : IDisposable
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var db = OpenDatabase();
         using var sessions = new SqlTransactionSessions(NullLogger<SqlTransactionSessions>.Instance);
-        for (int index = 0; index < 8192; index++)
-        {
-            deadline.Token.ThrowIfCancellationRequested();
-            Assert.True(sessions.TryCreate(db, "test", "owner", out var session));
-            SqlExecutor.ExecuteStatement(db, "test", new RollbackTransactionStatement(), null, session!.Transaction);
-            sessions.Complete(session, "rolled_back");
-            session.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1);
-        }
+        AddReceipts(db, sessions, 8192, expired: true, deadline.Token);
         Assert.Equal(0, sessions.ActiveCount);
         Assert.Equal(8192, sessions.RetainedCount);
-        Assert.False(sessions.TryCreate(db, "test", "owner", out _));
         sessions.Sweep();
         Assert.Equal(0, sessions.RetainedCount);
         Assert.True(sessions.TryCreate(db, "test", "owner", out _));
+    }
+
+    /// <summary>过期回执占满配额时，新事务可先释放一批名额，无需等待十五秒定时器。</summary>
+    [Fact]
+    public void FullAdmissionReclaimsOnlyABoundedBatchOfExpiredReceipts()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var db = OpenDatabase();
+        using var sessions = new SqlTransactionSessions(NullLogger<SqlTransactionSessions>.Instance);
+        AddReceipts(db, sessions, 8192, expired: true, deadline.Token);
+        Assert.True(sessions.TryCreate(db, "test", "quartz", out _, cancellationToken: deadline.Token));
+        Assert.Equal(1, sessions.ActiveCount);
+        Assert.InRange(sessions.RetainedCount, 8192 - 128 + 1, 8192);
+        sessions.Sweep();
+        Assert.Equal(1, sessions.RetainedCount);
+    }
+
+    /// <summary>满额时不能挤掉仍有效的其他用户回执，取消和拒绝均不占用活动名额。</summary>
+    [Fact]
+    public void FullAdmissionPreservesLiveReceiptsAndRejectsWithoutLeakingSlots()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var db = OpenDatabase();
+        using var sessions = new SqlTransactionSessions(NullLogger<SqlTransactionSessions>.Instance);
+        AddReceipts(db, sessions, 8192, expired: false, deadline.Token);
+        Assert.Throws<OperationCanceledException>(() =>
+            sessions.TryCreate(db, "test", "quartz", out _, cancellationToken: new CancellationToken(true)));
+        Assert.False(sessions.TryCreate(db, "test", "quartz", out _, cancellationToken: deadline.Token));
+        Assert.Equal(0, sessions.ActiveCount);
+        Assert.Equal(8192, sessions.RetainedCount);
+    }
+
+    /// <summary>请求侧只释放过期且空闲的终态，过期活动事务由定时器按回滚预算处理。</summary>
+    [Fact]
+    public async Task AdmissionSkipsExpiredActiveAndHeldReceipts()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var db = OpenDatabase();
+        using var sessions = new SqlTransactionSessions(NullLogger<SqlTransactionSessions>.Instance);
+        Assert.True(sessions.TryCreate(db, "test", "owner", out var active));
+        active!.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var held = CreateReceipt(db, sessions);
+        AddReceipts(db, sessions, 1, expired: true, deadline.Token);
+        Assert.Same(held, await sessions.AcquireAsync(held.Id, db, "test", "owner", deadline.Token));
+        try
+        {
+            held.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+            sessions.ReclaimExpiredReceipts(deadline.Token);
+            Assert.Equal(2, sessions.RetainedCount);
+            Assert.Equal(1, sessions.ActiveCount);
+            Assert.False(active.Transaction.IsCompleted);
+        }
+        finally { held.Gate.Release(); }
+        sessions.ReclaimExpiredReceipts(deadline.Token);
+        Assert.Equal(1, sessions.RetainedCount);
+        sessions.Sweep();
+        Assert.True(active.Transaction.IsCompleted);
+        Assert.Equal(0, sessions.RetainedCount);
+    }
+
+    private static void AddReceipts(Tsdb db, SqlTransactionSessions sessions, int count, bool expired, CancellationToken token)
+    {
+        Assert.InRange(count, 1, 8192);
+        for (int index = 0; index < count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var receipt = CreateReceipt(db, sessions);
+            if (expired)
+                receipt.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+        }
+    }
+
+    private static SqlTransactionSessions.Session CreateReceipt(Tsdb db, SqlTransactionSessions sessions)
+    {
+        Assert.True(sessions.TryCreate(db, "test", "owner", out var session));
+        SqlExecutor.ExecuteStatement(db, "test", new RollbackTransactionStatement(), null, session!.Transaction);
+        sessions.Complete(session, "rollback");
+        return session;
     }
 
     /// <summary>活动事务到期回滚仍每轮最多八项，终态清理不会提高活动并发上限。</summary>

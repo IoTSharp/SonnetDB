@@ -1888,6 +1888,7 @@ public static partial class SqlExecutor
 
         // 解析列绑定：(timeColumnIndex, columnBindings[])
         int timeColumnIndex = -1;
+        int fieldCount = 0;
         var bindings = new ColumnBinding[statement.Columns.Count];
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
@@ -1925,8 +1926,12 @@ public static partial class SqlExecutor
             bindings[i] = col is null
                 ? ColumnBinding.Inferred(name, inferredRole)
                 : ColumnBinding.Schema(col);
+            if (bindings[i].Role == MeasurementColumnRole.Field)
+                fieldCount++;
         }
 
+        // 各行共享列绑定，按实际 FIELD 数预留，避免同一批内每行重复扩容。
+        int fieldCapacity = Math.Min(fieldCount, Wal.AtomicPointWalCodec.MaxFields);
         int written = 0;
         foreach (var row in statement.Rows)
         {
@@ -1965,7 +1970,7 @@ public static partial class SqlExecutor
                             throw new InvalidOperationException(
                                 $"Field 列 '{binding.Name}' 期望 VECTOR 字面量 [..]，实际为 {row[i].GetType().Name}。");
                         var value = ConvertVectorField(vecExpr, binding.Column);
-                        fields ??= new Dictionary<string, FieldValue>(StringComparer.Ordinal);
+                        fields ??= new Dictionary<string, FieldValue>(fieldCapacity, StringComparer.Ordinal);
                         fields[binding.Name] = value;
                         continue;
                     }
@@ -1975,7 +1980,7 @@ public static partial class SqlExecutor
                         if (row[i] is not GeoPointLiteralExpression geoExpr)
                             throw new InvalidOperationException(
                                 $"Field 列 '{binding.Name}' 期望 POINT(lat, lon) 字面量，实际为 {row[i].GetType().Name}。");
-                        fields ??= new Dictionary<string, FieldValue>(StringComparer.Ordinal);
+                        fields ??= new Dictionary<string, FieldValue>(fieldCapacity, StringComparer.Ordinal);
                         fields[binding.Name] = FieldValue.FromGeoPoint(geoExpr.Lat, geoExpr.Lon);
                         continue;
                     }
@@ -1983,7 +1988,7 @@ public static partial class SqlExecutor
                     var fv = binding.Column is null
                         ? ConvertInferredField(row[i], binding.Name)
                         : ConvertDeclaredField(row[i], binding.Column);
-                    fields ??= new Dictionary<string, FieldValue>(StringComparer.Ordinal);
+                    fields ??= new Dictionary<string, FieldValue>(fieldCapacity, StringComparer.Ordinal);
                     fields[binding.Name] = fv;
                 }
             }

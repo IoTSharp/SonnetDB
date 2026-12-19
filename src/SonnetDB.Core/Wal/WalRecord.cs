@@ -1,4 +1,5 @@
 ﻿using System.Collections.ObjectModel;
+using System.Runtime.CompilerServices;
 using System.Text;
 using SonnetDB.IO;
 using SonnetDB.Model;
@@ -125,6 +126,14 @@ internal static class AtomicPointWalCodec
     internal const int MaxPayloadBytes = 8 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+    private const int InlineFields = 8;
+
+    [InlineArray(InlineFields)]
+    private struct FieldSnapshot
+    {
+        private (string Name, FieldValue Value, int Size) _first;
+    }
+
     // Tsdb 已将输入复制到自有的 Ordinal 字典，字段名唯一，不需要再次构造键集合或编码临时载荷。
     internal static void ValidateCaptured(long timestamp, Dictionary<string, FieldValue> fields)
     {
@@ -153,11 +162,12 @@ internal static class AtomicPointWalCodec
     {
         ArgumentNullException.ThrowIfNull(fields);
         ArgumentOutOfRangeException.ThrowIfNegative(timestamp);
-        if (fields.Count is < 1 or > MaxFields)
+        int fieldCount = fields.Count;
+        if (fieldCount is < 1 or > MaxFields)
             throw new ArgumentOutOfRangeException(nameof(fields), $"Point fields must be within 1..{MaxFields}.");
 
         long size = sizeof(int);
-        if (fields.Count == 1 && fields.GetType() == typeof(Dictionary<string, FieldValue>))
+        if (fieldCount == 1 && fields.GetType() == typeof(Dictionary<string, FieldValue>))
         {
             using var cursor = ((Dictionary<string, FieldValue>)fields).GetEnumerator();
             if (!cursor.MoveNext())
@@ -174,23 +184,33 @@ internal static class AtomicPointWalCodec
             return single;
         }
 
-        var snapshot = new List<(string Name, FieldValue Value, int Size)>(fields.Count);
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        // 保持一次枚举、先校验再编码。仅当具体字典已保证 Ordinal 唯一性时省去重复的键集合。
+        FieldSnapshot inline = default;
+        Span<(string Name, FieldValue Value, int Size)> snapshot = fieldCount <= InlineFields
+            ? inline[..fieldCount]
+            : new (string, FieldValue, int)[fieldCount];
+        var comparer = fields.GetType() == typeof(Dictionary<string, FieldValue>)
+            ? ((Dictionary<string, FieldValue>)fields).Comparer : null;
+        HashSet<string>? names = ReferenceEquals(comparer, StringComparer.Ordinal)
+            || ReferenceEquals(comparer, EqualityComparer<string>.Default) ? null : new(StringComparer.Ordinal);
+        int captured = 0;
         foreach (var (name, value) in fields)
         {
-            if (snapshot.Count == MaxFields)
+            if (captured == MaxFields)
                 throw new ArgumentOutOfRangeException(nameof(fields));
+            if (captured == fieldCount)
+                throw new ArgumentException("Point fields changed during encoding.", nameof(fields));
             int fieldSize = MeasureField(name, value, ref size);
-            if (!names.Add(name))
+            if (names is not null && !names.Add(name))
                 throw new ArgumentException("Point fields contain a duplicate name.", nameof(fields));
-            snapshot.Add((name, value, fieldSize));
+            snapshot[captured++] = (name, value, fieldSize);
         }
-        if (snapshot.Count != fields.Count)
+        if (captured != fieldCount || captured != fields.Count)
             throw new ArgumentException("Point fields changed during encoding.", nameof(fields));
 
         byte[] payload = new byte[(int)size];
         var writer = new SpanWriter(payload);
-        writer.WriteInt32(snapshot.Count);
+        writer.WriteInt32(captured);
         foreach (var (name, value, fieldSize) in snapshot)
         {
             writer.WriteInt32(fieldSize);

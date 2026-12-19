@@ -14,10 +14,13 @@ internal sealed class SqlTransactionSessions : IDisposable
     private const int MaxSessions = 128;
     private const int MaxRetainedSessions = 8192;
     private const int MaxSweepRollbacks = 8;
+    private const int MaxAdmissionReclaims = 128;
+    private const int EmptySweepBackoffMs = 250;
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan TerminalRetention = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan AcquireWait = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SweepBudget = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan AdmissionSweepBudget = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
     private readonly Timer _sweeper;
@@ -25,6 +28,8 @@ internal sealed class SqlTransactionSessions : IDisposable
     private int _activeCount;
     private int _retainedCount;
     private int _sweepRunning;
+    private int _admissionSweepRunning;
+    private long _nextAdmissionSweep;
     private long _lastLimitDiagnostic;
 
     /// <summary>当前活动事务数，终态回执不占用该配额。</summary>
@@ -39,11 +44,15 @@ internal sealed class SqlTransactionSessions : IDisposable
         _sweeper = new Timer(_ => Sweep(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
     }
 
+    /// <summary>保留活动和回执名额后才创建事务。满额时仅尝试回收已过期的终态，取消不占用名额。</summary>
     public bool TryCreate(Tsdb database, string databaseName, string authorization, out Session? session,
         SqlTransactionIsolationLevel isolationLevel = SqlTransactionIsolationLevel.ReadCommitted,
-        string? connectionSessionId = null)
+        string? connectionSessionId = null, CancellationToken cancellationToken = default)
     {
         session = null;
+        if (RetainedCount >= MaxRetainedSessions && ActiveCount < MaxSessions)
+            ReclaimExpiredReceipts(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (Interlocked.Increment(ref _activeCount) > MaxSessions)
         {
             Interlocked.Decrement(ref _activeCount);
@@ -69,6 +78,52 @@ internal sealed class SqlTransactionSessions : IDisposable
         }
         session = created;
         return true;
+    }
+
+    /// <summary>在两次定时清理之间释放到期回执。请求线程不等待会话、不执行回滚，也不占用定时清理预算。</summary>
+    internal void ReclaimExpiredReceipts(CancellationToken cancellationToken)
+    {
+        if (Interlocked.Exchange(ref _admissionSweepRunning, 1) != 0)
+            return;
+        try
+        {
+            if (Environment.TickCount64 < _nextAdmissionSweep)
+                return;
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            int inspected = 0;
+            int reclaimed = 0;
+            // 直接枚举，避免在满额时复制整个 Values 快照。未命中时限频，避免反复扫描有效回执。
+            foreach (var entry in _sessions)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (inspected++ >= MaxRetainedSessions || reclaimed >= MaxAdmissionReclaims
+                    || System.Diagnostics.Stopwatch.GetElapsedTime(started) >= AdmissionSweepBudget)
+                    break;
+                var session = entry.Value;
+                if (session.Terminal is null || !session.Gate.Wait(0))
+                    continue;
+                try
+                {
+                    if (session.Terminal is not null && session.ExpiresAt <= now && session.Transaction.IsCompleted
+                        && _sessions.TryRemove(entry))
+                    {
+                        Interlocked.Decrement(ref _retainedCount);
+                        reclaimed++;
+                    }
+                }
+                finally
+                {
+                    session.Gate.Release();
+                }
+            }
+            if (reclaimed == 0)
+                _nextAdmissionSweep = Environment.TickCount64 + EmptySweepBackoffMs;
+        }
+        finally
+        {
+            Volatile.Write(ref _admissionSweepRunning, 0);
+        }
     }
 
     public async Task<Session?> AcquireAsync(

@@ -52,8 +52,10 @@ internal static class SqlDateTimeOffsetContract
             case InsertStatement insert:
                 {
                     var columns = Source(database, insert.Measurement, insert.Measurement, null, 0);
-                    var scope = new Scope(columns.Concat(columns.Select(column => column with
-                    { Qualifier = "excluded", QualifiedOnly = true })).ToArray());
+                    var scope = columns.Count == 0
+                        ? new Scope(columns)
+                        : new Scope(columns.Concat(columns.Select(column => column with
+                        { Qualifier = "excluded", QualifiedOnly = true })).ToArray());
                     if (insert.Query is not null)
                     {
                         var output = Select(database, insert.Query, null, 0);
@@ -63,9 +65,18 @@ internal static class SqlDateTimeOffsetContract
                     }
                     foreach (var row in insert.Rows)
                         for (int index = 0; index < row.Count; index++)
+                        {
+                            // measurement 没有关系型目标列，普通字面量也没有需校验的原生时刻表达式。
+                            // 保留逐值取消点，CAST、比较和其他复合表达式仍须在首行写入前完整检查。
+                            if (columns.Count == 0 && row[index] is LiteralExpression)
+                            {
+                                SqlExecutor.ThrowIfCancellationRequested();
+                                continue;
+                            }
                             ValidateAssignment(index < insert.Columns.Count
                                     ? columns.FirstOrDefault(column => column.Name == insert.Columns[index])?.Type ?? default : default,
                                 Expression(database, row[index], scope, 0), row[index]);
+                        }
                     if (insert.OnConflict is { } conflict)
                     {
                         if (conflict.UpdateWhere is not null)

@@ -80,6 +80,38 @@ public class SqlExecutorInsertTests : IDisposable
         Assert.Equal([1.0, 2.0, 3.0], points.Select(p => p.Value.AsDouble()));
     }
 
+    /// <summary>同一条多行写入遇到普通字段类型冲突时，只保留已完成的行，重开后也能读回。</summary>
+    [Fact]
+    public void Insert_MultiFieldLiteralBatch_KeepsOnlyCommittedPrefixAfterConflict()
+    {
+        using (var db = OpenWithSchema(Options()))
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => SqlExecutor.Execute(db, """
+                INSERT INTO cpu (time, usage, count, ok, label) VALUES
+                    (11, 1.5, 1, TRUE, '甲'),
+                    (12, 2.5, 'bad', FALSE, '乙'),
+                    (13, 3.5, 3, TRUE, '丙')
+                """));
+            Assert.Contains("count", error.Message, StringComparison.Ordinal);
+        }
+
+        using var reopened = Tsdb.Open(Options());
+        var rows = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(reopened,
+            "SELECT time, usage, count, ok, label FROM cpu"));
+        Assert.Equal(new object?[] { 11L, 1.5, 1L, true, "甲" }, Assert.Single(rows.Rows));
+    }
+
+    /// <summary>后续行的复合时间表达式仍在首行落盘之前检查，不能按普通字面量跳过。</summary>
+    [Fact]
+    public void Insert_MixedNativeTimeExpression_RejectsBeforeAnyPoint()
+    {
+        using var db = OpenWithSchema(Options());
+        var error = Assert.Throws<InvalidOperationException>(() => SqlExecutor.Execute(db,
+            "INSERT INTO cpu (time, ok) VALUES (11, TRUE), (12, CAST(1 AS DATETIME2) = 1)"));
+        Assert.Contains("DATETIME2", error.Message, StringComparison.Ordinal);
+        Assert.Empty(db.Query.Execute(new PointQuery(SeriesId.Compute(new SeriesKey("cpu")), "ok", TimeRange.All)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

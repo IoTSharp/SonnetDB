@@ -228,10 +228,10 @@ internal static partial class SonnetDbEndpoints
             var isolationLevel = requestedIsolation == "serializable"
                 ? SqlTransactionIsolationLevel.Serializable : SqlTransactionIsolationLevel.ReadCommitted;
             if (!sessions.TryCreate(tsdb, db, ctx.Request.Headers.Authorization.ToString(), out var session,
-                isolationLevel, connectionLease?.Id))
+                isolationLevel, connectionLease?.Id, ctx.RequestAborted))
             {
                 await WriteSimpleErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable,
-                    "transaction_limit", "活动远程轻事务数已达上限。").ConfigureAwait(false);
+                    "transaction_limit", "远程轻事务活动数或回执保留容量已达上限。").ConfigureAwait(false);
                 return;
             }
             ctx.Response.ContentType = "application/json";

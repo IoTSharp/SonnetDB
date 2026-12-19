@@ -17,6 +17,54 @@ public sealed class WalAtomicPointTests : IDisposable
 
     private string FilePath => Path.Combine(_directory, "point.SDBWAL");
 
+    /// <summary>内联快照及超出内联容量的点都按原序拼接 WAL v2 的单字段记录。</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(1024)]
+    public void CapturedFields_KeepExactV2PayloadAcrossInlineBoundary(int count)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var fields = new Dictionary<string, FieldValue>(StringComparer.Ordinal);
+        using var expected = new MemoryStream();
+        Span<byte> header = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32LittleEndian(header, count);
+        expected.Write(header);
+        Assert.InRange(count, 2, AtomicPointWalCodec.MaxFields);
+        for (int index = 0; index < count; index++)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            string name = $"测点{index}";
+            var value = index % 2 == 0 ? FieldValue.FromLong(index) : FieldValue.FromString("在线🙂");
+            fields.Add(name, value);
+            var single = new Dictionary<string, FieldValue>(StringComparer.Ordinal) { [name] = value };
+            expected.Write(AtomicPointWalCodec.Encode(42, 99, single).AsSpan(sizeof(int)));
+        }
+
+        byte[] encoded = AtomicPointWalCodec.Encode(42, 99, fields);
+        Assert.Equal(expected.ToArray(), encoded);
+        Assert.Equal(encoded, AtomicPointWalCodec.Encode(42, 99,
+            new System.Collections.ObjectModel.ReadOnlyDictionary<string, FieldValue>(fields)));
+        Assert.Equal(count, AtomicPointWalCodec.Decode(encoded, 1, 0).Fields.Count);
+    }
+
+    /// <summary>使用非标准比较器的字典仍须拒绝文本相同的两个键，且不得消耗 LSN。</summary>
+    [Fact]
+    public void CapturedFields_CustomComparerCannotIntroduceOrdinalDuplicates()
+    {
+        using var writer = WalWriter.OpenAtomicPoints(FilePath);
+        var fields = new Dictionary<string, FieldValue>(ReferenceEqualityComparer.Instance)
+        {
+            [new string('x', 2)] = FieldValue.FromLong(1),
+            [new string('x', 2)] = FieldValue.FromLong(2),
+        };
+        Assert.Equal(2, fields.Count);
+        Assert.Throws<ArgumentException>(() => writer.AppendAtomicPoint(1, 0, fields));
+        Assert.Equal(1, writer.NextLsn);
+        Assert.Equal(FormatSizes.WalFileHeaderSize, writer.BytesWritten);
+    }
+
     /// <summary>单字段字典与通用只读集合的 WAL 载荷逐字节相同。</summary>
     [Fact]
     public void CapturedSingleField_UsesSameBytesAsGeneralEncoder()
