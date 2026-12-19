@@ -56,7 +56,9 @@ internal static class SonnetDbServiceRegistration
         builder.Services.AddSingleton<SqlHttpRequestAdmission>();
         builder.Services.AddHostedService<SqlHttpAdmissionShutdownHook>();
         builder.Services.AddSingleton<SqlConnectionSessions>();
-        builder.Services.AddSingleton<SqlTransactionSessions>();
+        int retainedSessions = serverOptions.SqlTransactionMaxRetainedSessions;
+        builder.Services.AddSingleton(sp => new SqlTransactionSessions(
+            sp.GetRequiredService<ILogger<SqlTransactionSessions>>(), retainedSessions));
         builder.Services.AddSingleton(sp =>
         {
             var options = sp.GetRequiredService<IOptions<ServerOptions>>().Value.Observability.SlowQueryLog;

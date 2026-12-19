@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
+using SonnetDB.Configuration;
 using SonnetDB.Engine;
 using SonnetDB.Sql.Ast;
 using SonnetDB.Sql.Execution;
@@ -12,7 +13,7 @@ namespace SonnetDB.Hosting;
 internal sealed class SqlTransactionSessions : IDisposable
 {
     private const int MaxSessions = 128;
-    private const int MaxRetainedSessions = 8192;
+    private const int MaxAdmissionInspections = 8_192;
     private const int MaxSweepRollbacks = 8;
     private const int MaxAdmissionReclaims = 128;
     private const int EmptySweepBackoffMs = 250;
@@ -23,6 +24,10 @@ internal sealed class SqlTransactionSessions : IDisposable
     private static readonly TimeSpan AdmissionSweepBudget = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
+    // 仅在创建、首次绑定和移除时更新。关闭逻辑连接无需扫描整个实例的回执。
+    private readonly object _lifecycleSync = new();
+    private readonly Dictionary<string, LinkedList<Session>> _byConnection = new(StringComparer.Ordinal);
+    private bool _disposed;
     private readonly Timer _sweeper;
     private readonly ILogger<SqlTransactionSessions> _logger;
     private int _activeCount;
@@ -38,8 +43,23 @@ internal sealed class SqlTransactionSessions : IDisposable
     /// <summary>当前保留的活动及终态会话总数。</summary>
     internal int RetainedCount => Volatile.Read(ref _retainedCount);
 
-    public SqlTransactionSessions(ILogger<SqlTransactionSessions> logger)
+    /// <summary>本次启动所使用的活动事务和终态回执的合计容量。</summary>
+    internal int MaxRetainedSessions { get; }
+
+    /// <summary>实例容量必须能容纳全部活动事务，且不可无限扩张。</summary>
+    internal static void ValidateRetainedLimit(int limit)
     {
+        if (limit is < MaxSessions or > 32_768)
+            throw new ArgumentOutOfRangeException(nameof(ServerOptions.SqlTransactionMaxRetainedSessions),
+                "SonnetDBServer:SqlTransactionMaxRetainedSessions 必须在 128 至 32768 之间。");
+    }
+
+    /// <summary>在启动时固定容量，既有调用方未指定时沿用 8192 个名额。</summary>
+    public SqlTransactionSessions(ILogger<SqlTransactionSessions> logger,
+        int maxRetainedSessions = ServerOptions.DefaultSqlTransactionMaxRetainedSessions)
+    {
+        ValidateRetainedLimit(maxRetainedSessions);
+        MaxRetainedSessions = maxRetainedSessions;
         _logger = logger;
         _sweeper = new Timer(_ => Sweep(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
     }
@@ -70,11 +90,16 @@ internal sealed class SqlTransactionSessions : IDisposable
         var created = new Session(
             Guid.NewGuid().ToString("N"), database, databaseName, PrincipalKey(authorization),
             new SqlTransactionContext(isolationLevel), DateTimeOffset.UtcNow + Lease, connectionSessionId);
-        if (!_sessions.TryAdd(created.Id, created))
+        lock (_lifecycleSync)
         {
-            Interlocked.Decrement(ref _activeCount);
-            Interlocked.Decrement(ref _retainedCount);
-            return false;
+            if (_disposed || !_sessions.TryAdd(created.Id, created))
+            {
+                Interlocked.Decrement(ref _activeCount);
+                Interlocked.Decrement(ref _retainedCount);
+                return false;
+            }
+            if (connectionSessionId is not null)
+                BindConnection(created, connectionSessionId);
         }
         session = created;
         return true;
@@ -97,7 +122,7 @@ internal sealed class SqlTransactionSessions : IDisposable
             foreach (var entry in _sessions)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (inspected++ >= MaxRetainedSessions || reclaimed >= MaxAdmissionReclaims
+                if (inspected++ >= Math.Min(MaxRetainedSessions, MaxAdmissionInspections) || reclaimed >= MaxAdmissionReclaims
                     || System.Diagnostics.Stopwatch.GetElapsedTime(started) >= AdmissionSweepBudget)
                     break;
                 var session = entry.Value;
@@ -106,11 +131,8 @@ internal sealed class SqlTransactionSessions : IDisposable
                 try
                 {
                     if (session.Terminal is not null && session.ExpiresAt <= now && session.Transaction.IsCompleted
-                        && _sessions.TryRemove(entry))
-                    {
-                        Interlocked.Decrement(ref _retainedCount);
+                        && Remove(session))
                         reclaimed++;
-                    }
                 }
                 finally
                 {
@@ -150,8 +172,11 @@ internal sealed class SqlTransactionSessions : IDisposable
             session.Gate.Release();
             return null;
         }
-        if (session.ConnectionSessionId is null)
-            session.ConnectionSessionId = connectionSessionId;
+        if (session.ConnectionSessionId is null && connectionSessionId is not null)
+        {
+            lock (_lifecycleSync)
+                BindConnection(session, connectionSessionId);
+        }
         else if (!string.Equals(session.ConnectionSessionId, connectionSessionId, StringComparison.Ordinal))
         {
             session.Gate.Release();
@@ -181,11 +206,12 @@ internal sealed class SqlTransactionSessions : IDisposable
             int inspected = 0;
             int rollbacks = 0;
             int expired = 0;
-            foreach (var session in _sessions.Values)
+            foreach (var entry in _sessions)
             {
                 if (inspected++ >= MaxRetainedSessions
                     || System.Diagnostics.Stopwatch.GetElapsedTime(started) >= SweepBudget)
                     break;
+                var session = entry.Value;
                 if (session.ExpiresAt > DateTimeOffset.UtcNow || !session.Gate.Wait(0))
                     continue;
                 try
@@ -228,14 +254,40 @@ internal sealed class SqlTransactionSessions : IDisposable
             kind, ActiveCount, MaxSessions, RetainedCount, MaxRetainedSessions);
     }
 
-    private void Expire(Session session)
+    /// <summary>由生命周期锁保护连接索引。每个会话最多一个节点，随会话过期同步摘除。</summary>
+    private void BindConnection(Session session, string connectionSessionId)
+    {
+        if (!_byConnection.TryGetValue(connectionSessionId, out var bound))
+            _byConnection.Add(connectionSessionId, bound = new LinkedList<Session>());
+        session.ConnectionSessionId = connectionSessionId;
+        session.ConnectionNode = bound.AddLast(session);
+    }
+
+    /// <summary>持有会话门闩时移除其精确实例，释放一次计数与索引，不执行存储操作。</summary>
+    private bool Remove(Session session)
     {
         if (!_sessions.TryRemove(new KeyValuePair<string, Session>(session.Id, session)))
-            return;
+            return false;
+        if (session.ConnectionNode is { } node)
+        {
+            lock (_lifecycleSync)
+            {
+                var bound = node.List!;
+                bound.Remove(node);
+                if (bound.Count == 0)
+                    _byConnection.Remove(session.ConnectionSessionId!);
+                session.ConnectionNode = null;
+            }
+        }
         Interlocked.Decrement(ref _retainedCount);
         if (session.Terminal is null)
             Interlocked.Decrement(ref _activeCount);
-        if (!session.Transaction.IsCompleted)
+        return true;
+    }
+
+    private void Expire(Session session)
+    {
+        if (Remove(session) && !session.Transaction.IsCompleted)
             SqlExecutor.ExecuteStatement(session.Database, session.DatabaseName,
                 new RollbackTransactionStatement(), null, session.Transaction);
     }
@@ -249,23 +301,30 @@ internal sealed class SqlTransactionSessions : IDisposable
         }
     }
 
+    /// <summary>在连接租约内排空全部绑定项。零等待用于定时回收，预算不足时保留连接供下次重试。</summary>
     internal bool TryTerminateConnectionSession(string connectionSessionId, TimeSpan timeout)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionSessionId);
         if (timeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout));
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        Session[] bound = _sessions.Values
-            .Where(session => string.Equals(
-                session.ConnectionSessionId, connectionSessionId, StringComparison.Ordinal))
-            .Take(MaxSessions)
-            .ToArray();
-        foreach (Session session in bound)
+        var budget = timeout == TimeSpan.Zero ? SweepBudget : timeout;
+        for (int inspected = 0; inspected < MaxRetainedSessions; inspected++)
         {
-            TimeSpan remaining = timeout - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            Session session;
+            lock (_lifecycleSync)
+            {
+                if (!_byConnection.TryGetValue(connectionSessionId, out var bound))
+                    return true;
+                session = bound.First!.Value;
+            }
+            // 不持有索引锁等待门闩，避免与过期回收的门闩→索引锁顺序冲突。
+            TimeSpan remaining = budget - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                return false;
             bool acquired = timeout == TimeSpan.Zero
                 ? session.Gate.Wait(0)
-                : remaining > TimeSpan.Zero && session.Gate.Wait(remaining);
+                : session.Gate.Wait(remaining);
             if (!acquired)
                 return false;
             try
@@ -277,7 +336,8 @@ internal sealed class SqlTransactionSessions : IDisposable
                 session.Gate.Release();
             }
         }
-        return true;
+        lock (_lifecycleSync)
+            return !_byConnection.ContainsKey(connectionSessionId);
     }
 
     private static byte[] PrincipalKey(string authorization)
@@ -285,14 +345,24 @@ internal sealed class SqlTransactionSessions : IDisposable
 
     public void Dispose()
     {
+        lock (_lifecycleSync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+        }
         _sweeper.Dispose();
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        foreach (var session in _sessions.Values.Take(MaxSessions))
+        int inspected = 0;
+        foreach (var entry in _sessions)
         {
             TimeSpan remaining = ShutdownBudget - System.Diagnostics.Stopwatch.GetElapsedTime(started);
-            if (remaining <= TimeSpan.Zero)
+            if (inspected++ >= MaxRetainedSessions || remaining <= TimeSpan.Zero)
                 break;
-            TimeSpan wait = remaining < TimeSpan.FromSeconds(5) ? remaining : TimeSpan.FromSeconds(5);
+            var session = entry.Value;
+            // 终态无需回滚，不应因它占用关停等待预算而漏掉后面的活动事务。
+            TimeSpan wait = session.Terminal is not null ? TimeSpan.Zero
+                : remaining < TimeSpan.FromSeconds(5) ? remaining : TimeSpan.FromSeconds(5);
             if (!session.Gate.Wait(wait))
             {
                 _logger.LogWarning("关闭服务时等待远程轻事务 {SessionId} 超时。", session.Id);
@@ -316,6 +386,7 @@ internal sealed class SqlTransactionSessions : IDisposable
         public DateTimeOffset ExpiresAt { get; set; } = expiresAt;
         public string? Terminal { get; set; }
         public string? ConnectionSessionId { get; set; } = connectionSessionId;
+        internal LinkedListNode<Session>? ConnectionNode { get; set; }
     }
 }
 

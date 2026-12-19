@@ -9,6 +9,50 @@ namespace SonnetDB.Tests;
 
 public sealed class ServerOptionsTests
 {
+    /// <summary>默认回执上限与原有部署一致，不接受低于活动数或无限扩张的配置。</summary>
+    [Fact]
+    public void Bind_SqlTransactionMaxRetainedSessionsValidatesRange()
+    {
+        const string key = "SonnetDBServer:SqlTransactionMaxRetainedSessions";
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.Equal(8_192, ServerOptionsBinder.Bind(config).SqlTransactionMaxRetainedSessions);
+        config[key] = "128";
+        Assert.Equal(128, ServerOptionsBinder.Bind(config).SqlTransactionMaxRetainedSessions);
+        config[key] = "32768";
+        Assert.Equal(32_768, ServerOptionsBinder.Bind(config).SqlTransactionMaxRetainedSessions);
+        config[key] = "127";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[key] = "0";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+        config[key] = "32769";
+        Assert.Throws<ArgumentOutOfRangeException>(() => ServerOptionsBinder.Bind(config));
+    }
+
+    /// <summary>实际宿主将显式容量传入单例，增加回执容量不改变活动上限。</summary>
+    [Fact]
+    public async Task BuildApp_SqlTransactionMaxRetainedSessionsReachesSingleton()
+    {
+        var root = Directory.CreateTempSubdirectory("sndb-receipt-capacity-");
+        try
+        {
+            await using var host = Program.BuildApp([
+                "--contentRoot", root.FullName, "--hostBuilder:reloadConfigOnChange=false",
+                "--SonnetDBServer:DataRoot", root.FullName,
+                "--SonnetDBServer:SqlTransactionMaxRetainedSessions=16384"
+            ]);
+            var sessions = host.Services.GetRequiredService<SqlTransactionSessions>();
+            Assert.Equal(16_384, sessions.MaxRetainedSessions);
+            Assert.Same(sessions, host.Services.GetRequiredService<SqlTransactionSessions>());
+        }
+        finally
+        {
+            root.Refresh();
+            if (root.Exists && root.LinkTarget is null && root.Name.StartsWith("sndb-receipt-capacity-", StringComparison.Ordinal)
+                && root.Parent?.FullName == Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())))
+                root.Delete(recursive: true);
+        }
+    }
+
     /// <summary>未配置时保留原预算，显式秒数必须落在有限范围内。</summary>
     [Fact]
     public void Bind_DatabaseOpenTimeoutValidatesSeconds()

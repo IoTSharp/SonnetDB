@@ -18,6 +18,11 @@ public sealed class ServerOptions
     /// <summary>每个数据库打开与恢复的协作时限（秒，1 至 14400）。省略时沿用引擎默认的一分钟。</summary>
     public int? DatabaseOpenTimeoutSeconds { get; set; }
 
+    internal const int DefaultSqlTransactionMaxRetainedSessions = 8_192;
+
+    /// <summary>实例级远程 SQL 活动事务和终态回执的合计上限，启动时生效。范围 128 至 32768，活动事务仍至多 128 个，终态保留两分钟。</summary>
+    public int SqlTransactionMaxRetainedSessions { get; set; } = DefaultSqlTransactionMaxRetainedSessions;
+
     /// <summary>
     /// 可选的已有嵌入式数据库目录。指定时只挂载这一目录，控制面仍位于 <see cref="DataRoot"/>。
     /// </summary>

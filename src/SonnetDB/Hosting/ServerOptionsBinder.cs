@@ -58,6 +58,7 @@ internal static class ServerOptionsBinder
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        SqlTransactionSessions.ValidateRetainedLimit(options.SqlTransactionMaxRetainedSessions);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxMeasurementReceiptBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxMeasurementReceiptBatches);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MeasurementReceiptMaxScanEntries, 1);
