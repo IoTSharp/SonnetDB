@@ -9097,3 +9097,10 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - [编码队列](ROADMAP.md#当前推进顺序)按实现范围结项。P0-4 已有跨库等待数和字节预算、停机限时排空、普通自动提交 UPDATE 的单行锁冲突等待上限，四项配置默认关闭。限额只控制指定队列，普通请求的执行份额仍待实现。P0-6 已实现 KV-LSM 元数据扫描、写锁外后台扫描、候选复核与跨代清理游标。P0-7 修复时序全局 TTL 跨段补录、墓碑预算和长时限换算。未变更磁盘格式或默认重复点策略。
 - Release 定向回归 Core 最终 152/152 PASS，Server 最终 96/96 PASS，含真实 REST 和 HTTP/2 Execute Frame 同行竞争与异键写入。初轮 Core 参数拆分错误未进入测试，修正后先通过 60 项。Server 首轮 32 项通过，扩展 95/96，REST 测试使用了不匹配的整数请求格式，改用 SqlRequest 与类型化参数后全组通过。各批次不相加。回执目录 artifacts/code-01a272a2/，core-3.trx SHA-256 为 ACAC513F944D005BF22ADD82BDC13162D1541BFD97F1553260CA00205C4BCFC8，server-3.trx 为 48E2B8E7F79EB46172DD6A5C0F2AF07EB087A0C394D8FBEAC5C86A2504990308。Cordonix 回收了各测试进程树，最终测试 dotnet PID 59364、43400。专用临时启动脚本位于 .publishing/tmp/code-01a272a2/，供本次提交检查与远端读回，用后清理。
 - 后续先处理同库冷热执行份额、连接会话与 SQL 许可的获取顺序，再推进 H03 管理锁复核、KV 冷读与空间、时序分区和保留范围。静态复核发现不同入口的会话和准入获取顺序有差异，尚未复现并发等待。P0-1 木垒备份 FAIL、P0-5 线上版本比对 FAIL 均延期，P0-2 完整恢复矩阵和 P0-3 正式阈值转入[独立验证里程碑](docs/roadmap-environment-validation.md#validation-backlog)。本轮未跑完整套件、正式性能、现场和线上复核。授权限定本仓提交和推送，未变更生产、部署或发布。
+## 2026-12-21（Asia/Shanghai）194 日志降噪镜像升级尝试
+
+- 在 `codex/194-sonnetdb-log-noise` 提交 `64fc7688`，将远程事务到期清理的常规 `Information` 日志降为 `Debug`，避免每 15 秒输出携带完整 HTTP scope 的日志。IoTSharp 对应日志降噪提交为 `06398516`，位于 `D:\GitHub\IoTSharp` 的 `codex/194-log-noise`。
+- 使用两仓提交构建并推送固定镜像。SonnetDB 摘要为 `sha256:cac29a21e195b6b7456a67ff57fe81104e3bbafcc868c0864586791cf4e01e96`，IoTSharp 摘要为 `sha256:8af9524dba70b9da2dc5a57769d526ee80a989b3eed391654f4bebcb83e5d6e3`。本地构建通过，保留已有依赖和分析器警告。
+- `.194` 升级前已备份 Compose、SonnetDB 配置、维护文件和运行摘要到 `releases/codex-194-64fc7688-06398516/`。新 SonnetDB 在现有 SDBR3 数据目录上启动后无法通过 `healthz`，反复停在数据库 `catalog-publications` 打开阶段。IoTSharp 保持旧容器 healthy。已恢复升级前 Compose 和两个旧镜像，最终两容器均为 healthy。新镜像和失败回执保留，未删除现场数据、账本或恢复缓存。
+- 本次未把新版本作为生产完成证据。下一步需要在隔离副本上验证 `64fc7688` 对现有 SDBR3 目录的打开和回执兼容性，再决定是否重新切换。
+
