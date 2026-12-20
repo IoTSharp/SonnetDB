@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+- Add internal `KvSortedSnapshot` regression coverage for ordered publication, reopen/readback, duplicate or unsorted input rejection, row-count validation, cancellation, invalid names, and failed-build cleanup. Keep this engine test in SonnetDB rather than duplicating it in downstream consumers.
+
 - 恢复 WAL 检查点时沿已提交的多代替换链验证现存段或显式淘汰记录。清单修剪保留当前检查点与残存旧段仍需的中间记录。非法倒序替换在清理旧文件前拒绝开库。没有降低检查点或段文件的校验要求。
 - 增加[单批多表回执离线核验工具](docs/single-receipt-offline-recovery.md)。核验原 UUID、原文摘要、摄取键、逐字段值与连续前缀。仅独占开库、显式指定已核准前缀并启用写入时，才允许补缺和复核原回执。未增加在线管理接口，不操作应用账本、规则或队列。
 - 后台压实在段发布锁外完成新段校验和索引构建。锁内核验源段身份、合并最新密封和写入快照后再提交替换清单。保留并发刷新结果，准备期间失败继续使用原段。

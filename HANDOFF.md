@@ -1,3 +1,7 @@
+## 2026-12-20（Asia/Shanghai）KvSortedSnapshot 内部测试
+
+- 新增 `tests/SonnetDB.Core.Tests/Kv/KvSortedSnapshotTests.cs`，覆盖有序发布/重开、重复和乱序 key 拒绝、行数与输入校验、取消和失败清理。定向 xUnit 在 `net10.0` 通过 3/3。本轮未运行数据库、Server、NativeAOT 或全量测试。测试文件等待本轮提交门禁处理。
+
 ## 2026-12-20（Asia/Shanghai）main 协作规则和连接器技能
 
 - 基于 `3a6057cd`。精简根 AGENTS，保留产品边界、SQL 名称合同与提交门禁。两项项目技能按实际构建入口区分 Windows 和 Docker。Windows 助手新增 `-RunId`，拒绝复用已有构建目录，移除共享 Java 输出清理并检查外部步骤退出码。没有修改产品源码。
