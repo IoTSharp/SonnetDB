@@ -234,7 +234,7 @@ internal sealed class SqlTransactionSessions : IDisposable
                 }
             }
             if (expired > 0)
-                _logger.LogInformation("远程事务到期清理：检查 {Inspected}，处理 {Expired}，回滚候选 {Rollbacks}，当前活动 {Active}，当前保留 {Retained}。",
+                _logger.LogDebug("远程事务到期清理：检查 {Inspected}，处理 {Expired}，回滚候选 {Rollbacks}，当前活动 {Active}，当前保留 {Retained}。",
                     inspected, expired, rollbacks, ActiveCount, RetainedCount);
         }
         finally
