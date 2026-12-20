@@ -1,9 +1,13 @@
+#requires -Version 7.0
+
 param(
     [switch]$RunNativePublish,
     [switch]$RunJavaCompile,
     [switch]$RunJavaFfmQuickstart,
     [switch]$RunCMake,
-    [string]$VisualStudioGenerator = "Visual Studio 18 2026"
+    [string]$VisualStudioGenerator = "Visual Studio 18 2026",
+    [ValidatePattern('\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}\z')]
+    [string]$RunId
 )
 
 $ErrorActionPreference = "Stop"
@@ -125,11 +129,35 @@ function Invoke-Step {
 
     Write-Section $Name
     & $Body
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Name failed with exit code $LASTEXITCODE."
+    }
+}
+
+function Get-ConnectorJavaSources {
+    param([string]$SourceRoot)
+    $files = @(Get-ChildItem -LiteralPath $SourceRoot -Depth 10 -File -Filter "*.java" |
+        Select-Object -First 513)
+    if ($files.Count -eq 0 -or $files.Count -gt 512) {
+        throw "Expected 1 to 512 Java sources under $SourceRoot. Check the source layout."
+    }
+    $files.FullName
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Resolve-Path (Join-Path $scriptDir "..\..\..\..")
-Set-Location $repoRoot
+Set-Location -LiteralPath $repoRoot
+$outputRoot = "artifacts/connectors"
+if ($RunId) {
+    $outputRoot = Join-Path $outputRoot "runs/$RunId"
+    if ($RunNativePublish -or $RunJavaCompile -or $RunCMake) {
+        # Reserve a fresh directory and fail on collisions. Never clear another run.
+        New-Item -ItemType Directory -Path $outputRoot -ErrorAction Stop | Out-Null
+    }
+    Write-Host "Connector outputs: $outputRoot"
+}
+$manualJava = Join-Path $outputRoot "java/manual-check"
+$nativePublish = Join-Path $outputRoot "c/dotnet-publish-win-x64"
 
 Write-Section "Toolchain"
 $vsToolchain = Find-VisualStudioToolchain
@@ -215,7 +243,7 @@ if ($RunNativePublish) {
             --configuration Release `
             --runtime win-x64 `
             /p:SelfContained=true `
-            --output "artifacts/connectors/c/dotnet-publish-win-x64"
+            --output $nativePublish
     }
 }
 
@@ -225,24 +253,26 @@ if ($RunJavaCompile) {
     }
 
     Invoke-Step "Java source compile fallback" {
-        $base = "artifacts/connectors/java/manual-check"
+        $base = $manualJava
         $classes = Join-Path $base "classes"
         $ffmClasses = Join-Path $base "ffm-classes"
         $exampleClasses = Join-Path $base "example-classes"
 
-        Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force -Path $classes, $ffmClasses, $exampleClasses | Out-Null
+        if (Test-Path -LiteralPath $base) {
+            throw "Java output already exists at $base. Use a fresh -RunId."
+        }
+        New-Item -ItemType Directory -Path $base -ErrorAction Stop | Out-Null
+        New-Item -ItemType Directory -Path $classes, $ffmClasses, $exampleClasses | Out-Null
 
-        $mainSources = @(Get-ChildItem -Path "connectors/java/src/main/java" -Recurse -Filter "*.java" | ForEach-Object { $_.FullName })
+        $mainSources = @(Get-ConnectorJavaSources "connectors/java/src/main/java")
         & javac --release 8 -Xlint:-options -d $classes $mainSources
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($LASTEXITCODE -ne 0) { throw "Main javac failed with exit code $LASTEXITCODE." }
 
-        $ffmSources = @(Get-ChildItem -Path "connectors/java/src/ffm/java" -Recurse -Filter "*.java" | ForEach-Object { $_.FullName })
+        $ffmSources = @(Get-ConnectorJavaSources "connectors/java/src/ffm/java")
         & javac --release 21 --enable-preview -cp $classes -d $ffmClasses $ffmSources
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($LASTEXITCODE -ne 0) { throw "FFM javac failed with exit code $LASTEXITCODE." }
 
         & javac --release 8 -Xlint:-options -cp $classes -d $exampleClasses "connectors/java/examples/Quickstart.java"
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 }
 
@@ -251,17 +281,19 @@ if ($RunJavaFfmQuickstart) {
         throw "java and javac are required for -RunJavaFfmQuickstart."
     }
 
-    $nativeDll = "artifacts/connectors/c/dotnet-publish-win-x64/SonnetDB.Native.dll"
-    if (-not (Test-Path $nativeDll)) {
+    $nativeDll = Join-Path $nativePublish "SonnetDB.Native.dll"
+    if (-not (Test-Path -LiteralPath $nativeDll -PathType Leaf)) {
         throw "Missing $nativeDll. Run with -RunNativePublish first."
     }
 
-    if (-not (Test-Path "artifacts/connectors/java/manual-check/classes")) {
+    if (-not (Test-Path -LiteralPath "$manualJava/classes") -or
+        -not (Test-Path -LiteralPath "$manualJava/ffm-classes") -or
+        -not (Test-Path -LiteralPath "$manualJava/example-classes")) {
         throw "Missing manual Java classes. Run with -RunJavaCompile first."
     }
 
     Invoke-Step "Java FFM quickstart fallback" {
-        $cp = "artifacts/connectors/java/manual-check/ffm-classes;artifacts/connectors/java/manual-check/classes;artifacts/connectors/java/manual-check/example-classes"
+        $cp = "$manualJava/ffm-classes;$manualJava/classes;$manualJava/example-classes"
         & java "--enable-preview" "--enable-native-access=ALL-UNNAMED" `
             "-Dsonnetdb.java.backend=ffm" `
             "-Dsonnetdb.native.path=$nativeDll" `
@@ -281,8 +313,8 @@ if ($RunCMake) {
     }
 
     $suffix = if ($VisualStudioGenerator -match "18 2026") { "vs2026" } elseif ($VisualStudioGenerator -match "17 2022") { "vs2022" } else { "manual" }
-    $cBuild = "artifacts/connectors/c/win-x64-$suffix"
-    $javaBuild = "artifacts/connectors/java/windows-x64-$suffix"
+    $cBuild = Join-Path $outputRoot "c/win-x64-$suffix"
+    $javaBuild = Join-Path $outputRoot "java/windows-x64-$suffix"
 
     Invoke-Step "C connector CMake configure" {
         & $cmakeCommand -S "connectors/c" `
