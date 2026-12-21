@@ -1,6 +1,6 @@
 -- Quartz.NET PostgreSQL 表合同，采用 SonnetDB 类型和幂等创建语法。
 -- Quartz.NET Copyright Marko Lahma, licensed under Apache-2.0.
--- https://github.com/quartznet/quartznet/blob/v4.8.1/database/tables/tables_postgres.sql
+-- https://github.com/quartznet/quartznet/blob/v4.9.2/database/tables/tables_postgres.sql
 CREATE TABLE IF NOT EXISTS QRTZ_JOB_DETAILS (
     SCHED_NAME STRING NOT NULL,
     JOB_NAME STRING NOT NULL,
@@ -123,6 +123,8 @@ CREATE TABLE IF NOT EXISTS QRTZ_FIRED_TRIGGERS (
     INSTANCE_NAME STRING NOT NULL,
     FIRED_TIME INT NOT NULL,
     SCHED_TIME INT NOT NULL,
+    OCCURRENCE_TIME INT,
+    RETRY_ATTEMPT INT,
     PRIORITY INT NOT NULL,
     STATE STRING NOT NULL,
     JOB_NAME STRING,

@@ -116,7 +116,7 @@ public sealed class SonnetDbQuartzTests
     }
 
     [Fact]
-    public async Task SchemaInitializationPreservesLegacyPauseRowsOnRetry()
+    public async Task SchemaInitializationPreservesLegacyPauseAndFiredRowsOnRetry()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         CancellationToken cancellationToken = timeout.Token;
@@ -141,6 +141,20 @@ public sealed class SonnetDbQuartzTests
                     VALUES ('platform', 'devices', 'maintenance')
                     """, legacy);
                 await insert.ExecuteNonQueryAsync(cancellationToken);
+                await using var fired = new SndbCommand("""
+                    CREATE TABLE QRTZ_FIRED_TRIGGERS (
+                        SCHED_NAME STRING NOT NULL, ENTRY_ID STRING NOT NULL, INSTANCE_NAME STRING NOT NULL,
+                        TRIGGER_NAME STRING NOT NULL, TRIGGER_GROUP STRING NOT NULL, JOB_NAME STRING,
+                        JOB_GROUP STRING, SCHED_TIME INT NOT NULL, PRIMARY KEY (SCHED_NAME, ENTRY_ID)
+                    )
+                    """, legacy);
+                await fired.ExecuteNonQueryAsync(cancellationToken);
+                await using var previous = new SndbCommand("""
+                    INSERT INTO QRTZ_FIRED_TRIGGERS
+                        (SCHED_NAME, ENTRY_ID, INSTANCE_NAME, TRIGGER_NAME, TRIGGER_GROUP, SCHED_TIME)
+                    VALUES ('platform', 'legacy', 'node', 'check', 'devices', 1797796970160)
+                    """, legacy);
+                await previous.ExecuteNonQueryAsync(cancellationToken);
             }
 
             await SonnetDbQuartzSchema.EnsureCreatedAsync(connectionString, cancellationToken);
@@ -148,6 +162,17 @@ public sealed class SonnetDbQuartzTests
 
             await using var reopened = new SndbConnection(connectionString);
             await reopened.OpenAsync(cancellationToken);
+            await using (var fired = new SndbCommand("""
+                SELECT SCHED_TIME, OCCURRENCE_TIME, RETRY_ATTEMPT FROM QRTZ_FIRED_TRIGGERS WHERE ENTRY_ID = 'legacy'
+                """, reopened))
+            await using (var previous = await fired.ExecuteReaderAsync(cancellationToken))
+            {
+                Assert.True(await previous.ReadAsync(cancellationToken));
+                Assert.Equal(1797796970160L, previous.GetInt64(0));
+                Assert.True(previous.IsDBNull(1));
+                Assert.True(previous.IsDBNull(2));
+                Assert.False(await previous.ReadAsync(cancellationToken));
+            }
             await using var select = new SndbCommand("""
                 SELECT SCHED_NAME, TRIGGER_GROUP, PAUSE_REASON, PAUSED_BY, PAUSED_AT
                 FROM QRTZ_PAUSED_TRIGGER_GRPS

@@ -1,3 +1,9 @@
+## 2026-12-22（Asia/Shanghai）main 分支合并及 194 镜像准备
+
+- Quartz 4.9.2 验证发现旧初始化器缺两列，补齐触发记录的 OCCURRENCE_TIME 和 RETRY_ATTEMPT。Release 通过 CAP 42 项、Quartz 4 项（含嵌入和远端重启、旧记录重复初始化）、Core 定向 139 项（SonnetMQ、回执、快照及检查点过滤）。测试进程已退出，未运行全量测试。生产应用仍使用自己锁定的调度依赖，本次不对现场执行 Quartz 4 迁移。
+- 基于 `0becc254` 汇总 GitHub 的 11 个 Dependabot 分支。相邻包版本逐行合并，EF Core 已是目标版本。两个本地开发分支已包含在 main，独立 `parity-results` 不参与代码合并，保留现有引用。
+- 本轮授权合并推送、构建 IoTSharp 与 SonnetDB 镜像并升级 194。该提交记录源码候选，后续以镜像摘要、停写备份、恢复和原消费组位点回读为准。镜像与现场结果在此时为 NOT_RUN。不得复用上一次历史规则处置覆盖文件。
+
 ## 2026-12-20（Asia/Shanghai）KvSortedSnapshot 内部测试
 
 - 新增 `tests/SonnetDB.Core.Tests/Kv/KvSortedSnapshotTests.cs`，覆盖有序发布/重开、重复和乱序 key 拒绝、行数与输入校验、取消和失败清理。定向 xUnit 在 `net10.0` 通过 3/3。本轮未运行数据库、Server、NativeAOT 或全量测试。测试文件等待本轮提交门禁处理。

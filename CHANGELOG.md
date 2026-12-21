@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+- SonnetDB.Quartz 在新表和已有触发记录表补齐 Quartz 4.9 所需的可空执行时间和重试次数字段。旧记录保留原调度时间。
+- 更新 CAP 10.1.0、Quartz 4.9.2、MCP 2.4.1、SkiaSharp 4.159.0、System.IO.Hashing 与 System.Numerics.Tensors 10.0.16，更新测试工具和 CodeQL。EF Core 保持 .NET 10 使用 10.0.16、.NET 11 使用 11.0.0。
+
 - Add internal `KvSortedSnapshot` regression coverage for ordered publication, reopen/readback, duplicate or unsorted input rejection, row-count validation, cancellation, invalid names, and failed-build cleanup. Keep this engine test in SonnetDB rather than duplicating it in downstream consumers.
 
 - 恢复 WAL 检查点时沿已提交的多代替换链验证现存段或显式淘汰记录。清单修剪保留当前检查点与残存旧段仍需的中间记录。非法倒序替换在清理旧文件前拒绝开库。没有降低检查点或段文件的校验要求。
