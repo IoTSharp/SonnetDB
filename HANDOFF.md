@@ -9103,4 +9103,3 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 使用两仓提交构建并推送固定镜像。SonnetDB 摘要为 `sha256:cac29a21e195b6b7456a67ff57fe81104e3bbafcc868c0864586791cf4e01e96`，IoTSharp 摘要为 `sha256:8af9524dba70b9da2dc5a57769d526ee80a989b3eed391654f4bebcb83e5d6e3`。本地构建通过，保留已有依赖和分析器警告。
 - `.194` 升级前已备份 Compose、SonnetDB 配置、维护文件和运行摘要到 `releases/codex-194-64fc7688-06398516/`。新 SonnetDB 在现有 SDBR3 数据目录上启动后无法通过 `healthz`，反复停在数据库 `catalog-publications` 打开阶段。IoTSharp 保持旧容器 healthy。已恢复升级前 Compose 和两个旧镜像，最终两容器均为 healthy。新镜像和失败回执保留，未删除现场数据、账本或恢复缓存。
 - 本次未把新版本作为生产完成证据。下一步需要在隔离副本上验证 `64fc7688` 对现有 SDBR3 目录的打开和回执兼容性，再决定是否重新切换。
-
