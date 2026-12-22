@@ -23,6 +23,8 @@ public sealed partial class SonnetMqStore : IDisposable
     private const byte RecordTypeTombstone = 3;
     private const byte RecordTypeNack = 4;
     private const byte RecordTypeOffsetReset = 5;
+    // v2 日志头不变。只有显式启用可靠组后才使用此控制记录，旧引擎遇未知类型拒绝打开。
+    private const byte RecordTypeReliableAck = 6;
     private const int HeaderSize = 36;
     private const int MaxNameBytes = 512;
     private const int MaxHeadersBytes = 64 * 1024;
@@ -92,6 +94,7 @@ public sealed partial class SonnetMqStore : IDisposable
 
             store.Replay(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
+            store.ValidateReliableConsumers(cancellationToken);
             store.SeekWritableSegmentsToEnd();
             store.TrimRetention();
             store.StartRetentionWorkerIfNeeded();
@@ -448,6 +451,7 @@ public sealed partial class SonnetMqStore : IDisposable
             var state = GetOrCreateTopic(topic);
             lock (state.SyncRoot)
             {
+                RequireOrdinaryGroup(state, consumerGroup);
                 long acknowledgedNext = offset >= state.NextOffset ? state.NextOffset : offset + 1;
                 long next = Math.Max(acknowledgedNext, state.GetConsumerOffset(consumerGroup));
                 WriteRecord(state, RecordTypeAck, topicBytes, consumerBytes, ReadOnlySpan<byte>.Empty, next, DateTimeOffset.UtcNow.UtcTicks);
@@ -491,6 +495,7 @@ public sealed partial class SonnetMqStore : IDisposable
             var state = GetOrCreateTopic(topic);
             lock (state.SyncRoot)
             {
+                RequireOrdinaryGroup(state, consumerGroup);
                 long next = state.GetConsumerOffset(consumerGroup);
                 if (offset != next)
                     throw new ArgumentException($"只能拒绝消费者组当前 offset {next}，收到 {offset}。", nameof(offset));
@@ -583,6 +588,7 @@ public sealed partial class SonnetMqStore : IDisposable
             var state = GetOrCreateTopic(topic);
             lock (state.SyncRoot)
             {
+                RequireOrdinaryGroup(state, consumerGroup);
                 long target = mode switch
                 {
                     SonnetMqOffsetResetMode.Earliest => state.TrimmedBeforeOffset,
@@ -629,6 +635,8 @@ public sealed partial class SonnetMqStore : IDisposable
             lock (state.SyncRoot)
             {
                 long cutoff = Math.Min(beforeOffset, state.NextOffset);
+                if (cutoff > ReliableRetentionLimit(state))
+                    throw new ArgumentException("mq_reliable_consumer_required: 不能裁剪可靠消费组未确认的消息。", nameof(beforeOffset));
                 if (cutoff <= state.TrimmedBeforeOffset)
                     return state.TrimmedBeforeOffset;
 
@@ -797,6 +805,8 @@ public sealed partial class SonnetMqStore : IDisposable
             }
             if (ownsClose)
             {
+                try { CloseInbox(); }
+                catch (Exception failure) { (failures ??= []).Add(failure); }
                 try { _retentionCts?.Dispose(); }
                 catch (Exception failure) { (failures ??= []).Add(failure); }
                 foreach (var state in _topics.Values)
@@ -1054,9 +1064,16 @@ public sealed partial class SonnetMqStore : IDisposable
     /// <summary>原始记录与摘要共用控制事件处理，保留跨段的投递次数、组位点和裁剪语义。</summary>
     private void ApplyControl(TopicState state, byte type, long offsetOrNext, ReadOnlySpan<byte> meta, ReadOnlySpan<byte> payload)
     {
-        if (type == RecordTypeAck)
+        if (type != RecordTypeReliableAck && !meta.IsEmpty && meta[0] == ReliableMetaTag)
+            throw new InvalidDataException("SonnetMQ 可靠消费控制记录类型损坏。");
+        if (type == RecordTypeReliableAck)
+        {
+            RestoreReliableConsumer(state, offsetOrNext, meta, payload);
+        }
+        else if (type == RecordTypeAck)
         {
             string consumerGroup = Encoding.UTF8.GetString(meta);
+            ValidateOrdinaryControl(state, consumerGroup);
             state.SetConsumerOffset(consumerGroup, Math.Min(offsetOrNext, state.NextOffset));
             long deadLetteredOffset = offsetOrNext - 1;
             if (_options.MaxDeliveryAttempts > 0
@@ -1068,6 +1085,7 @@ public sealed partial class SonnetMqStore : IDisposable
         else if (type == RecordTypeNack)
         {
             string consumerGroup = Encoding.UTF8.GetString(meta);
+            ValidateOrdinaryControl(state, consumerGroup);
             state.IncrementDeliveryAttempt(consumerGroup, offsetOrNext, Encoding.UTF8.GetString(payload));
         }
         else if (type == RecordTypeOffsetReset)
@@ -1075,6 +1093,7 @@ public sealed partial class SonnetMqStore : IDisposable
             if (meta.Length < 1 + sizeof(long))
                 throw new InvalidDataException("SonnetMQ offset reset record metadata is truncated.");
             string consumerGroup = Encoding.UTF8.GetString(meta[(1 + sizeof(long))..]);
+            ValidateOrdinaryControl(state, consumerGroup);
             state.ResetConsumerOffset(consumerGroup, Math.Min(offsetOrNext, state.NextOffset));
             state.ClearDeliveryAttempts(consumerGroup, offsetOrNext);
         }
@@ -1158,8 +1177,9 @@ public sealed partial class SonnetMqStore : IDisposable
         bool flush = true,
         bool allowRoll = true)
     {
+        CheckReliableWriteHealth(state);
         FileStream stream = allowRoll
-            ? GetWritableStream(state, HeaderSize + topic.Length + meta.Length + payload.Length)
+            ? GetWritableStream(state, HeaderSize + topic.Length + meta.Length + payload.Length, type == RecordTypeReliableAck)
             : state.Writer ?? throw new InvalidOperationException("消费位点检查点缺少活动段。");
         // 单文件模式无 per-topic 段边界、不可冷读：SegmentBaseOffset=-1 哨兵（Append 据此跳过位置索引并钉住常驻）。
         long segmentBaseOffset = _options.OpenMode == SonnetMqOpenMode.SingleFile ? -1 : state.Segments[^1].BaseOffset;
@@ -1199,7 +1219,7 @@ public sealed partial class SonnetMqStore : IDisposable
         return new RecordLocation(segmentBaseOffset, position);
     }
 
-    private FileStream GetWritableStream(TopicState state, long recordBytes)
+    private FileStream GetWritableStream(TopicState state, long recordBytes, bool reliableControl)
     {
         if (_options.OpenMode == SonnetMqOpenMode.SingleFile)
             return _singleFileStream ?? throw new InvalidOperationException("Single-file stream is not open.");
@@ -1210,7 +1230,7 @@ public sealed partial class SonnetMqStore : IDisposable
             // 组提交下滚段前先把旧段刷到所配置持久层：Dispose 仅 OS-flush 缓冲，不 fsync。
             // 若不在此 fsync，SyncOnPublish 时旧段里延迟刷盘的记录可能被后续「刷新段」的 leader
             // 误判为已持久（FlushedSeq 覆盖），实则只在 OS 页缓存 → 掉电丢失（比照旧逐条内联 fsync 语义）。
-            if (_options.SyncOnPublish)
+            if (_options.SyncOnPublish || reliableControl || state.ReliableOffsets.Count != 0)
                 state.Writer.Flush(flushToDisk: true);
             state.Writer.Dispose();
             state.Writer = null;
@@ -1650,6 +1670,8 @@ public sealed partial class SonnetMqStore : IDisposable
             }
         }
 
+        // 容量和时间保留不能覆盖可靠组尚未提交的队首。
+        cutoff = Math.Min(cutoff, ReliableRetentionLimit(state));
         if (cutoff > state.TrimmedBeforeOffset)
         {
             byte[] topicBytes = EncodeName(state.Topic, nameof(state.Topic));
@@ -1725,12 +1747,17 @@ public sealed partial class SonnetMqStore : IDisposable
             || state.Segments[1].BaseOffset > state.TrimmedBeforeOffset)
             return;
 
-        // 旧段可能包含某个静默组唯一的注册/确认记录。以原有 ACK 布局把当前位点
+        // 旧段可能包含某个静默组唯一的注册/确认记录。以各组原有记录类型把当前位点
         // 追加到保留段，并在删段前完成同步。中途打断时旧段仍可用于重放。
         byte[] topic = EncodeName(state.Topic, nameof(state.Topic));
         // 保持与 tombstone 在同一段，避免记录组位点时再次滚段并回收刚写入的 tombstone。
         foreach (var pair in state.ConsumerOffsets)
         {
+            if (state.ReliableOffsets.ContainsKey(pair.Key))
+            {
+                WriteReliableControl(state, pair.Key, pair.Value, checkpoint: true);
+                continue;
+            }
             WriteRecordAt(state, RecordTypeAck, topic, EncodeName(pair.Key, nameof(state.ConsumerOffsets)),
                 ReadOnlySpan<byte>.Empty, pair.Value, DateTimeOffset.UtcNow.UtcTicks, flush: false, allowRoll: false);
         }
@@ -2166,6 +2193,9 @@ public sealed partial class SonnetMqStore : IDisposable
         public StoredMessage GetHotMessage(int index) => _messages[_messageHead + index]!;
 
         public Dictionary<string, long> ConsumerOffsets { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, long> ReliableOffsets { get; } = new(StringComparer.Ordinal);
+        public bool ReliableWriteFailed { get; set; }
+        public FileStream? LastReliableSyncWriter { get; set; }
 
         private readonly Dictionary<string, long> _messageIds = new(StringComparer.Ordinal);
         private readonly Queue<(string MessageId, long Offset)> _messageIdOrder = new();

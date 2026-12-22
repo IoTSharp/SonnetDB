@@ -33,6 +33,7 @@ public sealed partial class SonnetMqStore
         try
         {
             EnsureNotDisposed();
+            CloseInbox();
             Directory.CreateDirectory(staging);
             TopicState[] states = _topics.Values.OrderBy(static state => state.Topic, StringComparer.Ordinal).ToArray();
             var lockedStates = new List<TopicState>(states.Length);

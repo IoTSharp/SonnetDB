@@ -1,6 +1,7 @@
 ﻿using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.AspNetCore;
 using SonnetDB.Auth;
@@ -8,6 +9,7 @@ using SonnetDB.Configuration;
 using SonnetDB.Contracts;
 using SonnetDB.Copilot;
 using SonnetDB.Engine;
+using SonnetDB.Exceptions;
 using SonnetDB.Hosting;
 using SonnetDB.Json;
 using SonnetDB.Kv;
@@ -22,6 +24,89 @@ internal static partial class SonnetDbEndpoints
     {
         var registry = app.Services.GetRequiredService<TsdbRegistry>();
         var grants = app.Services.GetRequiredService<GrantsStore>();
+
+        app.MapPost("/v1/db/{db}/mq/{topic}/inbox", async (HttpContext ctx, string db, string topic) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (!await TryResolveMqAsync(ctx, registry, grants, db, topic, DatabasePermission.Write).ConfigureAwait(false))
+                return;
+
+            // 与持久层活动窗口的上限一致，分块传输也受限，部署端更小的请求限制优先。
+            const int maxBytes = 16 * 1024 * 1024;
+            if (ctx.Request.ContentLength > maxBytes)
+            {
+                await WriteSimpleErrorAsync(ctx, 413, "request_too_large", "收件箱请求超过大小限制。").ConfigureAwait(false);
+                return;
+            }
+            if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+                limit.MaxRequestBodySize = Math.Min(limit.MaxRequestBodySize ?? maxBytes, maxBytes);
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            SonnetMqInboxResponse response;
+            try
+            {
+                var request = await JsonSerializer.DeserializeAsync(ctx.Request.Body,
+                    ServerJsonContext.Default.SonnetMqInboxRequest, deadline.Token).ConfigureAwait(false);
+                if (request is null || string.IsNullOrWhiteSpace(request.ConsumerGroup) || string.IsNullOrWhiteSpace(request.Action)
+                    || request.Sources?.Any(static source => source?.Identity is null) == true
+                    || request.Decisions?.Any(static decision => decision?.Fingerprint is null || decision.Status is null) == true)
+                    throw new JsonException();
+
+                // 启用保护会改变同组所有旧消费者的确认行为，普通写权限不能执行。
+                if (string.Equals(request.Action.Trim(), "enable", StringComparison.OrdinalIgnoreCase)
+                    && !await TryResolveMqAsync(ctx, registry, grants, db, topic, DatabasePermission.Admin).ConfigureAwait(false))
+                    return;
+
+                var store = app.Services.GetRequiredService<SonnetMqStore>();
+                response = store.ProcessInbox(QualifyMqTopic(db, topic), request, ResolveReceipts, deadline.Token);
+                if (request.Action != "read" && response.Batches.Length != 0)
+                    response = response with { Batches = [] };
+
+                Tsdb ResolveReceipts(string name)
+                {
+                    if (!TsdbRegistry.IsValidName(name))
+                        throw new ArgumentException("回执库名无效。", nameof(name));
+                    var permission = DatabaseAccessEvaluator.GetEffectivePermission(ctx, grants, name);
+                    if (!DatabaseAccessEvaluator.HasPermission(permission, DatabasePermission.Write))
+                        throw new ControlPlaneAccessDeniedException("回执库需要写权限。");
+                    if (!registry.TryGet(name, out var target))
+                        throw new InvalidOperationException("回执库不可用。");
+                    return target;
+                }
+            }
+            catch (ControlPlaneAccessDeniedException)
+            {
+                await WriteSimpleErrorAsync(ctx, 403, "forbidden", "无权访问绑定的回执库。").ConfigureAwait(false);
+                return;
+            }
+            catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            {
+                await WriteSimpleErrorAsync(ctx, 413, "request_too_large", "收件箱请求超过大小限制。").ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or BadHttpRequestException)
+            {
+                await WriteSimpleErrorAsync(ctx, 400, "bad_request", "收件箱请求格式或参数无效。").ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+            {
+                await WriteSimpleErrorAsync(ctx, 409, "mq_inbox_conflict", "收件箱状态冲突，请核对消费组和原请求。").ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (!ctx.RequestAborted.IsCancellationRequested)
+            {
+                await WriteSimpleErrorAsync(ctx, 504, "mq_timeout", "收件箱操作超时，请先核对处理状态。").ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                await WriteSimpleErrorAsync(ctx, 503, "mq_unavailable", "收件箱暂不可用，请先核对处理状态。").ConfigureAwait(false);
+                return;
+            }
+            await Results.Json(response, ServerJsonContext.Default.SonnetMqInboxResponse).ExecuteAsync(ctx).ConfigureAwait(false);
+        });
 
         app.MapPost("/v1/db/{db}/mq/{topic}/publish-receipt", async (HttpContext ctx, string db, string topic) =>
         {

@@ -185,13 +185,15 @@ public sealed partial class SonnetMqStore
             }
             else
             {
-                if (type is < RecordTypeAck or > RecordTypeOffsetReset || data.Length < 8)
+                if (type is < RecordTypeAck or > RecordTypeReliableAck || data.Length < 8)
                     return false;
                 int meta = BinaryPrimitives.ReadInt32LittleEndian(data);
                 int payload = BinaryPrimitives.ReadInt32LittleEndian(data[4..]);
                 data = data[8..];
                 if (meta is < 0 or > MaxHeadersBytes || payload is < 0 or > MaxPayloadBytes || meta + payload > data.Length
-                    || (type == RecordTypeOffsetReset && meta < 1 + sizeof(long)))
+                    || (type == RecordTypeOffsetReset && meta < 1 + sizeof(long))
+                    || (type == RecordTypeReliableAck && (meta < 2 || meta > MaxNameBytes + 1
+                        || data[0] != ReliableMetaTag || payload != SHA256.HashSizeInBytes)))
                     return false;
                 if (type == RecordTypeTombstone)
                     trimmed = Math.Max(trimmed, offset);

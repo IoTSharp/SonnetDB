@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+- SonnetMQ 新增[原生收件箱与受保护消费组](docs/sonnetmq-inbox.md)。目录模式可由管理员绑定同实例逐点回执库，验证来源、业务完成和连续确认。启用后写入旧版不能识别的 type 6 控制记录，恢复时须同时保留 MQ 私有收件箱和业务库。普通组沿用原协议。
+
 - SonnetDB.Quartz 在新表和已有触发记录表补齐 Quartz 4.9 所需的可空执行时间和重试次数字段。旧记录保留原调度时间。
 - 更新 CAP 10.1.0、Quartz 4.9.2、MCP 2.4.1、SkiaSharp 4.159.0、System.IO.Hashing 与 System.Numerics.Tensors 10.0.16，更新测试工具和 CodeQL。EF Core 保持 .NET 10 使用 10.0.16、.NET 11 使用 11.0.0。
 

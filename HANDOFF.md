@@ -1,3 +1,10 @@
+## 2026-12-22（Asia/Shanghai）原生 SonnetMQ 消费组与 194 实际切换
+
+- main 基线 `005acd08`，配套 IoTSharp master 基线 `6bd40b36`，本轮候选由工作区构建，未提交、推送 Git 或发布 NuGet。变更含受保护组控制记录、Core 私有收件箱、快照协调、逐点回执绑定、REST、源生成及测试。见 [协议与恢复边界](docs/sonnetmq-inbox.md)。
+- Release 定向验证通过 Core SonnetMQ 120 项、服务端权限及绑定 2 项、IoTSharp 真实服务合同 4 项。应用相关回归 257 项通过，7 项跳过。未执行全量、NativeAOT、断电、固定硬件或长期压力验证。首次真实回环编译超时后接续成功。
+- 194 运行的 SonnetDB 内网镜像 `sha256:08eb3dda4723513d85c21c931589106af0709d989563e0e746e9db3382a74d60`，复用已部署基底及依赖，更新 Server 与 Core。恢复 2,628 个队列段。原组在 2,107,635,335 处切换，消息库 events 绑定 telemetry，旧账本独立归档 250 页。核对一个已确认批次的 640 条实际物理数据全部匹配。处理异常要保留原组和证据，严禁将旧程序单独指向写过 type 6 的目录。
+- 现场保全目录 `releases/inbox-01a299bd`，依赖 `releases/catchup-20261222-01a298ca` 及其历史归档。后续关注拒绝点、业务 started、磁盘和净消化速度。完整恢复演练、外部动作下游去重与长期积压清空尚未验收。测试进程已退出，未留下本轮独占服务。IoTSharp 工具的专有临时编译缓存因系统策略拒绝清理而保留。
+
 ## 2026-12-22（Asia/Shanghai）main 分支合并及 194 镜像准备
 
 - Quartz 4.9.2 验证发现旧初始化器缺两列，补齐触发记录的 OCCURRENCE_TIME 和 RETRY_ATTEMPT。Release 通过 CAP 42 项、Quartz 4 项（含嵌入和远端重启、旧记录重复初始化）、Core 定向 139 项（SonnetMQ、回执、快照及检查点过滤）。测试进程已退出，未运行全量测试。生产应用仍使用自己锁定的调度依赖，本次不对现场执行 Quartz 4 迁移。

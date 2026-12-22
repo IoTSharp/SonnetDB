@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
@@ -11,6 +12,8 @@ using SonnetDB.Data;
 using SonnetDB.Data.Documents;
 using SonnetDB.Data.Kv;
 using SonnetDB.Data.Mq;
+using SonnetDB.Json;
+using SonnetMQ;
 using Xunit;
 
 namespace SonnetDB.Tests;
@@ -40,7 +43,12 @@ public sealed class FrameTransportParityTests : IAsyncLifetime
             DataRoot = _dataRoot,
             AutoLoadExistingDatabases = true,
             AllowAnonymousProbes = true,
-            Tokens = new Dictionary<string, string> { [_adminToken] = ServerRoles.Admin, ["reader-mq"] = ServerRoles.ReadOnly },
+            Tokens = new Dictionary<string, string>
+            {
+                [_adminToken] = ServerRoles.Admin,
+                ["reader-mq"] = ServerRoles.ReadOnly,
+                ["writer-mq"] = ServerRoles.ReadWrite,
+            },
             MqSyncOnPublish = true,
             MqMaxDeliveryAttempts = 2,
             MqMessageIdDeduplicationWindow = 16,
@@ -116,6 +124,177 @@ public sealed class FrameTransportParityTests : IAsyncLifetime
         await Query(_adminToken, new string(' ', 2049), HttpStatusCode.RequestEntityTooLarge);
         await Query(_adminToken, """{"messageId":"x"}""", HttpStatusCode.OK);
         Assert.DoesNotContain(store.ListTopicStats(), x => x.Topic == _dbName + ".unseen");
+    }
+
+    /// <summary>验证收件箱的权限与逐项处理证据。原 REST 和二进制帧确认都不能跳过受保护组的未决消息。</summary>
+    [Fact]
+    public async Task Mq_Inbox_EnforcesPermissionsAndCompletionAcrossTransports()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        const string topic = "inbox-orders";
+        const string group = "workers";
+        using var http = new HttpClient { BaseAddress = new Uri(_baseUrl) };
+        using var rest = new SndbMqClient(ExactTransportConnString("rest"));
+        using var frame = new SndbMqClient(ExactTransportConnString("frame-http2"));
+        Assert.Equal(0, await rest.EnsureConsumerGroupAsync(topic, group, token));
+        Assert.Equal(0, await rest.PublishAsync(topic, [7], cancellationToken: token));
+        Assert.Equal(1, await rest.PublishAsync(topic, [8], cancellationToken: token));
+
+        async Task<SonnetMqInboxResponse> SendAsync(SonnetMqInboxRequest request, string credential = "writer-mq",
+            HttpStatusCode expected = HttpStatusCode.OK)
+        {
+            using var post = new HttpRequestMessage(HttpMethod.Post, $"/v1/db/{_dbName}/mq/{topic}/inbox")
+            {
+                Content = JsonContent.Create(request, ServerJsonContext.Default.SonnetMqInboxRequest),
+            };
+            post.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+            using var response = await http.SendAsync(post, token);
+            Assert.Equal(expected, response.StatusCode);
+            if (expected != HttpStatusCode.OK)
+            {
+                Assert.DoesNotContain("private-identity", await response.Content.ReadAsStringAsync(token));
+                return new SonnetMqInboxResponse();
+            }
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var reply = await response.Content.ReadFromJsonAsync(ServerJsonContext.Default.SonnetMqInboxResponse, token);
+            Assert.NotNull(reply);
+            if (request.Action != "read")
+                Assert.Empty(reply.Batches);
+            return reply;
+        }
+
+        var read = new SonnetMqInboxRequest { Action = "read", ConsumerGroup = group };
+        var enable = read with { Action = "enable", Offset = 0 };
+        var ack = read with { Action = "ack", Offset = 1 };
+        await SendAsync(read, "reader-mq", HttpStatusCode.Forbidden);
+        await SendAsync(enable, expected: HttpStatusCode.Forbidden);
+        await SendAsync(read with { Sources = [null!] }, expected: HttpStatusCode.BadRequest);
+        await SendAsync(enable with { Offset = 1 }, _adminToken, HttpStatusCode.Conflict);
+        Assert.Equal(0, (await SendAsync(enable, _adminToken)).NextOffset);
+        await Assert.ThrowsAsync<SndbServerException>(() => rest.AckAsync(topic, group, 1, token));
+        await Assert.ThrowsAsync<SndbServerException>(() => frame.AckAsync(topic, group, 1, token));
+        Assert.Equal(0, await rest.EnsureConsumerGroupAsync(topic, "other", token));
+        Assert.Equal(1, await frame.AckAsync(topic, "other", 0, token));
+        Assert.Equal(0, (await rest.GetStatsAsync(topic, token)).ConsumerOffsets[group]);
+
+        var register = read with
+        {
+            Action = "register",
+            BatchId = Guid.NewGuid(),
+            Payload = [1, 2, 3],
+            Sources =
+            [
+                new SonnetMqInboxSource { Offset = 0, Identity = "private-identity-0" },
+                new SonnetMqInboxSource { Offset = 1, Identity = "private-identity-1" },
+            ],
+        };
+        await SendAsync(register with { Sources = [register.Sources[0] with { Offset = 2 }] },
+            expected: HttpStatusCode.Conflict);
+        await SendAsync(register);
+        var batch = Assert.Single((await SendAsync(read)).Batches);
+        Assert.Equal(register.BatchId, batch.BatchId);
+        Assert.Equal(register.Payload, batch.Payload);
+        Assert.Equal(register.Sources, batch.Sources);
+        await SendAsync(read with { Action = "result", BatchId = batch.BatchId, Results = [1, 1] });
+        var skipped = new SonnetMqInboxDecision { Offset = 0, Status = "skipped", Fingerprint = new string('A', 64) };
+        var started = new SonnetMqInboxDecision
+        {
+            Offset = 1,
+            Status = "started",
+            ClaimId = Guid.NewGuid(),
+            Fingerprint = new string('B', 64),
+        };
+        await SendAsync(read with { Action = "decide", Decisions = [skipped] });
+        Assert.True((await SendAsync(read with { Action = "decide", Decisions = [started] })).Acquired);
+        await SendAsync(read with
+        {
+            Action = "decide",
+            Decisions = [started with { Status = "completed", ClaimId = Guid.NewGuid() }],
+        }, expected: HttpStatusCode.Conflict);
+        await SendAsync(ack, expected: HttpStatusCode.Conflict);
+        Assert.Equal(0, (await rest.GetStatsAsync(topic, token)).ConsumerOffsets[group]);
+        await SendAsync(read with { Action = "decide", Decisions = [started with { Status = "completed" }] });
+        await SendAsync(ack with { Action = "verify" });
+        Assert.Equal(2, (await SendAsync(ack)).NextOffset);
+        Assert.Equal(2, (await rest.GetStatsAsync(topic, token)).ConsumerOffsets[group]);
+        var completed = await SendAsync(read);
+        Assert.Empty(completed.Batches);
+        Assert.False(string.IsNullOrWhiteSpace(completed.LastProof));
+    }
+
+    /// <summary>绑定到另一数据库后，不接受缺失、跨库或伪造的回执，并在确认前复查是否发生冲突。</summary>
+    [Fact]
+    public async Task Mq_Inbox_BoundDatabaseRejectsForgedReceiptResults()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        const string topic = "bound-receipts";
+        const string group = "workers";
+        const string target = "receipt_target";
+        using var http = new HttpClient { BaseAddress = new Uri(_baseUrl) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _adminToken);
+        using var create = await http.PostAsync("/v1/db",
+            new StringContent("""{"name":"receipt_target"}""", Encoding.UTF8, "application/json"), token);
+        create.EnsureSuccessStatusCode();
+        using var mq = new SndbMqClient(ExactTransportConnString("rest"));
+        Assert.Equal(0, await mq.EnsureConsumerGroupAsync(topic, group, token));
+        Assert.Equal(0, await mq.PublishAsync(topic, [1], cancellationToken: token));
+
+        async Task<SonnetMqInboxResponse> SendAsync(SonnetMqInboxRequest request, HttpStatusCode expected = HttpStatusCode.OK)
+        {
+            using var content = JsonContent.Create(request, ServerJsonContext.Default.SonnetMqInboxRequest);
+            using var response = await http.PostAsync($"/v1/db/{_dbName}/mq/{topic}/inbox", content, token);
+            Assert.Equal(expected, response.StatusCode);
+            if (expected != HttpStatusCode.OK)
+                return new SonnetMqInboxResponse();
+            return Assert.IsType<SonnetMqInboxResponse>(
+                await response.Content.ReadFromJsonAsync(ServerJsonContext.Default.SonnetMqInboxResponse, token));
+        }
+
+        var read = new SonnetMqInboxRequest { Action = "read", ConsumerGroup = group };
+        var enable = read with { Action = "enable", ReceiptDatabase = target };
+        await SendAsync(enable);
+        await SendAsync(enable with { ReceiptDatabase = _dbName }, HttpStatusCode.Conflict);
+        await SendAsync(enable with { ReceiptDatabase = "" }, HttpStatusCode.Conflict);
+        Assert.Equal(target, (await SendAsync(read)).ReceiptDatabase);
+        using var minimal = await http.PostAsync($"/v1/db/{_dbName}/mq/{topic}/inbox",
+            new StringContent("""{"action":"read","consumerGroup":"workers"}""", Encoding.UTF8, "application/json"), token);
+        minimal.EnsureSuccessStatusCode();
+
+        const string body = """
+            {"precision":"ms","points":[{"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":1.5}}]}
+            """;
+        var id = Guid.NewGuid();
+        await SendAsync(read with
+        {
+            Action = "register",
+            BatchId = id,
+            Payload = Encoding.UTF8.GetBytes(body),
+            Sources = [new SonnetMqInboxSource { Offset = 0, Identity = "cpu-0" }],
+        });
+        var result = read with { Action = "result", BatchId = id, Results = [1] };
+        await SendAsync(result with { Results = [0] });
+        await SendAsync(result, HttpStatusCode.Conflict);
+        using var wrongDb = await http.PostAsync($"/v1/db/{_dbName}/points/receipts/{id:D}",
+            new StringContent(body, Encoding.UTF8, "application/json"), token);
+        wrongDb.EnsureSuccessStatusCode();
+        await SendAsync(result, HttpStatusCode.Conflict);
+        var path = $"/v1/db/{target}/points/receipts/{id:D}";
+        using var saved = await http.PostAsync(path, new StringContent(body, Encoding.UTF8, "application/json"), token);
+        saved.EnsureSuccessStatusCode();
+        await SendAsync(result with { Results = [2] }, HttpStatusCode.Conflict);
+        await SendAsync(result);
+        await SendAsync(read with
+        {
+            Action = "decide",
+            Decisions = [new SonnetMqInboxDecision { Offset = 0, Status = "skipped", Fingerprint = "ok" }],
+        });
+        await SendAsync(read with { Action = "verify", Offset = 0 });
+        using var conflict = await http.PostAsync(path, new StringContent(body + " ", Encoding.UTF8, "application/json"), token);
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        await SendAsync(read with { Action = "ack", Offset = 0 }, HttpStatusCode.Conflict);
+        Assert.Equal(0, (await mq.GetStatsAsync(topic, token)).ConsumerOffsets[group]);
     }
 
     /// <summary>已发布和新消息混批时，重复位点合法。结果未知时可按 ID 查询原始正文摘要。</summary>
