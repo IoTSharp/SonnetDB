@@ -627,7 +627,8 @@ internal static partial class TableSqlExecutor
     {
         ValidateConflictTarget(schema, clause.TargetColumns);
         var store = tsdb.Tables.Open(schema.ObjectName);
-        var visibleRows = store.Scan().ToList();
+        var primary = LoadPrimaryConflicts(store, schema, clause, valuesRows, []);
+        List<TableRow> visibleRows = primary is null ? store.Scan().ToList() : [];
         var assignments = clause.Action == SqlOnConflictAction.DoUpdate
             ? BindConflictAssignments(clause, schema)
             : [];
@@ -642,7 +643,9 @@ internal static partial class TableSqlExecutor
         foreach (var values in valuesRows)
         {
             SqlExecutor.ThrowIfCancellationRequested();
-            var conflict = FindConflictRow(schema, clause.TargetColumns, values, visibleRows);
+            var conflict = primary is null
+                ? FindConflictRow(schema, clause.TargetColumns, values, visibleRows)
+                : primary.Find(values);
             if (conflict is null)
             {
                 if (seenDoUpdatePrimaryKeys is not null)
@@ -655,9 +658,11 @@ internal static partial class TableSqlExecutor
                 SqlRowRetentionBudget.RetainForExecution(values);
                 var insertedValues = values.ToArray();
                 mutations.Add(new TableRowMutation(PrimaryKeyValues: null, insertedValues));
-                visibleRows.Add(new TableRow(
-                    insertedValues,
-                    TableKeyCodec.EncodePrimaryKey(schema, insertedValues)));
+                var insertedRow = new TableRow(insertedValues, TableKeyCodec.EncodePrimaryKey(schema, insertedValues));
+                if (primary is null)
+                    visibleRows.Add(insertedRow);
+                else
+                    primary.Set(values, insertedRow);
                 returningRows.Add(insertedValues);
                 continue;
             }
@@ -695,8 +700,11 @@ internal static partial class TableSqlExecutor
             {
                 ExpectedRowState = TableRowCodec.Encode(schema, conflict.Values),
             });
-            int conflictIndex = visibleRows.IndexOf(conflict);
-            visibleRows[conflictIndex] = new TableRow(updatedValues, conflict.PrimaryKey);
+            var updatedRow = new TableRow(updatedValues, conflict.PrimaryKey);
+            if (primary is null)
+                visibleRows[visibleRows.IndexOf(conflict)] = updatedRow;
+            else
+                primary.Set(values, updatedRow);
             returningRows.Add(updatedValues);
         }
 
@@ -1274,11 +1282,18 @@ internal static partial class TableSqlExecutor
         var store = tsdb is null ? null : tsdb.Tables.Open(schema.ObjectName);
         if (schema.PrimaryKey.Count == 0 && store is not null)
             transaction.RecordAutoIncrementReservation(schema.Name, store.ReserveRowIdentityGeneration());
-        List<TableRow> visibleRows = statement.OnConflict is null
-            ? []
-            : transaction.TryGetBufferedMutations(schema, out var buffered)
-                ? ApplyMutationOverlay(schema, store!.Scan(), buffered).ToList()
-                : store!.Scan().ToList();
+        List<TableRow> visibleRows = [];
+        PrimaryConflictIndex? primary = null;
+        if (statement.OnConflict is { } conflictTarget)
+        {
+            bool hasBuffered = transaction.TryGetBufferedMutations(schema, out var buffered);
+            if (triggers is not { Count: > 0 })
+                primary = LoadPrimaryConflicts(store!, schema, conflictTarget, valuesRows, buffered);
+            if (primary is null)
+                visibleRows = hasBuffered
+                    ? ApplyMutationOverlay(schema, store!.Scan(), buffered).ToList()
+                    : store!.Scan().ToList();
+        }
         using var doSelectLease = statement.OnConflict is { } doSelectClause
             ? AcquireDoSelectLocks(tsdb!, store!, schema, doSelectClause, valuesRows, visibleRows, transaction)
             : null;
@@ -1293,7 +1308,9 @@ internal static partial class TableSqlExecutor
             SqlExecutor.ThrowIfCancellationRequested();
             TableRow? conflict = statement.OnConflict is null
                 ? null
-                : FindConflictRow(schema, statement.OnConflict.TargetColumns, values, visibleRows);
+                : primary is null
+                    ? FindConflictRow(schema, statement.OnConflict.TargetColumns, values, visibleRows)
+                    : primary.Find(values);
             if (conflict is null)
             {
                 if (seenDoUpdatePrimaryKeys is not null)
@@ -1314,9 +1331,11 @@ internal static partial class TableSqlExecutor
                 returningRows.Add(insertedValues);
                 if (statement.OnConflict is not null)
                 {
-                    visibleRows.Add(new TableRow(
-                        insertedValues,
-                        TableKeyCodec.EncodePrimaryKey(schema, insertedValues)));
+                    var insertedRow = new TableRow(insertedValues, TableKeyCodec.EncodePrimaryKey(schema, insertedValues));
+                    if (primary is null)
+                        visibleRows.Add(insertedRow);
+                    else
+                        primary.Set(values, insertedRow);
                 }
                 continue;
             }
@@ -1360,8 +1379,11 @@ internal static partial class TableSqlExecutor
             });
             rowChanges.Add(new TableRowChange(schema, conflict.Values, updatedValues));
             returningRows.Add(updatedValues);
-            int conflictIndex = visibleRows.IndexOf(conflict);
-            visibleRows[conflictIndex] = new TableRow(updatedValues, conflict.PrimaryKey);
+            var updatedRow = new TableRow(updatedValues, conflict.PrimaryKey);
+            if (primary is null)
+                visibleRows[visibleRows.IndexOf(conflict)] = updatedRow;
+            else
+                primary.Set(values, updatedRow);
         }
 
         // 整条 INSERT 的所有行都转换、校验成功后再写缓冲，避免后续行失败留下部分插入。

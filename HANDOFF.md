@@ -1,3 +1,9 @@
+## 2026-12-23（Asia/Shanghai）关系表主键条件批量写入
+
+- main 基线 `88ce2ca8`。复用既有 `INSERT ... ON CONFLICT (...) DO UPDATE ... WHERE` 与单快照主键 MultiGet。显式事务按主键叠加当前事务的变更，保持版本检查、原始输入顺序、条件和重复目标保护。复杂键、触发器等保留原冲突选择逻辑。见 [SQL 参考](docs/sql-reference.md)。无新协议、包依赖、落盘格式或数据迁移。
+- Release 定向测试通过 Core 200 项和远程事务、回执等 15 项。复合主键用例涵盖自动提交与显式事务，4 个候选中 3 个不同主键只产生 1 次批量读取和 3 次主键点查，全表扫描增量为零。该证据只验证访问路径，不能外推现场吞吐。首次新增测试误用事务重载，改为 ExecuteStatement 后通过。
+- 沿用上一轮 C 盘独立输出，测试进程已回收。尚未做全量测试、发布、生产切换或现场性能验收。发布负责人确认程序集对照结束前保留本次构建输出。
+
 ## 2026-12-23（Asia/Shanghai）可靠收件箱批量写入与可选增量格式
 
 - main 基线 `e5478a1a`。受保护组新增 `decide_ack`，显式开启 `SonnetDBServer:EnableMqInboxIngest` 后已绑定组可在 read 探测 `supportsIngest`。多人并行联调时保持原始组、位点、原报文和具体数据库回执一致。配置、角色、按原 UUID 对账及兼容边界见[可靠收件箱](docs/sonnetmq-inbox.md)。
