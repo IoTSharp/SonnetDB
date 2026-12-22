@@ -15,6 +15,7 @@ using SonnetDB.Engine;
 using SonnetDB.Hosting;
 using SonnetDB.Json;
 using SonnetDB.Query;
+using SonnetMQ;
 using Xunit;
 
 namespace SonnetDB.Tests;
@@ -52,6 +53,7 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
             AutoLoadExistingDatabases = true,
             AllowAnonymousProbes = true,
             MeasurementReceiptRetentionHours = 24,
+            EnableMqInboxIngest = true,
             MaxMeasurementReceiptBatches = 10,
             MaxRealtimeReceiptRequestsPerDatabase = 2,
             MaxRealtimeReceiptBytesPerDatabase = 2 * 1024 * 1024,
@@ -94,6 +96,102 @@ public sealed class BulkIngestEndpointTests : IAsyncLifetime
         {
             try { Directory.Delete(_dataRoot, recursive: true); } catch { /* best-effort */ }
         }
+    }
+
+    /// <summary>合并摄取使用真实逐点回执与共同准入，拒绝错误目标、重复登记和提前推进。</summary>
+    [Fact]
+    public async Task Mq_Inbox_IngestSharesAdmissionAndPersistsPhysicalReceiptBeforeDecideAck()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        const string topic = "ingest";
+        const string group = "workers";
+        const string qualified = _dbName + "." + topic;
+        var store = _app!.Services.GetRequiredService<SonnetMqStore>();
+        store.EnsureConsumerGroup(qualified, group);
+        store.PublishMany(qualified, [new(new byte[] { 1 }), new(new byte[] { 2 })]);
+        using var admin = CreateClient(_adminToken);
+        using var writer = CreateClient(_readWriteToken);
+        using var reader = CreateClient(_readOnlyToken);
+        var read = new SonnetMqInboxRequest { Action = "read", ConsumerGroup = group };
+        Task<HttpResponseMessage> Post(HttpClient client, SonnetMqInboxRequest message)
+            => client.PostAsync($"/v1/db/{_dbName}/mq/{topic}/inbox",
+                JsonContent.Create(message, ServerJsonContext.Default.SonnetMqInboxRequest), token);
+        async Task<SonnetMqInboxResponse> Read()
+        {
+            using var response = await Post(writer, read);
+            response.EnsureSuccessStatusCode();
+            return Assert.IsType<SonnetMqInboxResponse>(await response.Content.ReadFromJsonAsync(
+                ServerJsonContext.Default.SonnetMqInboxResponse, token));
+        }
+        using var enabled = await Post(admin, read with { Action = "enable", ReceiptDatabase = _dbName });
+        enabled.EnsureSuccessStatusCode();
+        Assert.True((await Read()).SupportsIngest);
+        var switchFormat = read with { Action = "enable_incremental", ReceiptDatabase = _dbName };
+        using var forbidden = await Post(writer, switchFormat);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var incremental = await Post(admin, switchFormat);
+        incremental.EnsureSuccessStatusCode();
+        Assert.True((await Read()).Incremental);
+        var submit = read with
+        {
+            Action = "ingest",
+            ReceiptDatabase = _dbName,
+            BatchId = Guid.NewGuid(),
+            Sources = [new SonnetMqInboxSource { Offset = 0, Identity = "source-0" }],
+            Payload = """{"precision":"ms","points":[{"measurement":"cpu","t":10,"tags":{"host":"a"},"fields":{"value":1.5}}]}"""u8.ToArray()
+        };
+        using var denied = await Post(reader, submit);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var noTarget = await Post(writer, submit with { ReceiptDatabase = "" });
+        Assert.Equal(HttpStatusCode.BadRequest, noTarget.StatusCode);
+        using var noPrecision = await Post(writer, submit with { Payload = """{"points":[{"t":10}]}"""u8.ToArray() });
+        Assert.Equal(HttpStatusCode.BadRequest, noPrecision.StatusCode);
+        using var wrongCount = await Post(writer, submit with { Sources = [submit.Sources[0], submit.Sources[0] with { Offset = 1 }] });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongCount.StatusCode);
+        Assert.Empty((await Read()).Batches);
+        writer.DefaultRequestHeaders.Add("X-SonnetDB-Workload", "backfill");
+        using var success = await Post(writer, submit);
+        success.EnsureSuccessStatusCode();
+        using var receipt = await writer.GetAsync($"/v1/db/{_dbName}/points/receipts/{submit.BatchId:D}", token);
+        receipt.EnsureSuccessStatusCode();
+        Assert.Equal(await receipt.Content.ReadAsStringAsync(token), await success.Content.ReadAsStringAsync(token));
+        var pending = await Read();
+        Assert.Equal(0, pending.NextOffset);
+        Assert.Equal(new byte[] { 1 }, Assert.Single(pending.Batches).Results);
+        using var unsafeSwitch = await Post(admin, switchFormat with { Action = "disable_incremental" });
+        Assert.Equal(HttpStatusCode.Conflict, unsafeSwitch.StatusCode);
+        using var duplicate = await Post(writer, submit);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+
+        // 同一时钟下普通回执与合并摄取共享每秒一个点的预算，不会登记未获准入的批次。
+        using var ordinary = await writer.PostAsync($"/v1/db/{_dbName}/points/receipts/{Guid.NewGuid():D}",
+            new ByteArrayContent(submit.Payload), token);
+        Assert.Equal(HttpStatusCode.TooManyRequests, ordinary.StatusCode);
+        var second = submit with
+        {
+            BatchId = Guid.NewGuid(),
+            Sources = [new SonnetMqInboxSource { Offset = 1, Identity = "source-1" }]
+        };
+        using var limited = await Post(writer, second);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.Single((await Read()).Batches);
+        var complete = read with
+        {
+            Action = "decide_ack",
+            Decisions = [new SonnetMqInboxDecision { Offset = 0, Status = "skipped", Fingerprint = "ok" }]
+        };
+        using var confirmed = await Post(writer, complete);
+        confirmed.EnsureSuccessStatusCode();
+        Assert.Equal(1, store.GetStats(qualified).ConsumerOffsets[group]);
+        Assert.False((await Read()).HasPendingBatches);
+        using var disabled = await Post(admin, switchFormat with { Action = "disable_incremental", Offset = 1 });
+        disabled.EnsureSuccessStatusCode();
+        Assert.False((await Read()).Incremental);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        using var retry = await Post(writer, second);
+        retry.EnsureSuccessStatusCode();
+        Assert.True((await Read()).HasPendingBatches);
     }
 
     private HttpClient CreateClient(string? token)

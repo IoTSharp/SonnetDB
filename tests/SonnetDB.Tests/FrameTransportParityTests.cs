@@ -257,7 +257,11 @@ public sealed class FrameTransportParityTests : IAsyncLifetime
         await SendAsync(enable);
         await SendAsync(enable with { ReceiptDatabase = _dbName }, HttpStatusCode.Conflict);
         await SendAsync(enable with { ReceiptDatabase = "" }, HttpStatusCode.Conflict);
-        Assert.Equal(target, (await SendAsync(read)).ReceiptDatabase);
+        var capabilities = await SendAsync(read);
+        Assert.Equal(target, capabilities.ReceiptDatabase);
+        Assert.True(capabilities.SupportsDecideAck);
+        Assert.False(capabilities.SupportsIngest);
+        await SendAsync(read with { Action = "ingest", ReceiptDatabase = target }, HttpStatusCode.BadRequest);
         using var minimal = await http.PostAsync($"/v1/db/{_dbName}/mq/{topic}/inbox",
             new StringContent("""{"action":"read","consumerGroup":"workers"}""", Encoding.UTF8, "application/json"), token);
         minimal.EnsureSuccessStatusCode();
@@ -294,6 +298,11 @@ public sealed class FrameTransportParityTests : IAsyncLifetime
         using var conflict = await http.PostAsync(path, new StringContent(body + " ", Encoding.UTF8, "application/json"), token);
         Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
         await SendAsync(read with { Action = "ack", Offset = 0 }, HttpStatusCode.Conflict);
+        await SendAsync(read with
+        {
+            Action = "decide_ack",
+            Decisions = [new SonnetMqInboxDecision { Offset = 0, Status = "skipped", Fingerprint = "ok" }],
+        }, HttpStatusCode.Conflict);
         Assert.Equal(0, (await mq.GetStatsAsync(topic, token)).ConsumerOffsets[group]);
     }
 

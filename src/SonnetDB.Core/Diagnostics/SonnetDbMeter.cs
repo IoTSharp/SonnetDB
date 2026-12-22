@@ -53,6 +53,26 @@ public static class SonnetDbMeter
         "sonnetdb.schema.changes.rejected", unit: "{change}",
         description: "Measurement schema changes rejected by policy, quota, or column conflicts.");
 
+    /// <summary>可靠收件箱处理时延，stage 仅使用内部限定值，不包含主题、组或业务标识。</summary>
+    internal static readonly Histogram<double> InboxDuration = Meter.CreateHistogram<double>(
+        "sonnetdb.mq.inbox.duration", unit: "ms",
+        description: "Latency of individual reliable inbox processing stages.");
+
+    /// <summary>实际推进的可靠消费位点数，重复确认不计入。</summary>
+    internal static readonly Counter<long> InboxAcknowledged = Meter.CreateCounter<long>(
+        "sonnetdb.mq.inbox.acknowledged", unit: "{message}",
+        description: "Messages acknowledged by a durable reliable consumer position change.");
+
+    /// <summary>活动窗口提交给私有 KV 的压缩字节数，不含额外日志及归档开销。</summary>
+    internal static readonly Counter<long> InboxWindowBytes = Meter.CreateCounter<long>(
+        "sonnetdb.mq.inbox.window.bytes", unit: "By",
+        description: "Compressed active window bytes persisted to the private inbox keyspace.");
+
+    /// <summary>格式 3 首次保存不可变批次的字节数。确认清理不再次计数。</summary>
+    internal static readonly Counter<long> InboxImmutableBytes = Meter.CreateCounter<long>(
+        "sonnetdb.mq.inbox.immutable.bytes", unit: "By",
+        description: "Bytes committed for new immutable inbox batches.");
+
     // ── WAL ──────────────────────────────────────────────────────────────────
 
     /// <summary>

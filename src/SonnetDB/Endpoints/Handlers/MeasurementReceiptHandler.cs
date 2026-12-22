@@ -195,8 +195,11 @@ internal static class MeasurementReceiptHandler
     private static bool InvalidMeasurement(string? measurement)
         => measurement is not null && (string.IsNullOrWhiteSpace(measurement) || measurement.Length > 255);
 
+    /// <summary>以同一份请求正文在写入前持久登记，在返回回执前持久报告，禁止复用已有批次重发。</summary>
+    internal sealed record InboxSubmission(byte[] Payload, int SourceCount, Action Register, Action<MeasurementReceipt> Report, CancellationToken Token);
+
     internal static async Task HandleAsync(HttpContext context, Tsdb db, string? measurement, string batchId,
-        ServerMetrics metrics, ReceiptAdmission admission)
+        ServerMetrics metrics, ReceiptAdmission admission, InboxSubmission? inbox = null)
     {
         var request = context.Request;
         context.Response.Headers.CacheControl = "no-store";
@@ -207,8 +210,9 @@ internal static class MeasurementReceiptHandler
             return;
         }
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, inbox?.Token ?? default);
         deadline.CancelAfter(TimeSpan.FromMinutes(1));
+        bool registering = false;
         MeasurementReceipt? receipt;
         try
         {
@@ -234,19 +238,20 @@ internal static class MeasurementReceiptHandler
                     await Error(400, "bad_request", "X-SonnetDB-Workload 只接受 realtime 或 backfill。");
                     return;
                 }
-                if (request.ContentLength > MeasurementReceipt.MaxBytes)
+                long? contentLength = inbox == null ? request.ContentLength : inbox.Payload.Length;
+                if (contentLength > MeasurementReceipt.MaxBytes)
                 {
                     await Error(413, "request_too_large", "回执请求体不能超过 1 MiB。");
                     return;
                 }
-                if (!admission.TryEnter(db, workload == "backfill", request.ContentLength, out var lease))
+                if (!admission.TryEnter(db, workload == "backfill", contentLength, out var lease))
                 {
                     await Error(429, "receipt_busy", "该数据库的当前批写类别已达到并发或字节上限。");
                     return;
                 }
                 using (lease)
                 {
-                    byte[]? body = await ReadBodyAsync(request, deadline.Token).ConfigureAwait(false);
+                    byte[]? body = inbox?.Payload ?? await ReadBodyAsync(request, deadline.Token).ConfigureAwait(false);
                     if (body is null)
                     {
                         await Error(413, "request_too_large", "回执请求体不能超过 1 MiB。");
@@ -257,8 +262,21 @@ internal static class MeasurementReceiptHandler
                         if (!admission.TryChargeBackfill(db, points))
                             throw new BackfillRateException(points > admission.BackfillRate);
                     }
+                    Action<int>? charge = workload == "backfill" && admission.BackfillRate > 0 ? AdmitBackfill : null;
+                    void Register(int points)
+                    {
+                        if (inbox == null || inbox.SourceCount != points)
+                            throw new JsonException();
+                        // 登记冲突交由 MQ 入口处理，登记成功后的异常一律按原 UUID 对账。
+                        registering = true;
+                        if (db.InspectReceipt(id, deadline.Token) != null)
+                            throw new InvalidOperationException("原 UUID 已有回执，须先按原批次对账。");
+                        charge?.Invoke(points);
+                        inbox.Register();
+                        registering = false;
+                    }
                     (receipt, int inserted) = await db.WriteReceiptAsync(id, measurement, body, deadline.Token,
-                        workload == "backfill" && admission.BackfillRate > 0 ? AdmitBackfill : null).ConfigureAwait(false);
+                        inbox == null ? charge : null, inbox == null ? null : Register).ConfigureAwait(false);
                     if (receipt is null)
                     {
                         await Error(409, "batch_conflict", "批次标识已绑定其他目标或请求体。");
@@ -299,8 +317,7 @@ internal static class MeasurementReceiptHandler
             await Error(504, "receipt_timeout", "请求超时，请按原批次查询回执。");
             return;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
-            or InvalidOperationException or TimeoutException)
+        catch (Exception ex) when (!registering && IsStorageFailure(ex))
         {
             context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("SonnetDB.MeasurementReceipts")
                 .LogError(ex, "批写回执操作中断，批次 {BatchId}", id);
@@ -313,6 +330,7 @@ internal static class MeasurementReceiptHandler
             await Error(409, "batch_conflict", "该多表批次已标记冲突，请人工核对。");
             return;
         }
+        inbox?.Report(receipt);
         var items = receipt.States.Select(static (state, index) => state switch
         {
             MeasurementReceipt.Confirmed => new MeasurementReceiptItem(index, "confirmed"),

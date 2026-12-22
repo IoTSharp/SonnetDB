@@ -79,6 +79,18 @@ public sealed record SonnetMqInboxRequest
 /// <summary>收件箱操作结果。活动批次只随显式读取返回。</summary>
 public sealed record SonnetMqInboxResponse
 {
+    /// <summary>服务端是否支持以 decide_ack 一次持久化跳过决定并确认连续前缀。旧服务端缺省为 false。</summary>
+    public bool SupportsDecideAck { get; init; }
+
+    /// <summary>已绑定回执库且当前 REST 服务端允许合并登记、写入和结果记录时为 true。</summary>
+    public bool SupportsIngest { get; init; }
+
+    /// <summary>当前组已由管理员切换为不可变批次与增量状态分开保存的格式 3。</summary>
+    public bool Incremental { get; init; }
+
+    /// <summary>读取与成功确认后仍有活动批次时为 true。缺失或 null 表示需先执行 read。</summary>
+    public bool? HasPendingBatches { get; init; }
+
     /// <summary>服务端实际绑定的多表写入回执库。空字符串表示通用消费组。</summary>
     public string ReceiptDatabase { get; init; } = string.Empty;
 

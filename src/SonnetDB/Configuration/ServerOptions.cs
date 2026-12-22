@@ -109,6 +109,9 @@ public sealed class ServerOptions
     /// <summary>确认后至少保留的小时数，0 禁用管理员远程清理。</summary>
     public int MeasurementReceiptRetentionHours { get; set; }
 
+    /// <summary>允许已绑定回执库的受保护消费组使用 ingest，默认关闭。此选项不影响普通回执写入和原收件箱操作。</summary>
+    public bool EnableMqInboxIngest { get; set; }
+
     /// <summary>实例 MQ 消息、ACK、NACK 和位点重置是否请求磁盘同步。默认仅刷新到操作系统。</summary>
     public bool MqSyncOnPublish { get; set; }
 

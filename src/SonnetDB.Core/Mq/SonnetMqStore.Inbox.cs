@@ -1,9 +1,12 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SonnetDB.Diagnostics;
 using SonnetDB.Engine;
 using SonnetDB.Kv;
 
@@ -14,13 +17,16 @@ internal sealed class InboxWindow
     public required string Topic { get; init; }
     public required string Group { get; init; }
     public required long Next { get; set; }
-    public required int Format { get; init; }
+    public required int Format { get; set; }
     public string ReceiptDatabase { get; set; } = string.Empty;
     public string LastProof { get; set; } = "";
     public List<SonnetMqInboxBatch> Batches { get; init; } = [];
     public Dictionary<Guid, string> MessageDigests { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<Guid, string>? ImmutableDigests { get; set; }
 }
 
+[JsonSerializable(typeof(InboxImmutableBatch))]
 [JsonSerializable(typeof(InboxWindow))]
 [JsonSerializable(typeof(SonnetMqInboxBatch[]))]
 internal sealed partial class InboxJsonContext : JsonSerializerContext;
@@ -32,6 +38,20 @@ public sealed partial class SonnetMqStore
     private readonly object _inboxSync = new();
     private readonly object[] _inboxLocks = Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
     private KvKeyspace? _inbox;
+    internal Action<string>? InboxCommitTestHook { get; set; }
+
+    /// <summary>仅在有监听器时计时。调用点只使用固定阶段名。</summary>
+    private readonly struct InboxTiming(string stage) : IDisposable
+    {
+        private readonly long _started = SonnetDbMeter.InboxDuration.Enabled ? Stopwatch.GetTimestamp() : 0;
+
+        public void Dispose()
+        {
+            if (_started != 0)
+                SonnetDbMeter.InboxDuration.Record(Stopwatch.GetElapsedTime(_started).TotalMilliseconds,
+                    new KeyValuePair<string, object?>("stage", stage));
+        }
+    }
 
     /// <summary>快照与关闭均已独占快照锁。先排空私有 KV 后台压实，再复制目录。</summary>
     private void CloseInbox()
@@ -109,7 +129,8 @@ public sealed partial class SonnetMqStore
             : DecodeInbox(row.Value.Span);
         // 绑定回执库的组使用独立格式版本，旧实现必须拒绝，不能按普通上报结果放行。
         if (state.Topic != topic || state.Group != group || state.Next > next
-            || state.ReceiptDatabase == null || state.Format != (state.ReceiptDatabase.Length == 0 ? 1 : 2)
+            || state.ReceiptDatabase == null || (state.ReceiptDatabase.Length == 0 ? state.Format != 1 : state.Format is not (2 or 3))
+            || (state.Format == 3) != (state.ImmutableDigests != null)
             || enabled && row == null || !enabled && (state.Next != next || state.Batches.Count != 0))
             throw new InvalidDataException("收件箱缺失或与原组不一致，禁止重建。");
         if ((request.Action == "enable" || requestedDatabase.Length != 0)
@@ -118,13 +139,13 @@ public sealed partial class SonnetMqStore
         Tsdb? receiptDb = state.ReceiptDatabase.Length == 0 ? null
             : resolveReceiptDatabase?.Invoke(state.ReceiptDatabase)
                 ?? throw new InvalidOperationException("绑定的回执库不可用。");
+        var immutable = state.Format == 3 ? LoadImmutableBatches(store, key, state, token) : null;
 
         void Save()
         {
-            var updated = store.CompareAndSet(key, version, EncodeInbox(state), null, token);
-            if (!updated.Succeeded || updated.NewVersion is not long newVersion)
-                throw new InvalidOperationException("收件箱版本冲突。");
-            version = newVersion;
+            version = state.Format == 3
+                ? SaveIncrementalInbox(store, key, version, state, immutable ??= [], token)
+                : SaveInbox(store, key, version, state, token);
         }
         if (!enabled)
         {
@@ -145,14 +166,32 @@ public sealed partial class SonnetMqStore
             case "enable":
             case "read":
                 break;
+            case "enable_incremental":
+            case "disable_incremental":
+                if (receiptDb == null || requestedDatabase != state.ReceiptDatabase || request.Offset != state.Next
+                    || state.Batches.Count != 0 || state.MessageDigests.Count != 0 || immutable?.Count > 0)
+                    throw new InvalidOperationException("变更窗口格式需要精确绑定、空活动窗口与当前消费位点。");
+                int desired = request.Action == "enable_incremental" ? 3 : 2;
+                if (state.Format != desired)
+                {
+                    state.Format = desired;
+                    state.ImmutableDigests = null;
+                    Save();
+                }
+                break;
             case "register":
-                RegisterInbox(state, request, stats.NextOffset, token);
+                using (new InboxTiming("register_sources"))
+                    RegisterInbox(state, request, stats.NextOffset, token);
                 Save();
                 acquired = true;
                 break;
             case "result":
-                RecordInboxResults(state, request, receiptDb, token);
-                Save();
+                // 重放仍重新核对物理回执。全未知或相同结果不会改写已登记窗口。
+                using (new InboxTiming("result"))
+                {
+                    if (RecordInboxResults(state, request, receiptDb, token))
+                        Save();
+                }
                 break;
             case "decide":
                 acquired = DecideInbox(state, request.Decisions);
@@ -163,14 +202,31 @@ public sealed partial class SonnetMqStore
                 VerifyInboxPrefix(state, request.Offset);
                 VerifyReceiptPrefix(receiptDb, state, request.Offset, token);
                 break;
+            case "decide_ack":
             case "ack":
+                bool combined = request.Action == "decide_ack";
+                if (combined && (request.Decisions is not { Length: > 0 and <= InboxMaxPoints }
+                    || request.Decisions.Any(d => d == null || d.Status != "skipped" || d.ClaimId != Guid.Empty
+                        || d.Offset < 0 || d.Offset > request.Offset)))
+                    throw new ArgumentException("合并确认只接受前缀内的无执行决定。", nameof(request));
                 if (request.Offset >= 0 && request.Offset == state.Next - 1)
                     break;
+                bool changed = combined && DecideInbox(state, request.Decisions);
                 VerifyInboxPrefix(state, request.Offset);
-                VerifyReceiptPrefix(receiptDb, state, request.Offset, token);
-                // 先有完整的持久完成凭证，再由 MQ 受保护的控制记录推进，最后归档摘要。
-                AckReliable(topic, group, state.Next, request.Offset);
-                ArchiveInbox(store, key, state, request.Offset, token);
+                // 先使全部决定可恢复，再重新核对回执。此后即使 ACK 的响应丢失，也能按原位点补记归档。
+                if (changed)
+                    Save();
+                InboxCommitTestHook?.Invoke("decided");
+                using (new InboxTiming("verify_receipts"))
+                    VerifyReceiptPrefix(receiptDb, state, request.Offset, token);
+                token.ThrowIfCancellationRequested();
+                using (new InboxTiming("ack_control"))
+                    AckReliable(topic, group, state.Next, request.Offset);
+                SonnetDbMeter.InboxAcknowledged.Add(request.Offset - state.Next + 1);
+                InboxCommitTestHook?.Invoke("acked");
+                using (new InboxTiming("archive"))
+                    ArchiveInbox(store, key, state, request.Offset, token);
+                InboxCommitTestHook?.Invoke("archived");
                 Save();
                 break;
             default:
@@ -179,6 +235,9 @@ public sealed partial class SonnetMqStore
 
         return new SonnetMqInboxResponse
         {
+            SupportsDecideAck = true,
+            Incremental = state.Format == 3,
+            HasPendingBatches = request.Action is "read" or "ack" or "decide_ack" ? state.Batches.Count != 0 : null,
             NextOffset = state.Next,
             LastProof = state.LastProof,
             Acquired = acquired,
@@ -187,29 +246,82 @@ public sealed partial class SonnetMqStore
         };
     }
 
-    private static byte[] EncodeInbox(InboxWindow state)
+    /// <summary>保持原窗口字节格式。KV 在返回前接管副本，压缩缓冲区可在本次 CAS 后立即归还。</summary>
+    private static long SaveInbox(KvKeyspace store, string key, long version, InboxWindow state, CancellationToken token,
+        InboxBatchChanges? changes = null)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(state, InboxJsonContext.Default.InboxWindow);
-        if (bytes.Length > InboxMaxBytes)
-            throw new InvalidOperationException("活动窗口超过上限。");
-        var output = new byte[36 + BrotliEncoder.GetMaxCompressedLength(bytes.Length)];
-        BinaryPrimitives.WriteInt32LittleEndian(output, bytes.Length);
-        SHA256.HashData(bytes, output.AsSpan(4, 32));
-        if (!BrotliEncoder.TryCompress(bytes, output.AsSpan(36), out var size, 1, 22) || size + 36 > InboxMaxBytes)
-            throw new InvalidOperationException("收件箱压缩失败或超过上限。");
-        return output[..(36 + size)];
+        byte[]? output = null;
+        try
+        {
+            int size;
+            using (new InboxTiming("encode"))
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(state, InboxJsonContext.Default.InboxWindow);
+                if (bytes.Length > InboxMaxBytes - (changes?.RawSize ?? 0))
+                    throw new InvalidOperationException("活动窗口超过上限。");
+                int capacity = Math.Min(InboxMaxBytes, 36 + BrotliEncoder.GetMaxCompressedLength(bytes.Length));
+                output = ArrayPool<byte>.Shared.Rent(capacity);
+                size = CompressInboxBlock(bytes, output.AsSpan(0, capacity));
+                if (size > InboxMaxBytes - (changes?.StoredSize ?? 0))
+                    throw new InvalidOperationException("压缩活动窗口超过上限。");
+            }
+            using var timing = new InboxTiming("save");
+            if (changes is { Mutations.Count: > 0 })
+                return changes.Commit(store, key, version, output[..size], token);
+            var updated = store.CompareAndSet(key, version, output.AsSpan(0, size), null, token);
+            if (!updated.Succeeded || updated.NewVersion is not long newVersion)
+                throw new InvalidOperationException("收件箱版本冲突。");
+            SonnetDbMeter.InboxWindowBytes.Add(size);
+            return newVersion;
+        }
+        finally
+        {
+            if (output != null)
+                ArrayPool<byte>.Shared.Return(output, clearArray: true);
+        }
     }
 
-    private static InboxWindow DecodeInbox(ReadOnlySpan<byte> value)
+    private static int CompressInboxBlock(ReadOnlySpan<byte> bytes, Span<byte> output)
     {
+        BinaryPrimitives.WriteInt32LittleEndian(output, bytes.Length);
+        SHA256.HashData(bytes, output.Slice(4, 32));
+        if (!BrotliEncoder.TryCompress(bytes, output[36..], out var size, 1, 22))
+            throw new InvalidOperationException("收件箱压缩失败或超过上限。");
+        return 36 + size;
+    }
+
+    private static byte[] DecodeInboxBlock(ReadOnlySpan<byte> value)
+    {
+        using var timing = new InboxTiming("decode");
         if (value.Length is <= 36 or > InboxMaxBytes || BinaryPrimitives.ReadInt32LittleEndian(value) is not (> 0 and <= InboxMaxBytes))
             throw new InvalidDataException("收件箱长度无效。");
         var bytes = new byte[BinaryPrimitives.ReadInt32LittleEndian(value)];
         if (!BrotliDecoder.TryDecompress(value[36..], bytes, out var count) || count != bytes.Length
             || !SHA256.HashData(bytes).AsSpan().SequenceEqual(value.Slice(4, 32)))
             throw new InvalidDataException("收件箱摘要不一致。");
-        return JsonSerializer.Deserialize(bytes, InboxJsonContext.Default.InboxWindow)
+        return bytes;
+    }
+
+    private static InboxWindow DecodeInbox(ReadOnlySpan<byte> value)
+    {
+        return JsonSerializer.Deserialize(DecodeInboxBlock(value), InboxJsonContext.Default.InboxWindow)
             ?? throw new InvalidDataException("收件箱为空。");
+    }
+
+    /// <summary>连续小消息每页最多读取 256 条，累计正文达到 2 MiB 即停，末条允许超出预算。</summary>
+    private IReadOnlyList<SonnetMqMessage> ReadInboxPage(string topic, long first, long last)
+    {
+        const int budget = 2 * 1024 * 1024;
+        int count = (int)Math.Min(256, last - first + 1);
+        if (!_topics.TryGetValue(topic, out var state))
+            return [];
+        lock (state.SyncRoot)
+        {
+            if (first < state.TrimmedBeforeOffset || first >= state.NextOffset)
+                return [];
+            return state.IsHot(first) ? PullHot(state, first, count, budget)
+                : PullColdThenHot(state, first, count, budget);
+        }
     }
 
     private void RegisterInbox(InboxWindow state, SonnetMqInboxRequest request, long produced, CancellationToken token)
@@ -228,15 +340,16 @@ public sealed partial class SonnetMqStore
                 throw new InvalidOperationException("批次包含已登记、越界或乱序的原消息。");
             previous = source.Offset;
         }
-        // 读取真实的不可变队列内容，不以客户端的业务身份代替源消息证明。以小页限制临时内存。
+        // 按实际队列正文核对来源，跨冷、热边界保持消息顺序。
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         int cursor = 0;
         Span<byte> ordinal = stackalloc byte[8];
+        Span<byte> payloadDigest = stackalloc byte[SHA256.HashSizeInBytes];
         for (int page = 0; page < InboxMaxPoints && cursor < request.Sources.Length; page++)
         {
             token.ThrowIfCancellationRequested();
             long first = request.Sources[cursor].Offset;
-            var messages = Pull(state.Topic, first, (int)Math.Min(32, previous - first + 1));
+            var messages = ReadInboxPage(state.Topic, first, previous);
             if (messages.Count == 0 || messages[0].Offset != first)
                 throw new InvalidOperationException("原队列消息已丢失。");
             foreach (var message in messages)
@@ -245,7 +358,8 @@ public sealed partial class SonnetMqStore
                     continue;
                 BinaryPrimitives.WriteInt64LittleEndian(ordinal, message.Offset);
                 digest.AppendData(ordinal);
-                digest.AppendData(SHA256.HashData(message.Payload));
+                SHA256.HashData(message.Payload, payloadDigest);
+                digest.AppendData(payloadDigest);
                 cursor++;
             }
         }
@@ -296,7 +410,8 @@ public sealed partial class SonnetMqStore
         }
     }
 
-    private static void RecordInboxResults(InboxWindow state, SonnetMqInboxRequest request, Tsdb? db, CancellationToken token)
+    /// <summary>核实实际逐点回执，仅在至少一项从未知转为已知时要求落盘。</summary>
+    private static bool RecordInboxResults(InboxWindow state, SonnetMqInboxRequest request, Tsdb? db, CancellationToken token)
     {
         var batch = state.Batches.SingleOrDefault(b => b.BatchId == request.BatchId)
             ?? throw new InvalidOperationException("没有对应的原始批次。");
@@ -304,14 +419,19 @@ public sealed partial class SonnetMqStore
             throw new ArgumentException("结果数量不符。", nameof(request));
         if (db != null && request.Results.Any(static result => result != 0))
             VerifyReceipt(db, batch, request.Results, token);
+        bool changed = false;
         for (int i = 0; i < request.Results.Length; i++)
         {
             var result = request.Results[i];
             if (result > 4 || result != 0 && batch.Results[i] != 0 && batch.Results[i] != result)
                 throw new InvalidOperationException("消费结果无效或与既有结果不一致。");
-            if (result != 0)
+            if (result != 0 && batch.Results[i] == 0)
+            {
                 batch.Results[i] = result;
+                changed = true;
+            }
         }
+        return changed;
     }
 
     private static bool DecideInbox(InboxWindow state, SonnetMqInboxDecision[] decisions)

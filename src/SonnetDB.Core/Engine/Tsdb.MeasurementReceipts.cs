@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using SonnetDB.Exceptions;
 using SonnetDB.Ingest;
+using SonnetDB.Model;
 using SonnetDB.Wal;
 
 namespace SonnetDB.Engine;
@@ -253,10 +254,18 @@ public sealed partial class Tsdb
     /// <summary>单表路径指定固定目标，多表路径传 null 并要求每个点声明 measurement。共用库级 UUID 和同步屏障。</summary>
     internal async Task<(MeasurementReceipt? Receipt, int Inserted)> WriteReceiptAsync(
         Guid id, string? measurement, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
-        Action<int>? admitNewBatch = null)
+        Action<int>? admitNewBatch = null, Action<int>? registerInbox = null)
     {
         if (body.Length > MeasurementReceipt.MaxBytes)
             throw new BulkIngestException("逐项批写最多接受 1 MiB。");
+        // 收件箱在获得写入权前必须确认信封和点数。登记可能获取 MQ 锁，禁止在持有回执门闩时调用。
+        Point?[]? prepared = null;
+        if (registerInbox != null)
+        {
+            using var validator = new JsonPointsReader(body, measurementOverride: measurement);
+            prepared = validator.ReadReceiptPoints(cancellationToken, multi: measurement is null);
+            registerInbox(prepared.Length);
+        }
         var gate = Gate(id);
         if (!await gate.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false))
             throw new TimeoutException("等待批次回执超时。");
@@ -280,7 +289,7 @@ public sealed partial class Tsdb
                     return (existing, 0);
                 }
                 using var reader = new JsonPointsReader(body, measurementOverride: measurement);
-                var points = reader.ReadReceiptPoints(cancellationToken, multi: measurement is null);
+                var points = prepared ?? reader.ReadReceiptPoints(cancellationToken, multi: measurement is null);
                 cancellationToken.ThrowIfCancellationRequested();
                 admitNewBatch?.Invoke(points.Length);
                 char[] states = points.Select(static p => p is null ? MeasurementReceipt.Invalid : MeasurementReceipt.Unknown).ToArray();

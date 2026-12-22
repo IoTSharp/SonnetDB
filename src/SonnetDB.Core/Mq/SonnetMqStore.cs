@@ -1279,7 +1279,8 @@ public sealed partial class SonnetMqStore : IDisposable
         return PullColdThenHot(state, effectiveOffset, maxCount);
     }
 
-    private static IReadOnlyList<SonnetMqMessage> PullHot(TopicState state, long effectiveOffset, int maxCount)
+    private static IReadOnlyList<SonnetMqMessage> PullHot(TopicState state, long effectiveOffset, int maxCount,
+        long payloadBudget = long.MaxValue)
     {
         int start = state.FindFirstIndexAtOrAfter(effectiveOffset);
         if (start >= state.HotMessageCount)
@@ -1288,7 +1289,12 @@ public sealed partial class SonnetMqStore : IDisposable
         int count = Math.Min(maxCount, state.HotMessageCount - start);
         var result = new SonnetMqMessage[count];
         for (int i = 0; i < count; i++)
+        {
             result[i] = ToMessage(state.GetHotMessage(i + start));
+            payloadBudget -= result[i].Payload.Length;
+            if (payloadBudget <= 0 && i + 1 < count)
+                return new ArraySegment<SonnetMqMessage>(result, 0, i + 1);
+        }
         return result;
     }
 
@@ -1383,10 +1389,11 @@ public sealed partial class SonnetMqStore : IDisposable
     /// 从锚点顺序解码跳到目标 offset，再连续读 maxCount 条；跨越冷/热边界时无缝续读常驻热尾。
     /// 单文件模式不驱逐（全量常驻），故不会走到此路径。
     /// </summary>
-    private IReadOnlyList<SonnetMqMessage> PullColdThenHot(TopicState state, long effectiveOffset, int maxCount)
+    private IReadOnlyList<SonnetMqMessage> PullColdThenHot(TopicState state, long effectiveOffset, int maxCount,
+        long payloadBudget = long.MaxValue)
     {
         if (!state.TryGetColdAnchor(effectiveOffset, out var anchor))
-            return state.IsHot(effectiveOffset) ? PullHot(state, effectiveOffset, maxCount) : [];
+            return state.IsHot(effectiveOffset) ? PullHot(state, effectiveOffset, maxCount, payloadBudget) : [];
 
         // 冷读前把写缓冲推到 OS 页缓存，确保尚未刷盘的已逐出记录在磁盘可见（RandomAccess 读页缓存）。
         state.Writer?.Flush(flushToDisk: false);
@@ -1402,7 +1409,7 @@ public sealed partial class SonnetMqStore : IDisposable
             // 一旦推进到常驻热尾起点，剩余部分直接走内存，避免读已在内存的记录。
             if (state.IsHot(next))
             {
-                foreach (var message in PullHot(state, next, maxCount - results.Count))
+                foreach (var message in PullHot(state, next, maxCount - results.Count, payloadBudget))
                     results.Add(message);
                 break;
             }
@@ -1451,8 +1458,11 @@ public sealed partial class SonnetMqStore : IDisposable
                     record.Headers,
                     record.Payload));
                 next = record.Offset + 1;
-                if (results.Count == maxCount && !state.IsHot(next))
+                payloadBudget -= record.Payload.Length;
+                if ((results.Count == maxCount || payloadBudget <= 0) && !state.IsHot(next))
                     state.RememberColdPosition(next, segment.BaseOffset, position);
+                if (payloadBudget <= 0)
+                    return results;
             }
 
             if (advancedSegment)

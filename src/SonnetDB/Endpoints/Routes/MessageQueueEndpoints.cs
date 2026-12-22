@@ -11,6 +11,7 @@ using SonnetDB.Copilot;
 using SonnetDB.Engine;
 using SonnetDB.Exceptions;
 using SonnetDB.Hosting;
+using SonnetDB.Ingest;
 using SonnetDB.Json;
 using SonnetDB.Kv;
 using SonnetDB.Mcp;
@@ -20,7 +21,7 @@ namespace SonnetDB.Endpoints;
 
 internal static partial class SonnetDbEndpoints
 {
-    private static void MapMqEndpoints(this WebApplication app)
+    private static void MapMqEndpoints(this WebApplication app, ReceiptAdmission admission, bool enableInboxIngest)
     {
         var registry = app.Services.GetRequiredService<TsdbRegistry>();
         var grants = app.Services.GetRequiredService<GrantsStore>();
@@ -54,12 +55,53 @@ internal static partial class SonnetDbEndpoints
                     throw new JsonException();
 
                 // 启用保护会改变同组所有旧消费者的确认行为，普通写权限不能执行。
-                if (string.Equals(request.Action.Trim(), "enable", StringComparison.OrdinalIgnoreCase)
+                if ((string.Equals(request.Action.Trim(), "enable", StringComparison.OrdinalIgnoreCase)
+                    || request.Action is "enable_incremental" or "disable_incremental")
                     && !await TryResolveMqAsync(ctx, registry, grants, db, topic, DatabasePermission.Admin).ConfigureAwait(false))
                     return;
 
                 var store = app.Services.GetRequiredService<SonnetMqStore>();
-                response = store.ProcessInbox(QualifyMqTopic(db, topic), request, ResolveReceipts, deadline.Token);
+                var qualified = QualifyMqTopic(db, topic);
+                if (request.Action == "ingest")
+                {
+                    if (!enableInboxIngest || string.IsNullOrWhiteSpace(request.ReceiptDatabase)
+                        || request.Sources is not { Length: > 0 and <= JsonPointsReader.MultiReceiptLimit }
+                        || request.Payload is not { Length: > 0 }
+                        || request.Results is not { Length: 0 } || request.Decisions is not { Length: 0 })
+                        throw new ArgumentException("不支持收件箱合并写入或请求无效。", nameof(request));
+
+                    var target = ResolveReceipts(request.ReceiptDatabase);
+                    void Register()
+                    {
+                        var registration = store.ProcessInbox(qualified, request with { Action = "register" },
+                            ResolveReceipts, deadline.Token);
+                        if (!registration.Acquired)
+                            throw new InvalidOperationException("未取得首次写入权。");
+                    }
+
+                    void Report(MeasurementReceipt receipt)
+                    {
+                        var results = receipt.States.Select(static state => state switch
+                        {
+                            MeasurementReceipt.Confirmed => (byte)1,
+                            MeasurementReceipt.Invalid => (byte)2,
+                            MeasurementReceipt.Rejected => (byte)3,
+                            _ => (byte)0
+                        }).ToArray();
+                        store.ProcessInbox(qualified, request with { Action = "result", Results = results },
+                            ResolveReceipts, deadline.Token);
+                    }
+
+                    var submission = new MeasurementReceiptHandler.InboxSubmission(request.Payload, request.Sources.Length,
+                        Register, Report, deadline.Token);
+                    await MeasurementReceiptHandler.HandleAsync(ctx, target, null, request.BatchId.ToString("D"),
+                        app.Services.GetRequiredService<ServerMetrics>(), admission, submission).ConfigureAwait(false);
+                    return;
+                }
+
+                response = store.ProcessInbox(qualified, request, ResolveReceipts, deadline.Token);
+                if (enableInboxIngest && request.Action == "read" && response.ReceiptDatabase.Length != 0)
+                    response = response with { SupportsIngest = true };
                 if (request.Action != "read" && response.Batches.Length != 0)
                     response = response with { Batches = [] };
 
