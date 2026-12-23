@@ -9129,3 +9129,11 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 使用两仓提交构建并推送固定镜像。SonnetDB 摘要为 `sha256:cac29a21e195b6b7456a67ff57fe81104e3bbafcc868c0864586791cf4e01e96`，IoTSharp 摘要为 `sha256:8af9524dba70b9da2dc5a57769d526ee80a989b3eed391654f4bebcb83e5d6e3`。本地构建通过，保留已有依赖和分析器警告。
 - `.194` 升级前已备份 Compose、SonnetDB 配置、维护文件和运行摘要到 `releases/codex-194-64fc7688-06398516/`。新 SonnetDB 在现有 SDBR3 数据目录上启动后无法通过 `healthz`，反复停在数据库 `catalog-publications` 打开阶段。IoTSharp 保持旧容器 healthy。已恢复升级前 Compose 和两个旧镜像，最终两容器均为 healthy。新镜像和失败回执保留，未删除现场数据、账本或恢复缓存。
 - 本次未把新版本作为生产完成证据。下一步需要在隔离副本上验证 `64fc7688` 对现有 SDBR3 目录的打开和回执兼容性，再决定是否重新切换。
+
+## 2026-12-24（Asia/Shanghai）分支审计、Testcontainers 兼容修复与 CI 收口
+
+- 基线为 `main@eb46df6e03a6812e9fb79f6a58891a62123f24b8`，开始时工作树干净。审计了 SonnetDB 本地/远端分支、IoTSharp、TOLNSD 非现场执法项目及本机其他 SonnetDB consumer。IoTSharp `codex/194-log-noise`、SonnetDB `codex/194-sonnetdb-log-noise`、`codex/iotsharp-sparse-time-and-pk-in-194` 以及 TOLNSD 的 SonnetDB 专用提交均已被各自主线包含，无需重复合并。`parity-results` 按约定保留，不合入主线。未合入的 TOLNSD `origin/aweitan` 只改旧版现场构建和约 2 MB 原始数据文件，不改 SonnetDB，未合并。
+- 本机其他 consumer 的有价值 SonnetDB 改动已在各自主线或独立子模块中。Couplet、GitCandy、HealthChecks、IoTEdge、SonnetDB.Abp 和 SqlSugar 的并行改动均按仓库边界保留。SonnetDB.Abp、GitCandy、IoTSharp 和 TOLNSD 的既有 dirty 文件未修改、未清理。TOLNSD `externals/SonnetDB` 仍保持已验证的 `be0d05cc` 现场 gitlink，没有在缺少 ARM64/现场回归时擅自更新。
+- CI 兼容修复仅修改 `src/Testcontainers.SonnetDB/SonnetDbConfiguration.cs` 与 `src/Testcontainers.SonnetDB/SonnetDbBuilder.cs`，适配 Testcontainers 4.17.0 的 `connectionStringProviderFactory` 和工厂重载。`CHANGELOG.md` 已记录该变更。
+- 验证 PASS：`dotnet restore SonnetDB.slnx`；Release solution build 0 warning/0 error；规定 `dotnet format ... --verify-no-changes`；`git diff --check`；CI release/format 合同脚本。独立测试收据为 Accuracy 9/9、Identity 18/18、Benchmarks 90/90、CAP 42/42、Client 283/283、Core 9131/9133（2 个既有 skip）、EF Core 463/463、IoTSharp 1/1、LanguageServer 6/6、Media 29/29、Native 12/12、Quartz 4/4、主 SonnetDB.Tests 1808/1809（1 个既有 skip）。首次完整 solution test 在 30 分钟本地硬上限内未完成，并出现一次 GraphPreviewGate 子进程竞争失败。该测试单项和完整 Benchmarks 重跑均 PASS，因此首次整批记为 `UNKNOWN/TIMED_OUT`，不能写成整体 PASS。
+- 本轮未部署、未发布、未修改现场配置或数据库，未删除远端分支。下一步为提交并推送本次 Testcontainers 修复，随后独立读回主线和 CI 状态。外部 consumer 的分支清理仍按各仓库负责人和并行 dirty 工作边界处理。

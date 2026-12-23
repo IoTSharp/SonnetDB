@@ -51,7 +51,7 @@ public sealed class SonnetDbConfiguration : ContainerConfiguration
             outputConsumer: null,
             waitStrategies: null,
             startupCallback: null,
-            connectionStringProvider: null,
+            connectionStringProviderFactory: null,
             autoRemove: null,
             privileged: null)
     {

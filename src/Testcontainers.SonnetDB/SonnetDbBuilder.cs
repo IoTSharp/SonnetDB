@@ -194,7 +194,7 @@ public sealed class SonnetDbBuilder : ContainerBuilder<SonnetDbBuilder, SonnetDb
             .WithAnonymousProbes(true)
             .WithTimeZone(DefaultTimeZone)
             .WithConnectionTimeout(DefaultTimeoutSeconds)
-            .WithConnectionStringProvider(new SonnetDbConnectionStringProvider())
+            .WithConnectionStringProvider(() => new SonnetDbConnectionStringProvider())
             .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(request => request
                 .ForPort(SonnetDbPort)
                 .ForPath("/healthz")));

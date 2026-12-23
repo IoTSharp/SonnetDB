@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+- 适配 Testcontainers 4.17.0 的连接字符串提供程序工厂签名，保持 Testcontainers.SonnetDB 在 netstandard2.0、netstandard2.1、net8.0、net9.0、net10.0 和 net11.0 目标上的构建兼容性。
+
 - 关系表 `INSERT ... ON CONFLICT (完整主键) DO UPDATE` 在可安全按物理键比较的情况下使用同一快照的批量主键点查，支持显式事务中已缓冲的更新和插入。保留原有时间条件、行版本、唯一索引和复杂语句语义，无需更换客户端或迁移表。
 
 - SonnetMQ [可靠收件箱](docs/sonnetmq-inbox.md) 增加无业务动作的合并确认和可选的多表回执摄取。后者默认关闭，沿用时序写入的准入和逐点核验。管理员可在已绑定组的空窗口显式启用格式 3，用原子 KV 批次拆分不可变正文与活动状态。旧服务端拒读格式 3，退回须先由新版在空窗口切回格式 2。
