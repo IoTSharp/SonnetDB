@@ -529,7 +529,8 @@ M50 复用 M36、M41/M42、M43/M45、M46、M47/M48 与 M49 的实际切片，不
 | M17 Grafana Catalog、M29/M47 宿主、#425 公开包及镜像 | ENV-06 | Server 九模型探测与指标，宿主代码合同，#425 业务消费者故障矩阵 |
 | M48-L20B、GH-Issue #398/#399/#402 | ENV-01～ENV-06 | M48-L20A候选、安装脚本、支持矩阵和发布合同 |
 
-现场与固定硬件项目目前缺少本轮运行回执。历史定时观察、公开预览和安装证据按各自范围登记。[状态矩阵](docs/roadmap-environment-validation.md#当前状态)
+2026-12-26 [194 现场日志分析](docs/audits/iotsharp-194-20261226.md)通过 ENV-05 的本实例验收。已核对 IoTSharp 的实际部署、属性写入、时序确认和原生收件箱进度。固定硬件、日增一亿点、混合负载长稳及异机恢复仍待独立验收。各目标见[状态矩阵](docs/roadmap-environment-validation.md#当前状态)。
+
 ## 待补验收证据
 
 ### M20 — Parity nightly
