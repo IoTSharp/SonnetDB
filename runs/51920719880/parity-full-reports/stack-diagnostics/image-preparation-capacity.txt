@@ -1,0 +1,60 @@
+
+phase=before-sonnetdb-build time=2026-12-26T08:20:24Z
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       145G   63G   82G  44% /
+/dev/root       145G   63G   82G  44% /
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          6         0         3.768GB   3.768GB (99%)
+Containers      0         0         0B        0B
+Local Volumes   0         0         0B        0B
+Build Cache     0         0         0B        0B
+
+phase=after-sonnetdb-load time=2026-12-26T08:25:12Z
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       145G   73G   73G  51% /
+/dev/root       145G   73G   73G  51% /
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          8         1         5.904GB   5.542GB (93%)
+Containers      1         1         69.63kB   0B (0%)
+Local Volumes   1         1         8.121GB   0B (0%)
+Build Cache     0         0         0B        0B
+
+phase=after-sonnetdb-builder-cleanup time=2026-12-26T08:25:29Z
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       145G   65G   80G  45% /
+/dev/root       145G   65G   80G  45% /
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          8         0         5.904GB   5.899GB (99%)
+Containers      0         0         0B        0B
+Local Volumes   0         0         0B        0B
+Build Cache     0         0         0B        0B
+
+phase=before-minio-build time=2026-12-26T08:25:30Z
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       145G   65G   80G  45% /
+/dev/root       145G   65G   80G  45% /
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          8         0         5.904GB   5.899GB (99%)
+Containers      0         0         0B        0B
+Local Volumes   0         0         0B        0B
+Build Cache     0         0         0B        0B
+
+phase=after-minio-load time=2026-12-26T08:27:55Z
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       145G   69G   77G  48% /
+/dev/root       145G   69G   77G  48% /
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          9         1         6.301GB   5.939GB (94%)
+Containers      1         1         69.63kB   0B (0%)
+Local Volumes   1         1         3.497GB   0B (0%)
+Build Cache     0         0         0B        0B
+
+phase=after-minio-builder-cleanup time=2026-12-26T08:28:06Z
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       145G   65G   80G  45% /
+/dev/root       145G   65G   80G  45% /
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          9         0         6.301GB   6.296GB (99%)
+Containers      0         0         0B        0B
+Local Volumes   0         0         0B        0B
+Build Cache     0         0         0B        0B
