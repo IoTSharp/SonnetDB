@@ -75,7 +75,11 @@ public sealed record SemanticSearchFusionOptions
 /// <param name="Score">有限原始分数，越大越相关。</param>
 /// <param name="Source">可选来源。</param>
 /// <param name="Section">可选章节。</param>
-public sealed record SemanticSearchCandidate(string Id, string ContentId, string Text, double Score, string? Source = null, string? Section = null);
+public sealed partial record SemanticSearchCandidate(string Id, string ContentId, string Text, double Score, string? Source = null, string? Section = null)
+{
+    /// <summary>可选的页、段落或表格来源位置。</summary>
+    public SemanticContentSourceLocation? SourceLocation { get; init; }
+}
 
 /// <summary>一个已授权的独立召回通道。</summary>
 /// <param name="Candidates">无须预先排序的有限候选列表。</param>
@@ -90,7 +94,11 @@ public sealed record SemanticSearchSource(IReadOnlyList<SemanticSearchCandidate>
 /// <param name="Section">可选章节。</param>
 /// <param name="FusionScore">重排前融合分数。</param>
 /// <param name="Score">最终分数，越大越相关。</param>
-public sealed record SemanticSearchHit(string Id, string ContentId, string Text, string? Source, string? Section, double FusionScore, double Score);
+public sealed partial record SemanticSearchHit(string Id, string ContentId, string Text, string? Source, string? Section, double FusionScore, double Score)
+{
+    /// <summary>可选的页、段落或表格来源位置。</summary>
+    public SemanticContentSourceLocation? SourceLocation { get; init; }
+}
 
 /// <summary>重排器只能修改候选分数，不能替换内容。</summary>
 /// <param name="Id">传入重排窗口中的候选标识。</param>

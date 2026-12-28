@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+- 增加独立的 `SonnetDB.DocumentParsing` 解析层，覆盖 PDF、DOC/DOCX、PPT/PPTX、XLS/XLSX/XLSB、CSV/TSV、ODF、RTF、EPUB、MOBI、FB2、CHM、HTML、纯文本和图片 OCR。读取器按页、幻灯片、工作表行、章节、帮助主题、网页和图片保留来源定位，统一记录解析器 ID/版本、源 SHA-256、MIME 和对象版本。CLI bundle 的 `documents` 支持本地文件和显式 `--allow-web` 的公网 URL，Server `ingest` 支持固定对象版本和安全 URL 源。解析完成前不写 generation，继续复用 profile、外发策略、checkpoint、revision CAS 和原子发布。RAG chunk 与检索结果带来源定位，审计只记录脱敏摘要，不保存正文。
+- 文档解析依赖固定 NuGet 组件，包括 PdfPig、XLibur、Open XML SDK、DotnetPoi.Legacy、OfficeIMO、AngleSharp 和 Tesseract.Managed。XLibur 用于 XLSX，DotnetPoi.Legacy 用于 XLS，XLSB 明确拒绝。PdfPig、XLibur、Open XML SDK、OfficeIMO 和托管 OCR 已用独立 Windows NativeAOT 探针通过，OCR 同时验证了简体中文和英文模型。XLBench 公开结果与组件评估、依赖版本、许可证、CHM 主题边界、OCR 模型边界和网页 SSRF 防护写入 `docs/rag-document-ingestion.md` 与 `THIRD_PARTY_NOTICES.md`。
+
 - 适配 Testcontainers 4.17.0 的连接字符串提供程序工厂签名，保持 Testcontainers.SonnetDB 在 netstandard2.0、netstandard2.1、net8.0、net9.0、net10.0 和 net11.0 目标上的构建兼容性。
 
 - 关系表 `INSERT ... ON CONFLICT (完整主键) DO UPDATE` 在可安全按物理键比较的情况下使用同一快照的批量主键点查，支持显式事务中已缓冲的更新和插入。保留原有时间条件、行版本、唯一索引和复杂语句语义，无需更换客户端或迁移表。

@@ -2,12 +2,13 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using SonnetDB.DocumentParsing;
 using SonnetDB.Engine;
 using SonnetDB.SemanticContent;
 
 namespace SonnetDB.Cli;
 
-/// <summary>通过预计算向量 bundle 执行有界的本地 RAG 摄取与持久任务续跑。</summary>
+/// <summary>通过文档、网页或预生成快照执行有界 RAG 摄取与持久任务续跑。</summary>
 internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandler>? handlerFactory = null)
 {
     private const int MaxInputBytes = 16 * 1024 * 1024;
@@ -27,15 +28,34 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
         {
             CancellationToken token = deadline.Token;
             RagCliBundle bundle = await ReadBundleAsync(options.Input, token).ConfigureAwait(false);
-            if (bundle.SchemaVersion != 1 || bundle.Profile is null || bundle.Vectors is null)
+            if (bundle.SchemaVersion != 1 || bundle.Profile is null || bundle.Vectors is null || bundle.Documents is null)
                 throw new CliUsageException("RAG bundle 必须使用 schemaVersion=1，并提供 profile；vectors 必须为数组。");
             if (bundle.Profile.SupportedModalities is null || bundle.Profile.DataEgressPolicy is null
                 || SemanticContentValidator.ValidateProfile(bundle.Profile).Count != 0
                 || bundle.Profile.Dimensions > 32_768)
                 throw new CliUsageException("RAG bundle profile 无效。");
+            IReadOnlyList<RagDocumentAuditSource> documentAudit = Array.Empty<RagDocumentAuditSource>();
+            if (bundle.Documents.Count != 0)
+            {
+                if (options.Resume || bundle.Snapshot is not null)
+                    throw new CliUsageException("documents 只能用于 ingest，且不能与 snapshot 同时提供。");
+                if (bundle.Documents.Count > RagDocumentBatch.MaxDocuments)
+                    throw new CliUsageException("一次最多摄取 32 份文档。");
+                var batch = new RagDocumentBatch(bundle.Profile);
+                var audits = new List<RagDocumentAuditSource>(bundle.Documents.Count);
+                foreach (var reference in bundle.Documents)
+                {
+                    token.ThrowIfCancellationRequested();
+                    audits.Add(await ReadDocumentAsync(reference, batch, options.AllowWeb, token).ConfigureAwait(false));
+                }
+                bundle = bundle with { Snapshot = batch.Complete(bundle.Documents.Count) };
+                documentAudit = audits;
+            }
             using var online = options.Endpoint is null ? null : new RagOnlineEmbeddingClient(
                 bundle.Profile, options.Endpoint, options.ApiKeyEnvironment!, options.AllowEgress,
                 options.AuditPath, options.DryRun, handlerFactory);
+            if (online is not null && documentAudit.Count != 0)
+                await online.RecordDocumentsAsync(documentAudit, token).ConfigureAwait(false);
             if (online is not null && bundle.Vectors.Count != 0)
                 throw new CliUsageException("在线 provider 模式不能混入预计算 vectors。");
             if (bundle.Vectors.Count > MaxVectors)
@@ -87,7 +107,8 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
                         token.ThrowIfCancellationRequested();
                         if (chunk.Id.Length > 4096)
                             throw new CliUsageException("chunk ID 超过 4096 字符。");
-                        if (online is null) _ = LookupVector(chunk, token);
+                        if (online is null && (!options.DryRun || bundle.Documents.Count == 0))
+                            _ = LookupVector(chunk, token);
                         chunkCount++;
                     }
                 }
@@ -95,9 +116,12 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
 
             if (options.DryRun)
             {
-                output.WriteLine(JsonSerializer.Serialize(new RagCliReport(
-                    "validated", options.Stream, null, null, 0, 0, 0, 0, 0, chunkCount, true),
-                    RagCliJsonContext.Default.RagCliReport));
+                RagCliReport dryRunReport = new(
+                    "validated", options.Stream, null, null, 0, 0, 0, 0, 0, chunkCount, true)
+                {
+                    Documents = documentAudit,
+                };
+                output.WriteLine(JsonSerializer.Serialize(dryRunReport, RagCliJsonContext.Default.RagCliReport));
                 return ExitCodes.Success;
             }
 
@@ -112,12 +136,15 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
             RagIngestionWriteResult? result = options.Resume
                 ? await writer.ResumeAsync(ResolveVector, token).ConfigureAwait(false)
                 : await writer.WriteAsync(bundle.Snapshot!, ResolveVector, token).ConfigureAwait(false);
-            output.WriteLine(JsonSerializer.Serialize(new RagCliReport(
+            RagCliReport report = new(
                 result is null ? "no_pending_task" : "published", options.Stream,
                 result?.Generation.Revision, result?.Generation.GenerationId,
                 result?.AddedContents ?? 0, result?.UpdatedContents ?? 0, result?.DeletedContents ?? 0,
-                result?.EmbeddedChunks ?? 0, result?.ReusedChunks ?? 0, chunkCount, false),
-                RagCliJsonContext.Default.RagCliReport));
+                result?.EmbeddedChunks ?? 0, result?.ReusedChunks ?? 0, chunkCount, false)
+            {
+                Documents = documentAudit,
+            };
+            output.WriteLine(JsonSerializer.Serialize(report, RagCliJsonContext.Default.RagCliReport));
             return ExitCodes.Success;
 
             ValueTask<float[]> ResolveVector(SemanticContentChunk chunk, CancellationToken cancellationToken)
@@ -154,6 +181,45 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
             ?? throw new CliUsageException("RAG bundle 不能为空。");
     }
 
+    private static async Task<RagDocumentAuditSource> ReadDocumentAsync(
+        RagCliDocumentReference reference, RagDocumentBatch batch, bool allowWeb, CancellationToken token)
+    {
+        if (reference is null || (reference.Path is null) == (reference.Url is null) || batch.NextFileBytes == 0)
+            throw new CliUsageException("每个文档必须指定 path 或 url 之一，且不得超过批次预算。");
+        string bucket, key, defaultId;
+        string? mime = reference.MimeType;
+        byte[] bytes;
+        if (reference.Url is { } url)
+        {
+            if (!allowWeb || mime is not null)
+                throw new CliUsageException("网页读取需要 --allow-web，使用响应提供的 MIME 类型。");
+            (defaultId, key, mime, bytes) = await RagWebSource.ReadAsync(url, batch.NextFileBytes, token).ConfigureAwait(false);
+            bucket = "cli-web";
+        }
+        else
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(reference.Path);
+            key = Path.GetFullPath(reference.Path);
+            if (!File.Exists(key) || (File.GetAttributes(key) & FileAttributes.ReparsePoint) != 0)
+                throw new CliUsageException("RAG 文档文件不存在或不是普通文件。");
+            await using var stream = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.Read,
+                64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            if (stream.Length <= 0 || stream.Length > batch.NextFileBytes)
+                throw new CliUsageException("RAG 文档为空或超过源字节预算。");
+            bytes = new byte[checked((int)stream.Length)];
+            await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+            if (stream.ReadByte() != -1)
+                throw new CliUsageException("RAG 文档在读取时发生变化。");
+            bucket = "cli-files";
+            defaultId = "file:" + key;
+        }
+
+        string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        var source = new RagDocumentSource(reference.DocumentId ?? defaultId, key, mime,
+            new(bucket, key, versionId: hash, eTag: hash), reference.ExpectedSha256);
+        return await batch.AddAsync(source, bytes, token).ConfigureAwait(false);
+    }
+
     private static Options Parse(IReadOnlyList<string> args)
     {
         if (args.Count is < 2 or > 30 || args[1] is not ("ingest" or "resume"))
@@ -162,12 +228,14 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
         bool replace = false;
         bool dryRun = false;
         bool allowEgress = false;
+        bool allowWeb = false;
         for (int index = 2; index < args.Count; index++)
         {
             string name = args[index];
             if (name == "--replace-snapshot" && !replace) { replace = true; continue; }
             if (name == "--dry-run" && !dryRun) { dryRun = true; continue; }
             if (name == "--allow-egress" && !allowEgress) { allowEgress = true; continue; }
+            if (name == "--allow-web" && !allowWeb) { allowWeb = true; continue; }
             if (name is not ("--input" or "--path" or "--stream" or "--timeout" or "--endpoint" or "--api-key-env" or "--audit")
                 || index + 1 >= args.Count || args[index + 1].StartsWith("--", StringComparison.Ordinal)
                 || !values.TryAdd(name, args[++index]))
@@ -199,12 +267,12 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
             || endpoint is not null && string.IsNullOrWhiteSpace(keyEnvironment))
             throw new CliUsageException("在线模式需要 --endpoint 和 --api-key-env；外发与审计选项仅用于在线模式。");
         return new(Required("--input"), Required("--path"), stream, resume, dryRun, timeout,
-            endpoint, keyEnvironment, allowEgress, auditPath);
+            endpoint, keyEnvironment, allowEgress, auditPath, allowWeb);
 
         string Required(string name) => values.TryGetValue(name, out string? value) && !string.IsNullOrWhiteSpace(value)
             ? value : throw new CliUsageException($"缺少 RAG 参数 {name}。");
     }
 
     private sealed record Options(string Input, string Path, string Stream, bool Resume, bool DryRun, int TimeoutSeconds,
-        string? Endpoint, string? ApiKeyEnvironment, bool AllowEgress, string? AuditPath);
+        string? Endpoint, string? ApiKeyEnvironment, bool AllowEgress, string? AuditPath, bool AllowWeb);
 }

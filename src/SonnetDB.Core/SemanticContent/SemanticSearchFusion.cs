@@ -58,7 +58,7 @@ public static class SemanticSearchFusion
                 if (!double.IsFinite(candidate.Score))
                     throw new ArgumentException("候选分数必须为有限值。", nameof(sources));
                 characters += candidate.Id.Length + (long)candidate.ContentId.Length + candidate.Text.Length
-                    + (candidate.Source?.Length ?? 0) + (candidate.Section?.Length ?? 0);
+                    + (candidate.Source?.Length ?? 0) + (candidate.Section?.Length ?? 0) + (candidate.SourceLocation?.Part?.Length ?? 0);
                 if (characters > options.MaxTextCharacters)
                     throw new InvalidOperationException("融合候选超过文本字符预算。");
                 if (all.TryGetValue(candidate.Id, out SemanticSearchCandidate? previous))
@@ -93,7 +93,10 @@ public static class SemanticSearchFusion
         IEnumerable<SemanticSearchHit> rankedHits = scores.Select(pair =>
         {
             SemanticSearchCandidate candidate = all[pair.Key];
-            return new SemanticSearchHit(candidate.Id, candidate.ContentId, candidate.Text, candidate.Source, candidate.Section, pair.Value, pair.Value);
+            return new SemanticSearchHit(candidate.Id, candidate.ContentId, candidate.Text, candidate.Source, candidate.Section, pair.Value, pair.Value)
+            {
+                SourceLocation = candidate.SourceLocation,
+            };
         }).OrderByDescending(static hit => hit.Score).ThenBy(static hit => hit.Id, StringComparer.Ordinal);
         if (options.DeduplicateByContent)
             rankedHits = rankedHits.DistinctBy(static hit => hit.ContentId, StringComparer.Ordinal);

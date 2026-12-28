@@ -40,6 +40,7 @@ COPY eng/image-codec-notices.targets eng/
 COPY .config/dotnet-tools.json .config/
 COPY src/SonnetDB/SonnetDB.csproj src/SonnetDB/
 COPY src/SonnetDB.Core/SonnetDB.Core.csproj src/SonnetDB.Core/
+COPY src/SonnetDB.DocumentParsing/SonnetDB.DocumentParsing.csproj src/SonnetDB.DocumentParsing/
 COPY src/SonnetDB.Protocol/SonnetDB.Protocol.csproj src/SonnetDB.Protocol/
 COPY extensions/IoTSharp.CoAP.NET/CoAP.NET/CoAP.NET.csproj extensions/IoTSharp.CoAP.NET/CoAP.NET/
 COPY extensions/IoTSharp.CoAP.NET/CoAP.NET.SourceGeneration/CoAP.NET.SourceGeneration.csproj extensions/IoTSharp.CoAP.NET/CoAP.NET.SourceGeneration/
@@ -57,6 +58,7 @@ RUN dotnet tool restore
 COPY llms.txt llms-full.txt ./
 COPY src/SonnetDB/ src/SonnetDB/
 COPY src/SonnetDB.Core/ src/SonnetDB.Core/
+COPY src/SonnetDB.DocumentParsing/ src/SonnetDB.DocumentParsing/
 COPY src/SonnetDB.Protocol/ src/SonnetDB.Protocol/
 COPY extensions/IoTSharp.CoAP.NET/ extensions/IoTSharp.CoAP.NET/
 COPY extensions/MQTTnet.AspNetCore.Routing/ extensions/MQTTnet.AspNetCore.Routing/

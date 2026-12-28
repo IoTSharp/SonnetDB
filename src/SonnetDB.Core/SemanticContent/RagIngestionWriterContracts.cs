@@ -72,5 +72,6 @@ internal sealed record RagIngestionChunkDocument
     public string? Source { get; init; }
     public string? Section { get; init; }
     public int Ordinal { get; init; }
+    public SemanticContentSourceLocation? SourceLocation { get; init; }
     public float[] Embedding { get; init; } = [];
 }

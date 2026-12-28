@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -15,6 +16,7 @@ using SonnetDB.Engine;
 using SonnetDB.Generations;
 using SonnetDB.Hosting;
 using SonnetDB.Json;
+using SonnetDB.ObjectStorage;
 using SonnetDB.Protocol;
 using SonnetDB.SemanticContent;
 using SonnetDB.SemanticSearch;
@@ -265,6 +267,82 @@ public sealed class RagManagementEndpointTests : IAsyncLifetime
         Assert.Null((await Status()).Pending);
         Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync(Base + "audit", _deadline.Token)).StatusCode);
         Assert.Equal(1, _provider.Calls);
+    }
+
+    [Fact]
+    public async Task Ingest_UsesExpectedRevisionAndPreservesPendingTaskOnConflict()
+    {
+        await Seed();
+        _provider.Fail = true;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Post("rebuild", Request(1))).StatusCode);
+        var pendingBefore = await Status();
+        Assert.NotNull(pendingBefore.Pending);
+        _provider.Fail = false;
+
+        var store = new SndbObjectStore(_database);
+        store.CreateBucket("rag-input", "test documents");
+        byte[] bytes = Encoding.UTF8.GetBytes("source document");
+        var info = await store.PutObjectAsync("rag-input", "manual.txt",
+            new MemoryStream(bytes, writable: false), "text/plain", cancellationToken: _deadline.Token);
+        var request = Request(1) with
+        {
+            Sources =
+            [
+                new RagDocumentSourceRequest
+                {
+                    Bucket = info.Bucket,
+                    Key = info.Key,
+                    VersionId = info.VersionId,
+                    ETag = info.ETag,
+                    DocumentId = "manual",
+                },
+            ],
+        };
+
+        Assert.Equal(HttpStatusCode.Conflict, (await Post("ingest", request)).StatusCode);
+        var pendingAfter = await Status();
+        Assert.Equal(pendingBefore.Pending.GenerationId, pendingAfter.Pending!.GenerationId);
+        Assert.Equal(1, pendingAfter.ActiveRevision);
+        Assert.Equal(1, _provider.Calls);
+    }
+
+    [Fact]
+    public async Task Ingest_PublishesOnlyAtExpectedRevisionAndRecordsParserAudit()
+    {
+        await Seed();
+        var store = new SndbObjectStore(_database);
+        store.CreateBucket("rag-input", "test documents");
+        var info = await store.PutObjectAsync("rag-input", "manual.txt",
+            new MemoryStream(Encoding.UTF8.GetBytes("source document"), writable: false),
+            "text/plain", cancellationToken: _deadline.Token);
+        var request = Request(0) with
+        {
+            Sources =
+            [
+                new RagDocumentSourceRequest
+                {
+                    Bucket = info.Bucket,
+                    Key = info.Key,
+                    VersionId = info.VersionId,
+                    ETag = info.ETag,
+                    DocumentId = "manual",
+                },
+            ],
+        };
+
+        Assert.Equal(HttpStatusCode.Conflict, (await Post("ingest", request)).StatusCode);
+        Assert.Equal(1, (await Status()).ActiveRevision);
+        Assert.Equal(0, _provider.Calls);
+
+        var response = await Post("ingest", request with { ExpectedRevision = 1 });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, (await Status()).ActiveRevision);
+        Assert.Equal(1, _provider.Calls);
+        var page = await _client.GetFromJsonAsync(Base + "audit?limit=20",
+            ServerJsonContext.Default.RagManagementAuditPage, _deadline.Token);
+        var audit = Assert.Single(page!.Entries, entry => entry.Operation == "ingest" && entry.Status == "succeeded");
+        Assert.Equal("sonnetdb.plain-text", Assert.Single(audit.Sources).ParserId);
+        Assert.DoesNotContain("source document", JsonSerializer.Serialize(audit, ServerJsonContext.Default.RagManagementAuditEntry));
     }
 
     [Fact]

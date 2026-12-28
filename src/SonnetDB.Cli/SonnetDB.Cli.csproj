@@ -2,6 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- 文档 OCR 使用本地 CPU，裁剪和原生发布不引入可选的 GPU 动态编译路径。 -->
+    <LeptonicaGpuSupport>false</LeptonicaGpuSupport>
     <PackageId>SonnetDB.Cli</PackageId>
     <Title>SonnetDB.Cli</Title>
     <Description>SonnetDB 命令行工具，支持本地或远程 SQL、交互式 REPL、备份与运行时诊断采集。</Description>
@@ -12,10 +14,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SonnetDB.Data\SonnetDB.Data.csproj" />
+    <ProjectReference Include="..\SonnetDB.DocumentParsing\SonnetDB.DocumentParsing.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="SonnetDB.Core.Tests" />
+    <InternalsVisibleTo Include="SonnetDB.DocumentParsing.Tests" />
   </ItemGroup>
 
   <ItemGroup>

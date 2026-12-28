@@ -285,6 +285,8 @@ public static class RagIngestionPlanner
            && Equals(left.ObjectRef, right.ObjectRef)
            && string.Equals(left.ContentHash, right.ContentHash, StringComparison.Ordinal)
            && string.Equals(left.MimeType, right.MimeType, StringComparison.Ordinal)
+           && left.ParserId == right.ParserId
+           && left.ParserVersion == right.ParserVersion
            && left.Modality == right.Modality
            && left.SizeBytes == right.SizeBytes
            && string.Equals(left.Source, right.Source, StringComparison.Ordinal)

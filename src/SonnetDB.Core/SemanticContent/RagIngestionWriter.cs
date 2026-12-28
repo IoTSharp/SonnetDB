@@ -84,10 +84,28 @@ public sealed partial class RagIngestionWriter
     /// <param name="embedAsync">生成指定文本分块向量的函数；必须遵守 profile、外发策略及取消令牌。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>完整发布后的版本与统计。</returns>
-    public async ValueTask<RagIngestionWriteResult> WriteAsync(
+    public ValueTask<RagIngestionWriteResult> WriteAsync(
         RagIngestionSnapshot snapshot,
         Func<SemanticContentChunk, CancellationToken, ValueTask<float[]>> embedAsync,
         CancellationToken cancellationToken = default)
+        => WriteCoreAsync(snapshot, null, embedAsync, cancellationToken);
+
+    /// <summary>在写入锁内核对 active 版本后替换完整快照。拒绝覆盖或自动续跑其他未完成任务。</summary>
+    /// <param name="snapshot">完整期望快照。</param>
+    /// <param name="expectedRevision">预期版本，初次发布为零。</param>
+    /// <param name="embedAsync">遵守 profile 和取消令牌的向量生成函数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>已发布版本和统计。</returns>
+    public ValueTask<RagIngestionWriteResult> WriteAtRevisionAsync(
+        RagIngestionSnapshot snapshot, long expectedRevision,
+        Func<SemanticContentChunk, CancellationToken, ValueTask<float[]>> embedAsync,
+        CancellationToken cancellationToken = default)
+        => WriteCoreAsync(snapshot, expectedRevision, embedAsync, cancellationToken);
+
+    private async ValueTask<RagIngestionWriteResult> WriteCoreAsync(
+        RagIngestionSnapshot snapshot, long? expectedRevision,
+        Func<SemanticContentChunk, CancellationToken, ValueTask<float[]>> embedAsync,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(embedAsync);
@@ -98,9 +116,19 @@ public sealed partial class RagIngestionWriter
         try
         {
             using DatabaseGenerationQueryLease? active = AcquireActive();
+            if (expectedRevision is long revision)
+            {
+                CheckManagedRevision(active, revision);
+                ValidateRetainedProfiles(revision, token);
+            }
             RagIngestionWriterCheckpoint? pending = ReadPending(token);
             if (pending is not null && !IsPublished(pending, active))
+            {
+                if (expectedRevision.HasValue)
+                    throw new DatabaseGenerationException(RagIngestionManagementErrorCodes.PendingConflict,
+                        "请先续跑或丢弃未发布任务。");
                 throw new InvalidOperationException("该 stream 有未完成任务，请先 ResumeAsync 或 DiscardPendingAsync。");
+            }
 
             RagIngestionWriterCheckpoint? previous = ReadPublished(active, token);
             RagIngestionPlan plan = RagIngestionPlanner.CreatePlan(
@@ -272,6 +300,7 @@ public sealed partial class RagIngestionWriter
                     Source = manifest.Source,
                     Section = chunk.Section,
                     Ordinal = chunk.Ordinal,
+                    SourceLocation = chunk.SourceLocation,
                     Embedding = embedding,
                 };
                 // 所有元数据始终从冻结任务重建；Upsert 重放也修复主数据提交后的派生索引中断。
@@ -344,6 +373,8 @@ public sealed partial class RagIngestionWriter
             ValidateUtf8(manifest.Id);
             ValidateUtf8(manifest.ContentHash);
             ValidateUtf8(manifest.MimeType);
+            ValidateUtf8(manifest.ParserId);
+            ValidateUtf8(manifest.ParserVersion);
             ValidateUtf8(manifest.Source);
             ValidateUtf8(manifest.Text);
             ValidateUtf8(manifest.ObjectRef!.Bucket);
@@ -359,6 +390,7 @@ public sealed partial class RagIngestionWriter
                 ValidateUtf8(chunk.Text);
                 ValidateUtf8(chunk.Section);
                 ValidateUtf8(chunk.ContentHash);
+                ValidateUtf8(chunk.SourceLocation?.Part);
             }
         }
         return new RagIngestionSnapshot(manifests) { SchemaVersion = snapshot.SchemaVersion };

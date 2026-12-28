@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>SonnetDB.DocumentParsing</AssemblyName>
+    <RootNamespace>SonnetDB.DocumentParsing</RootNamespace>
+    <PackageId>SonnetDB.DocumentParsing</PackageId>
+    <Title>SonnetDB Document Parsing</Title>
+    <Description>SonnetDB 的有界文档、电子书、帮助主题、网页与图片 OCR 摄取。</Description>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SonnetDB.Core\SonnetDB.Core.csproj" />
+    <PackageReference Include="PdfPig" />
+    <PackageReference Include="XLibur" />
+    <PackageReference Include="DocumentFormat.OpenXml" />
+    <PackageReference Include="DotnetPoi.Legacy" />
+    <PackageReference Include="OfficeIMO.Rtf" />
+    <PackageReference Include="OfficeIMO.Chm" />
+    <PackageReference Include="OfficeIMO.Epub" />
+    <PackageReference Include="OfficeIMO.Mobi" />
+    <PackageReference Include="OfficeIMO.Fb2" />
+    <PackageReference Include="OfficeIMO.OpenDocument" />
+    <PackageReference Include="AngleSharp" />
+    <PackageReference Include="Tesseract.Managed" />
+    <PackageReference Include="Tesseract.Managed.Models.chi_sim" />
+  </ItemGroup>
+
+</Project>

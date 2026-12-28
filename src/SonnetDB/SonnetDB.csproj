@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>15.0</LangVersion>
     <OutputType>Exe</OutputType>
+    <!-- 文档 OCR 使用本地 CPU，裁剪和原生发布不引入可选的 GPU 动态编译路径。 -->
+    <LeptonicaGpuSupport>false</LeptonicaGpuSupport>
     <RootNamespace>SonnetDB</RootNamespace>
     <AssemblyName>SonnetDB</AssemblyName>
     <Description>SonnetDB 服务器版，内置 HTTP API、管理前端与远程 ADO.NET 接入能力。</Description>
@@ -35,6 +37,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SonnetDB.Core\SonnetDB.Core.csproj" />
+    <ProjectReference Include="..\SonnetDB.DocumentParsing\SonnetDB.DocumentParsing.csproj" />
     <ProjectReference Include="..\..\extensions\IoTSharp.CoAP.NET\CoAP.NET\CoAP.NET.csproj" />
     <!-- 构建期 Roslyn 生成器保持 netstandard2.0，不能继承宿主发布的 RID/AOT 属性。 -->
     <ProjectReference Include="..\..\extensions\IoTSharp.CoAP.NET\CoAP.NET.SourceGeneration\CoAP.NET.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

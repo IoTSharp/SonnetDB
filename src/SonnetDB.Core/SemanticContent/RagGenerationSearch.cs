@@ -109,14 +109,17 @@ public sealed class RagGenerationSearch
             if (string.IsNullOrWhiteSpace(document.ContentId) || string.IsNullOrWhiteSpace(document.ChunkId) || document.Text is null)
                 throw new InvalidDataException("RAG 分块身份或正文无效。");
             textCharacters += document.Text.Length + (long)document.ContentId.Length + row.Id.Length
-                + (document.Source?.Length ?? 0) + (document.Section?.Length ?? 0);
+                + (document.Source?.Length ?? 0) + (document.Section?.Length ?? 0) + (document.SourceLocation?.Part?.Length ?? 0);
             if (textCharacters > options.MaxTextCharacters)
                 throw new InvalidOperationException("RAG 检索超过正文字符预算。");
             double distance = VectorDistance.Compute(metric, vector, document.Embedding);
             if (!double.IsFinite(distance))
                 throw new InvalidDataException("RAG 向量距离不是有限值。");
             candidates.Add(row.Id, new(row.Id, document.ContentId, document.Text,
-                -distance, document.Source, document.Section));
+                -distance, document.Source, document.Section)
+            {
+                SourceLocation = document.SourceLocation,
+            });
         }
         token.ThrowIfCancellationRequested();
         var allowed = candidates.Keys.ToHashSet(StringComparer.Ordinal);

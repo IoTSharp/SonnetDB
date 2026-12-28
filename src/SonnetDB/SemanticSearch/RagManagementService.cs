@@ -4,9 +4,11 @@ using Microsoft.AspNetCore.Http;
 using SonnetDB.Auth;
 using SonnetDB.Contracts;
 using SonnetDB.Copilot;
+using SonnetDB.DocumentParsing;
 using SonnetDB.Engine;
 using SonnetDB.Exceptions;
 using SonnetDB.Generations;
+using SonnetDB.ObjectStorage;
 using SonnetDB.SemanticContent;
 
 namespace SonnetDB.SemanticSearch;
@@ -38,6 +40,8 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
         if (request.MaxGenerations is < 1 or > 100) throw new ArgumentException("maxGenerations 必须为 1 至 100。");
         if (operation is "resume" or "discard" && !Guid.TryParseExact(request.PendingGenerationId, "N", out _))
             throw new ArgumentException("resume/discard 必须提供有效 pendingGenerationId。");
+        if (operation == "ingest" && request.Sources is not { Count: > 0 and <= 32 })
+            throw new ArgumentException("ingest 必须提供 1 至 32 个对象源引用。");
         if (operation == "cleanup" && request.RetiredBeforeUtc is null)
             throw new ArgumentException("cleanup 必须显式提供 retiredBeforeUtc。");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -51,6 +55,7 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
             principal.Length <= 256 ? principal : principal[..256], operation,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Stream))), "started",
             request.ExpectedRevision.Value, null, null);
+        IReadOnlyList<RagManagementAuditSource> auditSources = Array.Empty<RagManagementAuditSource>();
         audit.Write(entry, token);
         try
         {
@@ -73,6 +78,18 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     { throw new RagManagementEmbeddingException(exception); }
                 }
+            }
+            else if (operation == "ingest")
+            {
+                (RagIngestionWriteResult written, IReadOnlyList<RagManagementAuditSource> sources) =
+                    await IngestDocumentsAsync(database, request, token).ConfigureAwait(false);
+                auditSources = sources;
+                entry = entry with { Sources = auditSources };
+                result = new(operation, request.Stream, "completed", written.Generation.Revision, [], [])
+                {
+                    Ingestion = new(sources.Count, written.AddedContents, written.UpdatedContents,
+                        written.DeletedContents, written.EmbeddedChunks, written.ReusedChunks, sources),
+                };
             }
             else if (operation == "discard")
             {
@@ -112,6 +129,128 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
                 // 已提交的 mutation 不能因完成审计失败而反写为 failed；持久 started 记录提示调用方核对状态。
                 throw new RagManagementAuditCompletionException(exception);
             }
+        }
+    }
+
+    private async Task<(RagIngestionWriteResult Result, IReadOnlyList<RagManagementAuditSource> Sources)> IngestDocumentsAsync(
+        Tsdb database,
+        RagManagementRequest request,
+        CancellationToken token)
+    {
+        EmbeddingProfile profile = configuredProvider.GetManagedProfile();
+        if (request.ProfileId != profile.Id)
+            throw new RagManagementProfileException();
+        var parseOptions = new RagDocumentParseOptions();
+        var manifests = new List<SemanticContentManifest>(request.Sources!.Count);
+        var sources = new List<RagManagementAuditSource>(request.Sources.Count);
+        var store = new SndbObjectStore(database);
+        long totalBytes = 0;
+        foreach (RagDocumentSourceRequest requestSource in request.Sources)
+        {
+            token.ThrowIfCancellationRequested();
+            bool hasUrl = !string.IsNullOrWhiteSpace(requestSource.Url);
+            bool hasObject = !string.IsNullOrWhiteSpace(requestSource.Bucket)
+                || !string.IsNullOrWhiteSpace(requestSource.Key);
+            if (hasUrl == hasObject)
+                throw new ArgumentException("文档源必须且只能提供 url 或 bucket/key。");
+
+            byte[] bytes;
+            string sourceName;
+            string mimeType;
+            string documentId;
+            SemanticObjectReference objectReference;
+            string expectedHash;
+            if (hasUrl)
+            {
+                RagWebFetchResult fetched = await RagWebSource.ReadAsync(
+                    requestSource.Url!, checked((int)parseOptions.MaxBytes), token).ConfigureAwait(false);
+                bytes = fetched.Bytes;
+                sourceName = fetched.Source;
+                mimeType = fetched.MimeType;
+                string hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                documentId = string.IsNullOrWhiteSpace(requestSource.DocumentId)
+                    ? fetched.DocumentId : requestSource.DocumentId;
+                objectReference = new("web", fetched.Source, versionId: hash, eTag: hash);
+                expectedHash = requestSource.ExpectedSha256 ?? hash;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(requestSource.Bucket)
+                    || string.IsNullOrWhiteSpace(requestSource.Key))
+                    throw new ArgumentException("文档源必须提供 bucket 和 key。");
+                if (string.IsNullOrWhiteSpace(requestSource.VersionId)
+                    && string.IsNullOrWhiteSpace(requestSource.ETag))
+                    throw new ArgumentException("文档源必须固定到 versionId 或 ETag。");
+                SndbObjectInfo info = store.HeadObject(requestSource.Bucket, requestSource.Key, requestSource.VersionId)
+                    ?? throw new InvalidDataException("文档源对象不存在。");
+                if (requestSource.VersionId is not null
+                    && !string.Equals(requestSource.VersionId, info.VersionId, StringComparison.Ordinal))
+                    throw new RagDocumentVersionException("对象版本已变化。");
+                if (requestSource.ETag is not null
+                    && !string.Equals(requestSource.ETag, info.ETag, StringComparison.Ordinal))
+                    throw new RagDocumentVersionException("对象 ETag 已变化。");
+                if (info.SizeBytes <= 0 || info.SizeBytes > parseOptions.MaxBytes || info.SizeBytes > int.MaxValue)
+                    throw new InvalidDataException("文档源为空或超过 16 MiB 大小预算。");
+                SndbObjectReadResult read = store.OpenRead(requestSource.Bucket, requestSource.Key,
+                    range: null, versionId: info.VersionId)
+                    ?? throw new InvalidDataException("文档源无法读取。");
+                await using (read.Content.ConfigureAwait(false))
+                {
+                    if (read.Info.VersionId != info.VersionId || read.Info.ETag != info.ETag
+                        || read.Length != info.SizeBytes)
+                        throw new RagDocumentVersionException("对象读取版本与预检版本不一致。");
+                    bytes = new byte[checked((int)info.SizeBytes)];
+                    await read.Content.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+                }
+                sourceName = requestSource.Key;
+                mimeType = requestSource.MimeType ?? info.ContentType;
+                documentId = string.IsNullOrWhiteSpace(requestSource.DocumentId)
+                    ? $"object:{requestSource.Bucket}/{requestSource.Key}" : requestSource.DocumentId;
+                objectReference = new(requestSource.Bucket, requestSource.Key, info.VersionId, info.ETag);
+                string hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                if (!string.IsNullOrWhiteSpace(info.Sha256)
+                    && !string.Equals(info.Sha256, hash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("对象 SHA-256 与对象元数据不一致。");
+                expectedHash = requestSource.ExpectedSha256 ?? hash;
+            }
+
+            totalBytes = checked(totalBytes + bytes.Length);
+            if (totalBytes > 64L * 1024 * 1024)
+                throw new InvalidOperationException("本次 RAG 文档总字节数超过 64 MiB 预算。");
+            var source = new RagDocumentSource(documentId, sourceName, mimeType, objectReference, expectedHash);
+            RagDocumentTextSnapshot snapshot = await RagDocumentParser.ParseAsync(source, bytes, parseOptions, token)
+                .ConfigureAwait(false);
+            RagDocumentManifestResult manifest;
+            try
+            {
+                manifest = RagDocumentParser.CreateManifest(snapshot, profile, cancellationToken: token);
+            }
+            catch (Exception exception) when ((exception is ArgumentException or InvalidDataException or InvalidOperationException)
+                && exception is not RagDocumentVersionException)
+            {
+                throw new RagDocumentInputException(exception);
+            }
+            manifests.Add(manifest.Manifest);
+            sources.Add(new(snapshot.ParserId, snapshot.ParserVersion, snapshot.SourceHash,
+                snapshot.MimeType, snapshot.ObjectVersion, snapshot.PageCount, snapshot.ParagraphCount));
+        }
+
+        var writer = new RagIngestionWriter(database, request.Stream, profile, new RagIngestionWriterOptions
+        {
+            MaxDuration = TimeSpan.FromSeconds(120),
+            MaxManifests = 32,
+            MaxChunks = 100_000,
+            MaxTextCharacters = 64 * 1024 * 1024,
+        });
+        RagIngestionWriteResult result = await writer.WriteAtRevisionAsync(
+            new(manifests), request.ExpectedRevision!.Value, Embed, token).ConfigureAwait(false);
+        return (result, sources);
+
+        async ValueTask<float[]> Embed(SemanticContentChunk chunk, CancellationToken cancellationToken)
+        {
+            try { return await configuredProvider.EmbedManagedAsync(database, profile, chunk.Text, cancellationToken).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            { throw new RagManagementEmbeddingException(exception); }
         }
     }
 

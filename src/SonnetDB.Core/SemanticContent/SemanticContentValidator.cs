@@ -236,7 +236,32 @@ public static class SemanticContentValidator
             {
                 Add(failures, path, "range", "分块偏移必须满足 0 <= startOffset < endOffset。");
             }
+            if (chunk.SourceLocation is not null)
+                ValidateSourceLocation(chunk.SourceLocation, failures, path + ".sourceLocation");
         }
+    }
+
+    private static void ValidateSourceLocation(
+        SemanticContentSourceLocation location,
+        ICollection<SemanticContentValidationFailure> failures,
+        string path)
+    {
+        if (!Enum.IsDefined(location.Kind) || location.Kind == SemanticContentSourceKind.Unknown)
+            Add(failures, path + ".kind", "enum", "sourceLocation.kind 非法。");
+        bool complete = location.Kind switch
+        {
+            SemanticContentSourceKind.Page => location.PageNumber.HasValue,
+            SemanticContentSourceKind.Paragraph => location.ParagraphNumber.HasValue,
+            SemanticContentSourceKind.TableCell => location.TableNumber.HasValue && location.RowNumber.HasValue
+                && location.ColumnNumber.HasValue && location.ParagraphNumber.HasValue,
+            SemanticContentSourceKind.SheetRow => location.PartNumber.HasValue && location.RowNumber.HasValue,
+            SemanticContentSourceKind.Slide or SemanticContentSourceKind.Chapter
+                or SemanticContentSourceKind.HelpTopic => location.PartNumber.HasValue,
+            _ => true,
+        };
+        if (!complete || location.PartNumber is <= 0 || location.PageNumber is <= 0 || location.ParagraphNumber is <= 0
+            || location.TableNumber is <= 0 || location.RowNumber is <= 0 || location.ColumnNumber is <= 0)
+            Add(failures, path, "positive", "sourceLocation 的序号必须大于 0。");
     }
 
     private static void ValidateSegments(

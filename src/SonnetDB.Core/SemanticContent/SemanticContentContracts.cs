@@ -227,6 +227,9 @@ public sealed record SemanticContentChunk
     /// <summary>可选的标题或章节标识。</summary>
     public string? Section { get; init; }
 
+    /// <summary>可选的页、段落或表格来源位置。</summary>
+    public SemanticContentSourceLocation? SourceLocation { get; init; }
+
     /// <summary>稳定标识别名，便于 RAG 引用代码使用。</summary>
     [JsonIgnore]
     public string StableId => Id;
@@ -234,6 +237,101 @@ public sealed record SemanticContentChunk
     /// <summary>ChunkId 别名，便于 SDK 迁移。</summary>
     [JsonIgnore]
     public string ChunkId => Id;
+}
+
+/// <summary>文档文本块在源对象中的可回读位置。</summary>
+public sealed record SemanticContentSourceLocation
+{
+    /// <summary>创建来源位置。</summary>
+    /// <param name="kind">来源类型。</param>
+    /// <param name="part">文档部件或源文件名。</param>
+    /// <param name="pageNumber">PDF 页号，从一开始。</param>
+    /// <param name="paragraphNumber">段落序号，从一开始。</param>
+    /// <param name="tableNumber">表格序号，从一开始。</param>
+    /// <param name="rowNumber">表格行号，从一开始。</param>
+    /// <param name="columnNumber">表格列号，从一开始。</param>
+    public SemanticContentSourceLocation(
+        SemanticContentSourceKind kind = SemanticContentSourceKind.Unknown,
+        string? part = null,
+        int? pageNumber = null,
+        int? paragraphNumber = null,
+        int? tableNumber = null,
+        int? rowNumber = null,
+        int? columnNumber = null)
+    {
+        Kind = kind;
+        Part = part;
+        PageNumber = pageNumber;
+        ParagraphNumber = paragraphNumber;
+        TableNumber = tableNumber;
+        RowNumber = rowNumber;
+        ColumnNumber = columnNumber;
+    }
+
+    /// <summary>来源类型。</summary>
+    public SemanticContentSourceKind Kind { get; init; }
+
+    /// <summary>文档部件或源文件名。</summary>
+    public string? Part { get; init; }
+
+    /// <summary>页号，从一开始。</summary>
+    public int? PageNumber { get; init; }
+
+    /// <summary>段落序号，从一开始。</summary>
+    public int? ParagraphNumber { get; init; }
+
+    /// <summary>表格序号，从一开始。</summary>
+    public int? TableNumber { get; init; }
+
+    /// <summary>表格行号，从一开始。</summary>
+    public int? RowNumber { get; init; }
+
+    /// <summary>表格列号，从一开始。</summary>
+    public int? ColumnNumber { get; init; }
+
+    /// <summary>演示页、工作表、章节或帮助主题的序号，从一开始。Part 保存工作表名或内部路径。</summary>
+    public int? PartNumber { get; init; }
+
+    /// <summary>返回稳定的来源展示文本。</summary>
+    public string ToDisplayString() => Kind switch
+    {
+        SemanticContentSourceKind.Page => $"{Part ?? "document"} page {PageNumber}",
+        SemanticContentSourceKind.TableCell => $"{Part ?? "document"} table {TableNumber} row {RowNumber} column {ColumnNumber} paragraph {ParagraphNumber}",
+        SemanticContentSourceKind.Paragraph => $"{Part ?? "document"} paragraph {ParagraphNumber}",
+        SemanticContentSourceKind.Slide => $"slide {PartNumber}",
+        SemanticContentSourceKind.SheetRow => $"{Part} row {RowNumber}",
+        SemanticContentSourceKind.Chapter => $"{Part} chapter {PartNumber}",
+        SemanticContentSourceKind.HelpTopic => $"{Part} topic {PartNumber}",
+        SemanticContentSourceKind.Image => $"{Part} OCR",
+        SemanticContentSourceKind.WebPage => Part ?? "HTML",
+        _ => Part ?? "document",
+    };
+}
+
+/// <summary>文本块来源的稳定类型。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<SemanticContentSourceKind>))]
+public enum SemanticContentSourceKind : byte
+{
+    /// <summary>未知来源。</summary>
+    Unknown = 0,
+    /// <summary>PDF 页面。</summary>
+    Page = 1,
+    /// <summary>普通段落。</summary>
+    Paragraph = 2,
+    /// <summary>DOCX 表格单元格中的段落。</summary>
+    TableCell = 3,
+    /// <summary>演示文稿中的幻灯片。</summary>
+    Slide = 4,
+    /// <summary>电子表格或分隔文本中的一行。</summary>
+    SheetRow = 5,
+    /// <summary>电子书中的章节。</summary>
+    Chapter = 6,
+    /// <summary>CHM 内的帮助主题。</summary>
+    HelpTopic = 7,
+    /// <summary>图片识别出的文本。</summary>
+    Image = 8,
+    /// <summary>HTML 正文。</summary>
+    WebPage = 9,
 }
 
 /// <summary>
@@ -551,6 +649,12 @@ public sealed record SemanticContentManifest
 
     /// <summary>默认 embedding profile 标识。</summary>
     public string? EmbeddingProfileId { get; init; }
+
+    /// <summary>生成正文快照的解析器身份。</summary>
+    public string? ParserId { get; init; }
+
+    /// <summary>生成正文快照的解析器合同版本。</summary>
+    public string? ParserVersion { get; init; }
 
     /// <summary>内容级派生索引状态。</summary>
     public SemanticIndexStateInfo IndexState { get; init; } = SemanticIndexStateInfo.Pending;

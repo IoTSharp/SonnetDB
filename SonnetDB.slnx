@@ -9,6 +9,7 @@
     <Project Path="src/SonnetDB.Protocol/SonnetDB.Protocol.csproj" />
     <Project Path="src/SonnetDB.Cli/SonnetDB.Cli.csproj" />
     <Project Path="src/SonnetDB.Core/SonnetDB.Core.csproj" />
+    <Project Path="src/SonnetDB.DocumentParsing/SonnetDB.DocumentParsing.csproj" />
     <Project Path="src/SonnetDB.Data/SonnetDB.Data.csproj" />
     <Project Path="src/SonnetDB.EntityFrameworkCore/SonnetDB.EntityFrameworkCore.csproj" />
     <Project Path="src/SonnetDB.Quartz/SonnetDB.Quartz.csproj" />
@@ -44,6 +45,7 @@
     <Project Path="samples/SonnetDB.SemanticImages/SonnetDB.SemanticImages.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/SonnetDB.DocumentParsing.Tests/SonnetDB.DocumentParsing.Tests.csproj" />
     <Project Path="tests/SonnetDB.Client.Tests/SonnetDB.Client.Tests.csproj" />
     <Project Path="tests/SonnetDB.CAP.Tests/SonnetDB.CAP.Tests.csproj" />
     <Project Path="tests/SonnetDB.Accuracy.Tests/SonnetDB.Accuracy.Tests.csproj" />

@@ -52,16 +52,17 @@ internal static partial class SonnetDbEndpoints
             registry.TryGet(db, out var database);
             await RunRagManagementAsync(ctx, async token =>
             {
-                if (operation is not ("rebuild" or "resume" or "discard" or "cleanup"))
+                if (operation is not ("rebuild" or "resume" or "discard" or "cleanup" or "ingest"))
                     throw new ArgumentException("不支持的 RAG 管理操作。");
-                // 单个 DTO 上界 16 KiB，未知字段被 source-generated 合同拒绝；不接受额外 provider 配置。
-                if (ctx.Request.ContentLength is > 16 * 1024) throw new ArgumentException("RAG 管理请求超过 16 KiB。");
+                // 请求只包含对象引用和 profile 身份，不携带正文；未知字段被 source-generated 合同拒绝。
+                int maxRequestBytes = operation == "ingest" ? 128 * 1024 : 16 * 1024;
+                if (ctx.Request.ContentLength > maxRequestBytes) throw new ArgumentException("RAG 管理请求超限。");
                 using var bodyDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 bodyDeadline.CancelAfter(TimeSpan.FromSeconds(10));
-                byte[] bytes = new byte[16 * 1024 + 1];
+                byte[] bytes = new byte[maxRequestBytes + 1];
                 int read = await ctx.Request.Body.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false,
                     bodyDeadline.Token).ConfigureAwait(false);
-                if (read > 16 * 1024) throw new ArgumentException("RAG 管理请求超过 16 KiB。");
+                if (read > maxRequestBytes) throw new ArgumentException("RAG 管理请求超限。");
                 var request = JsonSerializer.Deserialize(bytes.AsSpan(0, read), ServerJsonContext.Default.RagManagementRequest)
                     ?? throw new ArgumentException("RAG 管理请求不能为空。");
                 var result = await ctx.RequestServices.GetRequiredService<RagManagementService>()
@@ -82,12 +83,18 @@ internal static partial class SonnetDbEndpoints
         { await WriteSimpleErrorAsync(ctx, 503, "rag_embedding_failed", "可信模型调用未完成；请查询任务状态和脱敏审计。").ConfigureAwait(false); }
         catch (RagManagementProfileException)
         { await WriteSimpleErrorAsync(ctx, 409, "profile_mismatch", "请求 profile 与服务端可信配置不匹配。").ConfigureAwait(false); }
+        catch (RagDocumentVersionException)
+        { await WriteSimpleErrorAsync(ctx, 409, "rag_source_version_changed", "文档源对象版本已变化，请重新读取对象元数据后再摄取。").ConfigureAwait(false); }
         catch (DatabaseGenerationException exception)
         { await WriteSimpleErrorAsync(ctx, 409, exception.Code, "RAG generation 或任务身份已变化，请刷新状态后再操作。").ConfigureAwait(false); }
         catch (JsonException)
         { await WriteSimpleErrorAsync(ctx, 400, "bad_request", "RAG 请求 JSON 无效或含未允许字段。").ConfigureAwait(false); }
         catch (ArgumentException)
         { await WriteSimpleErrorAsync(ctx, 400, "bad_request", "RAG 管理参数无效，请检查 stream、revision、任务身份及操作字段。").ConfigureAwait(false); }
+        catch (RagDocumentInputException)
+        { await WriteSimpleErrorAsync(ctx, 400, "rag_document_invalid", "文档无法按支持的格式解析，未生成新的 active generation。").ConfigureAwait(false); }
+        catch (Exception exception) when (exception is InvalidDataException or NotSupportedException)
+        { await WriteSimpleErrorAsync(ctx, 400, "rag_document_invalid", "文档无法按支持的格式解析，未生成新的 active generation。").ConfigureAwait(false); }
         catch (TimeoutException)
         { await WriteSimpleErrorAsync(ctx, 504, "rag_timeout", "RAG 操作超时；请查询状态和审计，失败任务可续跑。").ConfigureAwait(false); }
         catch (OperationCanceledException) when (!ctx.RequestAborted.IsCancellationRequested)

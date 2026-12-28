@@ -9143,3 +9143,29 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - CI 兼容修复仅修改 `src/Testcontainers.SonnetDB/SonnetDbConfiguration.cs` 与 `src/Testcontainers.SonnetDB/SonnetDbBuilder.cs`，适配 Testcontainers 4.17.0 的 `connectionStringProviderFactory` 和工厂重载。`CHANGELOG.md` 已记录该变更。
 - 验证 PASS：`dotnet restore SonnetDB.slnx`；Release solution build 0 warning/0 error；规定 `dotnet format ... --verify-no-changes`；`git diff --check`；CI release/format 合同脚本。独立测试收据为 Accuracy 9/9、Identity 18/18、Benchmarks 90/90、CAP 42/42、Client 283/283、Core 9131/9133（2 个既有 skip）、EF Core 463/463、IoTSharp 1/1、LanguageServer 6/6、Media 29/29、Native 12/12、Quartz 4/4、主 SonnetDB.Tests 1808/1809（1 个既有 skip）。首次完整 solution test 在 30 分钟本地硬上限内未完成，并出现一次 GraphPreviewGate 子进程竞争失败。该测试单项和完整 Benchmarks 重跑均 PASS，因此首次整批记为 `UNKNOWN/TIMED_OUT`，不能写成整体 PASS。
 - 本轮未部署、未发布、未修改现场配置或数据库。Testcontainers 修复已提交为 `da032311` 并推送到 GitHub `origin/main` 与 Gitee `gitee/main`，两端独立读回同一 SHA，GitHub CI run `51413366567` 的 Format Check、Build & Test 和 Upload Coverage 均 PASS。外部 consumer 的分支清理仍按各仓库负责人和并行 dirty 工作边界处理。
+
+## 2026-12-28（Asia/Shanghai）issue #481 PDF/DOCX RAG 文档摄取
+
+- 当前工作树为共享 `main@8cfa019d47eabb26ed48464409a5304166e86a2a`，开始时干净，本轮未提交、推送、发布、部署、重启或修改外部数据库。只增加 issue #481 涉及的解析层、RAG 来源字段、CLI/Server 入口、测试、CHANGELOG 和专题文档，未清理或覆盖其它路径。
+- 新增 `src/SonnetDB.DocumentParsing`，使用 .NET ZIP/XML/压缩 API 解析 PDF、DOCX 和纯文本。默认单文件 16 MiB、PDF 4096 页、DOCX 100000 段落、抽取文本 4 MiB、DOCX 解压 32 MiB。快照记录 documentId、parserId/version、源 SHA-256、MIME、对象版本、模态、页/段落计数和块来源。PDF 支持常见文本操作符与未压缩/Flate/ASCIIHex/ASCII85 内容流，CID 字体 Unicode 映射边界已在 docs 记录。
+- `SemanticContentChunk`、RAG chunk 文档、搜索 candidate/hit 增加可选 `SemanticContentSourceLocation`。manifest 增加 parser 元数据。Server `ingest` 只接收 bucket/key/versionId 或 ETag 引用，固定对象版本后完成全部解析才调用 writer，失败不会发布部分 active generation。CLI bundle 新增 `documents` 数组，dry-run 和现有 embedding/checkpoint/generation 流程保持复用。管理审计只保存解析器、hash、MIME、版本和计数摘要，不保存正文。
+- 验证 PASS：`dotnet restore SonnetDB.slnx`；最终 `dotnet build SonnetDB.slnx --no-restore --configuration Release`，0 warning/0 error；规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/`，无格式诊断，保留工作区加载警告；`git diff --check`；解析器和 CLI 测试 5/5；现有 Core RAG writer/chunker/CLI 定向回归 45/45；Server `RagManagementEndpointTests` 12/12。
+- 未执行完整 solution test、NativeAOT publish、真实模型质量/容量、固定硬件、生产部署和现场验收。PDF 文本抽取对所有字体编码的完整 Unicode 结果仍未证明。下一步如需提交，应先在当前树复核 diff 与测试收据，再按授权执行 Conventional Commit，保留当前未提交工作供审阅。
+- 末次收口把仅含 `documents` 的 CLI dry-run 改为只验证解析、分块和来源合同，离线 snapshot bundle 的预计算向量校验保持原规则。变更后解析器/CLI 测试仍为 5/5，规定 format 与 Release solution build 再次 PASS。
+
+## 2026-12-28（Asia/Shanghai）多格式 RAG、NuGet 评估和 Excel 收口
+
+- 本轮继续使用共享 `main@8cfa019d47eabb26ed48464409a5304166e86a2a`，未提交、推送、发布、部署或修改外部数据库。工作树保留本任务所有产品、测试、文档和未提交的 NuGet 依赖修改。
+- RAG 解析范围扩展为 PDF、DOC/DOCX、PPT/PPTX、XLS/XLSX、CSV/TSV、ODF、RTF、EPUB、MOBI、FB2、CHM、HTML、纯文本、Markdown 和 PNG/JPEG/BMP/GIF/WebP OCR。来源位置覆盖页、段落、表格、幻灯片、工作表行、章节、帮助主题、图片和网页。网页 CLI/Server URL 入口只允许公网默认端口 HTTP(S)，重定向不降级，不发送 Cookie，不执行脚本或外部资源。
+- NuGet 评估结论：采用 PdfPig 0.1.16、DocumentFormat.OpenXml 3.5.1、DotnetPoi.Legacy 0.5.0、OfficeIMO 4.1.0 系列、AngleSharp 1.11.4、Tesseract.Managed 1.2.0 和 chi_sim 模型 4.1.1。移除 trim 不兼容的 ExcelDataReader 3.9.0，XLSX 改用 XLibur 0.961.0，XLS 使用 DotnetPoi.Legacy，XLSB 明确拒绝并要求转换为 XLSX 或 CSV。Excelize 作为 Go 方案保留评估结论，不逐行移植。它支持 XLSX/XLSM 及流式 API，BSD-3-Clause，但当前 Go 1.26 运行时和跨语言进程边界不值得替代已通过 AOT 的 XLibur。
+- XLBench 公开图表更新时间为 2026-12-27，XLibur 基准版本为 0.961.1-rc.39，Open XML SDK 为 3.5.1。公开的 OpenAndReadAll 为 XLibur 153.57 ms/30.37 MB、Open XML SDK 1101.79 ms/633.20 MB，OpenAndReadAllSheets 为 37.89 ms/7.82 MB、421.48 ms/162.81 MB。该结果是上游语料和机器证据，不是 SonnetDB 生产性能门禁。
+- 验证 PASS：完整 Release solution build 0 warning/0 error；规定 format 检查无格式诊断，仍保留工作区加载警告；Pdf/DOCX/CHM/OCR/XLSX parser tests 6/6；Core RAG writer/chunker/CLI 45/45；Server RagManagementEndpointTests 14/14；CLI NativeAOT win-x64 publish 0 warning/error；Server NativeAOT win-x64 publish 0 warning/error；独立 XLibur NativeAOT smoke 写入、重开并读取 `alpha|42|SUM(B1,8)`；真实本机 `7-zip.chm` 在修正 ITSF 尾目录内存布局后读取 70 个主题；简体中文与英文 PNG OCR 实测通过。
+- 依赖许可证和边界已写入 `docs/rag-document-ingestion.md`、`docs/rag-cli.md`、`CHANGELOG.md` 和 `THIRD_PARTY_NOTICES.md`。Context7 两次查询因 fetch failed 不可用，本轮改用 NuGet 包元数据、包内 README/XML、上游源码和本机 AOT/实文件测试。完整 solution test、正式容量/质量、固定硬件、生产部署、现场验收仍未执行。
+
+## 2026-12-28（Asia/Shanghai）XLibur 与 Excelize 评估收口
+
+- XLibur 0.961.0 已采用到 SonnetDB.DocumentParsing，只负责 XLSX。XLS 使用 DotnetPoi.Legacy 0.5.0，XLSB 当前明确拒绝。Open XML SDK 仍负责 DOCX/PPTX。ExcelDataReader 因正式 CLI NativeAOT 出现 IL2104 被移除，没有压制 trim 警告。
+- XLibur 包声明 MIT、net8/net9/net10/net11 和 NativeAOT/trim 支持。上游 XLBench 页面更新时间为 2026-12-27 15:02:04Z，公开结果显示 XLibur 0.961.1-rc.39 相比 Open XML SDK 3.5.1 在 OpenAndReadAll、20-sheet read、create/save 和 recalculate 场景速度与内存明显更低。该数据属于上游语料和机器，不能升级为 SonnetDB 生产性能结论。
+- 独立 XLibur NativeAOT smoke PASS，创建、保存、重开 XLSX 并读回 alpha|42|SUM(B1,8)。新增 parser test 覆盖 XLibur XLSX 共享字符串、数字、公式和工作表行来源，文档测试总数 6/6 PASS。CLI 和 Server 正式 win-x64 NativeAOT publish 均 PASS，0 warning/0 error。
+- Excelize 评估结论为保留观察，不逐行翻写。Excelize 是 BSD-3-Clause 的 Go 库，当前上游要求 Go 1.26，支持 XLSX/XLSM/XLAM/XLTM/XLTX 和流式 API，但 XLBench 图表未包含 Excelize。逐行移植会复制 OOXML、公式、共享字符串、样式、压缩安全和流式状态机，维护成本高，当前 XLibur 已满足 C#、NativeAOT 和现有基准目标。若未来目标语料证明 XLibur 不足，再评估 Go helper 或协议隔离服务。
+- 最终编译、测试和门禁：Release solution build PASS，0 warning/error。规定 format PASS，仅保留既有 workspace loading warning。git diff --check PASS。Core RAG 定向 45/45。Server RAG 管理端点 14/14。文档解析和真实 CHM/OCR/XLSX CLI 回归 6/6。未执行完整 solution test、正式容量质量、固定硬件、生产部署和现场验收，当前仍无 commit/push/deploy。

@@ -10,7 +10,7 @@ sndb rag ingest --input ./rag-bundle.json --path ./data --stream manuals --repla
 sndb rag resume --input ./rag-bundle.json --path ./data --stream manuals
 ```
 
-`ingest` 接受**完整期望快照**，省略上次的内容会从新 active generation 删除该内容，所以实际写入必须显式传入 `--replace-snapshot`。空 `manifests` 发布空集合。`--dry-run` 只验证输入、profile 和向量绑定，不打开数据库，也不预测目标端删除数量；输出 `targetNotRead: true`。
+`ingest` 接受**完整期望快照**，省略上次的内容会从新 active generation 删除该内容，所以实际写入必须显式传入 `--replace-snapshot`。空 `manifests` 发布空集合。`documents` 模式可以从本地文件和显式允许的公网 URL 生成完整 snapshot。仅含 `documents` 的 `--dry-run` 验证解析、来源和分块，不要求预计算向量。旧 snapshot bundle 的 `--dry-run` 仍验证向量绑定。不打开数据库，也不预测目标端删除数量，输出 `targetNotRead: true`。
 
 失败或取消保留 staging 与冻结任务。`resume` 从数据库读取该任务，忽略 bundle 的 `snapshot`（可以省略），只需要原来的完整 `profile` 和尚缺的预计算向量。已成功的 chunk 可以复用。已有未完成任务时，新 `ingest` 会拒绝替换；SDK 的 `DiscardPendingAsync` 可显式放弃尚未发布的任务。重启后的续跑受数据库 WAL 耐久配置约束；受控重开测试不代表硬件掉电证据。
 
@@ -18,7 +18,20 @@ sndb rag resume --input ./rag-bundle.json --path ./data --stream manuals
 
 ## Bundle 合同
 
-根字段：`schemaVersion: 1`、`profile`、`snapshot`（ingest 必需）和 `vectors`。
+根字段：`schemaVersion: 1`、`profile`、`snapshot`、`documents` 和 `vectors`。`snapshot` 与 `documents` 不能同时提供。文档数组的每项必须指定 `path` 或 `url` 之一，可选 `documentId`、`mimeType` 和 `expectedSha256`。
+
+```json
+{
+  "schemaVersion": 1,
+  "profile": { "id": "local-document-v1", "provider": "fixture", "model": "fixture", "revision": "1", "dimensions": 384, "supportedModalities": ["Document", "Text"], "dataEgressPolicy": { "mode": "LocalOnly", "auditRequired": true } },
+  "documents": [
+    { "path": "D:/manuals/guide.docx", "documentId": "manuals/guide" },
+    { "url": "https://example.org/manual.html", "documentId": "web/manual" }
+  ]
+}
+```
+
+网页源必须带 `--allow-web`。读取器只允许公网默认端口 HTTP(S)，最多 3 次不降级重定向，不执行脚本，不加载外部资源，按解压后正文大小和超时限制读取。
 
 每个向量通过 `(chunkId, textSha256)` 绑定正文；SHA-256 使用精确 UTF-8 字节，大小写十六进制均可。命令检查完整维度和有限数值，writer 进一步检查 profile 归一化合同。不能用同一个 profile ID 更换 provider、模型、revision、维度或其他合同字段；模型换代需要新 ID。
 
@@ -66,7 +79,7 @@ sndb rag resume --input ./rag-bundle.json --path ./data --stream manuals
 
 读取端必须通过 `database.Generations.AcquireActive(stream)` 获取租约，再按 `RagIngestionWriter.ChunksResourceRole` 打开本版本的 Document collection；正文和向量索引分别为 `rag_text` 与 `rag_vector`。旧版本仍服务已有租约，`CleanupRetired` 在租约释放后清理旧 Document、FullText、Vector 和快照 KV。
 
-当前 CLI 支持 Text/Document 分块的预计算向量和显式在线 embedding。远程数据库摄取、自动文件解析、媒体分段、固定硬件容量和真实模型质量评测仍未完成。SDK 合同见 [RAG 持久摄取](rag-ingestion-core.md)，Copilot 接线见 [可回滚迁移](copilot-rag-migration.md)。
+当前 CLI 支持多格式文件/网页解析、图片 OCR、Text/Document 分块的预计算向量和显式在线 embedding。Server 管理入口也支持固定对象版本或安全网页 URL。媒体时间轴分段、固定硬件容量和真实模型质量评测仍需独立验收。SDK 合同见 [RAG 持久摄取](rag-ingestion-core.md)，解析器合同见 [RAG 文档摄取](rag-document-ingestion.md)，Copilot 接线见 [可回滚迁移](copilot-rag-migration.md)。
 
 ## 在线 provider
 

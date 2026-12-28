@@ -13,6 +13,8 @@ namespace SonnetDB.SemanticContent;
     WriteIndented = false)]
 [JsonSerializable(typeof(SemanticObjectReference))]
 [JsonSerializable(typeof(SemanticContentChunk))]
+[JsonSerializable(typeof(SemanticContentSourceLocation))]
+[JsonSerializable(typeof(SemanticContentSourceKind))]
 [JsonSerializable(typeof(SemanticContentSegment))]
 [JsonSerializable(typeof(SemanticEmbeddingBinding))]
 [JsonSerializable(typeof(EmbeddingProfile))]

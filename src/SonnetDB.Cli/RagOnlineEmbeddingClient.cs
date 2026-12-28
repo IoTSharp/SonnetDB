@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using SonnetDB.DocumentParsing;
 using SonnetDB.SemanticContent;
 
 namespace SonnetDB.Cli;
@@ -113,6 +114,23 @@ internal sealed class RagOnlineEmbeddingClient : IDisposable
             await _audit.FlushAsync(deadline.Token).ConfigureAwait(false);
             _auditFile!.Flush(flushToDisk: true);
         }
+    }
+
+    internal async ValueTask RecordDocumentsAsync(
+        IReadOnlyList<RagDocumentAuditSource> sources,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        token.ThrowIfCancellationRequested();
+        if (_audit is null || sources.Count == 0)
+            return;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        string json = JsonSerializer.Serialize(new RagCliDocumentAudit(DateTimeOffset.UtcNow, _profile.Id, sources),
+            RagCliJsonContext.Default.RagCliDocumentAudit);
+        await _audit.WriteLineAsync(json.AsMemory(), deadline.Token).ConfigureAwait(false);
+        await _audit.FlushAsync(deadline.Token).ConfigureAwait(false);
+        _auditFile!.Flush(flushToDisk: true);
     }
 
     public void Dispose()
