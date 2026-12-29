@@ -9195,7 +9195,7 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 
 ## 2026-12-29（Asia/Shanghai）#481 父章节检索、解析快照持久化与文本 PDF 表格
 
-- 共享 `main@bf46502bf41bedef5bfa3343cdf1dfeb70f85eb4`，起始工作树干净。主智能体负责 Core 父子检索、评测和集成审查，两位协作智能体负责 Server 缓存和 PDF。仅本地实现和验证，新增 OfficeIMO.Reader.All 4.1.0 依赖，不引入 MinerU、专用中间格式或外部解析服务。未暂存、提交、推送、发布、部署或修改远端 issue。
+- 共享 `main@d0c57bc260c4905ce9b8b9153ef3510c211c93ea`，起始工作树干净。主智能体负责 Core 父子检索、评测和集成审查，两位协作智能体负责 Server 缓存和 PDF。新增 OfficeIMO.Reader.All 4.1.0 依赖，不引入 MinerU、专用中间格式或外部解析服务。本阶段实现已提交并推送到 `origin/main`，未发布、部署或修改远端 issue。
 - [父章节检索](docs/rag-search-fusion.md#按需返回父章节上下文) 默认关闭。通过 `MaxParentContextCharacters` 启用，重排后仅在同一租约中扩展同内容、来源、部件及父节的连续授权分块，保留原命中和逐块引用。旧索引缺少编号时不扩展。Markdown、DOCX、PDF 的 `layout` 解析版本为 3，其它仍为 2。
 - Server 使用受保护的 `rag-ingestion-jobs` KV 和 generation 游标保存最近批次的有界解析索引，复用已发布清单正文。重开、版本及参数失效、跨库与删除隔离、损坏回退和失败保护均经过本地测试。PDF 使用 PdfPig 字形坐标识别规则表格，表头和数据格独立定位。证据不足时回退原文，不做跨页续表推断。
 - [固定工程样例](docs/rag-document-ingestion.md#本地质量与增量对照) 使用词频向量，重开本地索引后小块首位命中保留原排名，完整处置 0/5 → 5/5，混引 0/5，同一索引 10 个向量。常规 layout 使用 5 个向量也达到 5/5。单页泵参数 PDF 2/2 正确行列，混引 2/2 → 0/2，向量 1 → 9，输入字符 58 → 182。
