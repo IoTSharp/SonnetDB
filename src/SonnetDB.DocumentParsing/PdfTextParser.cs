@@ -9,7 +9,7 @@ namespace SonnetDB.DocumentParsing;
 
 internal static class PdfTextParser
 {
-    internal static void Read(ReadOnlyMemory<byte> bytes, string part, DocumentText output)
+    internal static void Read(ReadOnlyMemory<byte> bytes, string part, DocumentText output, bool layoutAware = false)
     {
         if (!bytes.Span.StartsWith("%PDF-"u8) || bytes.Span.LastIndexOf("%%EOF"u8) < Math.Max(0, bytes.Length - 1024))
             throw new InvalidDataException("PDF 头或尾部无效。");
@@ -23,6 +23,8 @@ internal static class PdfTextParser
         });
         if (pdf.IsEncrypted || pdf.NumberOfPages > output.Limits.MaxPages)
             throw new InvalidDataException("PDF 已加密或页数超限。");
+        var layout = layoutAware && pdf.NumberOfPages >= PdfPageLayout.MinimumPages
+            ? new PdfPageLayout(output) : null;
         for (int i = 1; i <= pdf.NumberOfPages; i++)
         {
             output.NextPart();
@@ -33,9 +35,23 @@ internal static class PdfTextParser
             string text = ContentOrderTextExtractor.GetText(page);
             if (string.IsNullOrWhiteSpace(text) && page.NumberOfImages != 0)
                 throw new InvalidDataException("PDF 包含未识别的扫描页。请先对扫描页做 OCR。");
-            output.Add(text, new(SemanticContentSourceKind.Page, part, pageNumber: i),
-                FormattableString.Invariant($"page:{i}"));
+            if (layout is null)
+                AddPage(i, text);
+            else
+                layout.Collect(page, text);
         }
+        if (layout is not null)
+        {
+            for (int i = 1; i <= pdf.NumberOfPages; i++)
+            {
+                output.Token.ThrowIfCancellationRequested();
+                AddPage(i, layout.GetText(i));
+            }
+        }
+
+        void AddPage(int number, string text)
+            => output.Add(text, new(SemanticContentSourceKind.Page, part, pageNumber: number),
+                FormattableString.Invariant($"page:{number}"));
     }
 
     // PdfPig 负责字体、页面树和解码参数。累计每层过滤器输出，对 Flate 在分配完整输出前检查解压量。

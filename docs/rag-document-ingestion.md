@@ -28,7 +28,7 @@ SonnetDB 的 RAG 文档解析位于 `SonnetDB.DocumentParsing`。该项目由 CL
 | XLSX | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | XLibur 按工作表行提取单元格值，保留共享字符串和公式可读值 |
 | XLS | `application/vnd.ms-excel` | DotnetPoi.Legacy 按工作表行提取单元格值 |
 | XLSB | `application/vnd.ms-excel.sheet.binary.macroenabled.12` | 当前 AOT 合同显式拒绝，请先转换为 XLSX 或 CSV |
-| CSV、TSV | `text/csv`、`text/tab-separated-values` | ExcelDataReader 按行提取分隔值 |
+| CSV、TSV | `text/csv`、`text/tab-separated-values` | 内置有界分隔文本读取器按行提取字段 |
 | ODT、ODS、ODP | OpenDocument MIME | OfficeIMO.OpenDocument 提取段落、工作表行和幻灯片 |
 | RTF | `application/rtf` | OfficeIMO.Rtf 提取纯文本段落 |
 | EPUB | `application/epub+zip` | OfficeIMO.Epub 按 spine 章节提取文本 |
@@ -44,6 +44,80 @@ SonnetDB 的 RAG 文档解析位于 `SonnetDB.DocumentParsing`。该项目由 CL
 PDF 解析使用 PdfPig，支持常见页面树、字体、ActualText 和过滤器。JBIG2、JPEG2000 或损坏字体无法抽取时会失败或跳过不确定内容。扫描 PDF 页面不会自动把图片当正文，调用方应先使用图片 OCR 入口生成可审计文本。
 
 所有读取器都禁止脚本和外部资源。XML 禁止 DTD 和外部实体，HTML 不创建浏览上下文，CHM 不启动 Windows Help Viewer。每个读取器都检查取消令牌、字节、展开、字符、条目和内容计数预算。解析器异常会被转换为脱敏的固定错误信息。
+
+## 知识库预处理
+
+在 CLI 的 `documents[]` 或 Server 的对象 `sources[]` 中按文件设置 `"preprocessing": "layout"`。省略或传入 `null` 时沿用原读取方式。未知值、未支持的格式或对网页 URL 设置预处理都会报错。处理在 SonnetDB 的 C# 解析层内完成，保持原 MIME 类型，无需额外服务、模型和专用中间文件。
+
+| 输入 | 模态与解析器 | 处理与定位 |
+| --- | --- | --- |
+| 文本 PDF | Document，`sonnetdb.pdf-layout` | 有充分重复证据时过滤后续相同页眉或页脚，保留首次出现、物理页码和空页计数 |
+| DOCX | Document，`sonnetdb.docx-layout` | 按 Heading1–6 或直接标注的大纲 0–5 级合并正文，略过独立页眉页脚部件，保留脚注、尾注及单元格的表、行、列、段落定位 |
+| Markdown | Text，`sonnetdb.markdown-layout` | 根据 ATX 标题分节，识别围栏代码与管线表，保留起始段号和已识别表格的表号、行号 |
+| XLSX、CSV、TSV | Document，`sonnetdb.spreadsheet-layout` | 以每张工作表或分隔文件的首个非空行为候选表头，保留工作表名、序号和数据行号 |
+
+CLI bundle 中的 `documents` 示例。混合输入的 profile 需要同时支持 `Text` 和 `Document`。
+
+```json
+[
+  { "path": "D:/manuals/repair.docx", "documentId": "pump/repair", "preprocessing": "layout" },
+  { "path": "D:/manuals/checks.md", "documentId": "pump/checks", "preprocessing": "layout" },
+  { "path": "D:/manuals/specs.xlsx", "documentId": "pump/specs", "preprocessing": "layout" },
+  { "path": "D:/manuals/guide.pdf", "documentId": "pump/guide", "preprocessing": "layout" }
+]
+```
+
+Server 的 `sources` 数组使用相同字段。下面是一个数组元素，版本号应替换为对象存储中的实际版本。
+
+```json
+{ "bucket": "manuals", "key": "pump/ratings.csv", "versionId": "v1", "documentId": "pump/ratings", "preprocessing": "layout" }
+```
+
+摄取会发布完整期望快照，务必保留其它仍需索引的源。可以先按 [CLI 合同](rag-cli.md) 做 `--dry-run`。切换预处理会改变解析器身份、正文和部分块 ID，离线向量需重新核对绑定。恢复任务使用已冻结的快照。
+
+### 标题与阅读顺序
+
+同一节中的短段按源顺序合并，默认目标为 800 个 UTF-16 字符。标题路径放入正文开头，让“泵站 / 检修”和“泵站 / 启动”下的同一行文字带上不同语境。超过 266 字符的标题路径只收录一次，避免反复扩张。独立表格行和围栏代码不与邻近正文拼接。长块仍由通用 chunker 拆分，后续片段不保证重复表头或标题。
+
+偏移对应处理后的快照文本。合并后的正文定位到第一个正文段落。Markdown 中标题、空行分隔的段落、围栏和展开后的每条表格数据行都占一个块号。Markdown 为有限语法，保留正文中的链接字符串，不跟随链接。
+
+### 参数表和列名
+
+例如 `型号,额定电压,额定电流` 下的一行 `AB7,24V,5A` 会生成以下独立文本，字段之间以制表符分隔。
+
+```text
+型号: AB7	额定电压: 24V	额定电流: 5A
+```
+
+- Markdown 管线表要求列名非空且唯一、分隔行每列至少三个连字符、数据等宽。支持对齐标记、转义管线和无外框表。最多展开 128 列，表头行最长 4,096 字符。复杂链接、内联代码、HTML、列数不一致等情况保留整块原文。表头记第 1 行，分隔行不计，数据从第 2 行开始。
+- XLSX、CSV、TSV 的 `layout` 适用于首行是列名的单表资料。表头需有 2–256 列，每列至多 128 字符，含字母或汉字、无控制字符，去首尾空白后不区分大小写且唯一。重复或缺失列名、单行表都保留原文。遇到列数变化时从该行起停止套用表头。工作表之间重新识别。CSV、TSV 只支持单行记录，未闭合引号导致整批失败。无标题数据或同一工作表含多个等宽子表时建议使用默认模式。
+- DOCX 继续逐单元格保留精确出处。当前没有推断合并单元格或跨页表格的关系。扩写的标题和列名计入字符预算。
+
+### 文本 PDF 的固定页边内容
+
+只检查内容流首行和末行。相同候选需在至少 3 页出现且覆盖至少 75% 的非空页，位于上下 6% 且距离边缘最多 48 磅。还需同时满足页面尺寸、位置、字号、文字一致，与正文间隔明显、字号小于多数正文字符，并存在不同正文。原始抽取量在过滤前校验。动态页码、旋转页面和证据不足的内容优先保留。多栏顺序和扫描页识别仍沿用原 PDF 边界。
+
+### 解析缓存和移动段落复用
+
+Server 对每个打开的数据库只缓存最近一次成功摄取的一批对象文本快照，限 32 份、合计 2,097,152 个正文字符和 4,096 个块。超额文档正常摄取但不加入缓存。缓存不会落盘，重开数据库后首次摄取需重解析。URL 和 CLI 不使用该缓存。
+
+命中要求数据库实例、stream、revision、文档 ID、对象版本与 ETag、实际字节摘要、声明的 MIME、预处理方式和解析器版本一致。每次仍读取对象、校验期望 SHA-256，按当前 profile 创建清单，执行 revision 检查。失败批次不替换缓存。Server 源摘要的 `parseCacheHit` 表示跳过了解析，`embeddedChunks` 和 `reusedChunks` 分别统计新向量与复用向量。
+
+Server 和在线 CLI 允许同一内容 ID、完整模型合同下的相同正文移动后继续复用向量，采用新位置和新分块 ID。离线 CLI 仍绑定预计算块 ID。直接调用 writer 时，只有向量完全由正文和 profile 决定才应将 `RagIngestionWriterOptions.ReuseMovedText` 设为 `true`，续跑时沿用相同设置。默认值为 `false`。强制重建和更换模型不会沿用旧模型向量。新 generation 仍完整构建索引。
+
+### 本地质量与增量对照
+
+运行 `KnowledgeRetrievalTests` 可复核 3 份工程手册和 5 条人工标注的型号、故障码查询。两条路径采用同一词频向量和全文检索，分别写入独立流，关闭并重开数据库后复查每条首位结果。独立命中要求来源、章节、故障和操作步骤正确，且不混入其它处置。
+
+| 本地固定样例 | 默认 Markdown | layout |
+| --- | ---: | ---: |
+| 首位命中正确手册 | 5/5 | 5/5 |
+| 独立命中目标处置 | 1/5 | 5/5 |
+| 混入其它处置 | 4/5 | 0/5 |
+| 引错手册或处置 | 0/5 | 0/5 |
+| 首次写入向量数 | 3 | 5 |
+
+`RagManagementEndpointTests` 中两节手册首次生成 2 个向量，重复摄取命中解析缓存且未再次调用模型。开头插入独立章节后只生成 1 个新向量，复用 2 个，原目标段号从 5 更新为 7。测试使用本地服务和测试向量。分节可能增加首次建库向量数，列名扩写也会增加输入字符量。生产收益需另测真实工程语料的引用准确率、模型 token、耗时和存储。
 
 ## NuGet 组件评估
 

@@ -20,6 +20,8 @@ sndb rag resume --input ./rag-bundle.json --path ./data --stream manuals
 
 根字段：`schemaVersion: 1`、`profile`、`snapshot`、`documents` 和 `vectors`。`snapshot` 与 `documents` 不能同时提供。文档数组的每项必须指定 `path` 或 `url` 之一，可选 `documentId`、`mimeType` 和 `expectedSha256`。
 
+本地文件可选 `"preprocessing": "layout"`，支持文本 PDF 的固定页眉页脚过滤、DOCX 和 Markdown 章节分块，以及 Markdown、XLSX、CSV、TSV 表头继承。省略时沿用原解析方式。网页 URL 不接受该字段。在线向量生成可以复用同一文档中位置变化但正文完全相同的块，离线仍按块 ID 和正文摘要匹配。示例、模态和限制见[知识库预处理](rag-document-ingestion.md#知识库预处理)。
+
 ```json
 {
   "schemaVersion": 1,

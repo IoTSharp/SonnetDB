@@ -9170,3 +9170,25 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - Excelize 评估结论为保留观察，不逐行翻写。Excelize 是 BSD-3-Clause 的 Go 库，当前上游要求 Go 1.26，支持 XLSX/XLSM/XLAM/XLTM/XLTX 和流式 API，但 XLBench 图表未包含 Excelize。逐行移植会复制 OOXML、公式、共享字符串、样式、压缩安全和流式状态机，维护成本高，当前 XLibur 已满足 C#、NativeAOT 和现有基准目标。若未来目标语料证明 XLibur 不足，再评估 Go helper 或协议隔离服务。
 - 最终编译、测试和门禁：Release solution build PASS，0 warning/error。规定 format PASS，仅保留既有 workspace loading warning。git diff --check PASS。Core RAG 定向 45/45。Server RAG 管理端点 14/14。文档解析和真实 CHM/OCR/XLSX CLI 回归 6/6。未执行完整 solution test、正式容量质量、固定硬件、生产部署和现场验收，当前仍无 commit/push/deploy。
 - 已按用户授权提交并推送本轮多格式 RAG 变更。功能提交为 `769a2b88d63efea6160d36f9651fbd02bb5b7415`，提交信息为 `feat(rag): support multi-format document ingestion`。`git push origin main` 成功，随后 `git rev-parse HEAD` 与 `git ls-remote origin refs/heads/main` 均读回同一 SHA。格式检查、差异检查和前述 Release/AOT/定向回归仍为 PASS。远端推送仅返回 GitHub Dependabot 存在 1 个 moderate vulnerability 的提示，本轮没有处理该独立安全事项。
+
+## 2026-12-29（Asia/Shanghai）#481 后续文档版面预处理与 MinerU 导出
+
+- 共享 `main@66a05b44e877391016db6a214e264187b80ec19c` 起始干净，GitHub main 读回相同。核对原线程、GitHub #481（仍开放）、MinerU `61a9969cc6090da503be4c00dd91b761ae31cad3` 及 DocVortex 0.10.1 投影。Context7 正文查询失败后已对照上游官方文档、源码、测试及本地 SDK 引用。不引入外部解析服务、模型或新 NuGet。
+- 本轮只涉及 DocumentParsing、CLI/Server 文件和对象源合同、定向测试、[专题文档](docs/rag-document-ingestion.md#知识库预处理)、CLI 说明和变更记录。`preprocessing` 可选 `layout`（DOCX 和 Markdown）或 `mineru`（Structured Content 与 Content List V1/V2 子集），默认不变。保留源 MIME、SHA-256、对象版本、来源和既有原子发布。MinerU 文件身份只指向 JSON，V2 按数组位置计页，不推断选页来源。
+- 本地 SDK 11.0.101。初测修正测试中可空长整型偏移的切片转换，以及负 page_idx 与初始页号相撞问题。最终 `dotnet restore SonnetDB.slnx`、Release solution build（0 警告 0 错误）、文档与 CLI 30/30、Server RagManagementEndpointTests 15/15、Core writer/chunker/search/CLI 69/69 通过。Server 本地对象与测试向量验证混合批次失败保留原索引、检索回读页和块、重复摄取不再调用模型、审计脱敏。两个合成 12 页样例输入字符分别从 3653 降至 480、18357 降至 5892，稀疏样例向量条数从 5 增至 12。
+- `git diff --check` 通过。规定的 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` 初次因新测试初始化器换行失败，修正后文件检查、文档 30/30 和完整格式复查均通过。保留工作区加载警告，退出码 0。交接文档在复查后补记，提交前仍须按最终工作树复跑门禁。
+- 未做完整 solution test、NativeAOT 发布、真实 MinerU 进程或真实模型质量、计费、容量及生产验收。下一步用同批工程手册和标注问题比较命中页、错误引用、token、向量数及解析耗时。未经授权未提交、推送、变更 issue、发布或部署。Cordonix 构建与测试进程已退出，临时数据库由测试清理，无另起服务或下载的模型。
+
+## 2026-12-29（Asia/Shanghai）#481 原生文档预处理、解析缓存和移动段落复用
+
+- 共享 `main@66a05b44e877391016db6a214e264187b80ec19c`，接续上轮未提交的 19 项改动。按用户要求只学习文档结构处理方法，移除本会话此前增加的未发布 MinerU JSON 适配器、专用选项、测试和使用示例，上一节的专用格式与输入量数据仅为历史记录。普通 JSON 保持默认文本路径。本轮无需外部格式、模型、服务或新增 NuGet。
+- 四个协作智能体分别完成 Markdown 表头继承、PDF 固定页边内容处理、Core 移位块向量复用、固定语料检索评估。主智能体审查并集成，增加 XLSX/CSV/TSV 表头继承、Server 同库同流同版本有界解析缓存、离线及自定义 provider 兼容保护、缓存隔离和端点测试。原生 `layout` 只在显式选择时生效，详情见[使用合同和证据](docs/rag-document-ingestion.md#知识库预处理)。缓存只存最近成功批次的文本快照，按库实例隔离，重开失效。在线 CLI 和 Server 使用 `ReuseMovedText`，SDK 默认为 false，离线 CLI 仍按块 ID 匹配。
+- 本地 SDK 11.0.101。首次变更文件格式预检有一个初始化器换行诊断，修正后规定的完整格式检查通过（工作区加载警告仍在）。新增缓存隔离测试首次编译报 CS0234，已给 Server 测试项目显式引用仓内解析项目。修正后 `dotnet restore SonnetDB.slnx` 和完整 Release 构建 0 警告 0 错误。文档解析与检索 48/48、Server RAG 16/16、Core writer/management/chunker/search/CLI 86/86，全计 150/150。差异及新增文件空白检查通过。
+- 固定 3 份 Markdown 工程手册、5 个查询、词频向量和真实本地索引重开，Top 1 正确手册均为 5/5，混入其它处置 4→0，首次向量 3→5。Server 测试提供程序验证同源重复命中解析缓存，插入首节新生成 1 个、复用 2 个向量，原第 5 段定位到第 7 段。失败批次保持旧索引。移位复用仍完整发布新 generation。
+- 未执行完整 solution test、NativeAOT 发布、真实模型质量、目标工程语料、计费或生产验收。下一步先量化真实手册页边误删、表头关联、引用准确性、向量规模和费用，再评估跨页表格与多栏识别。未暂存、提交、推送、修改远端 issue、部署或外发。四个协作智能体已关闭，Cordonix 回报命令子进程已清理，测试独占临时目录由测试回收，无新增常驻服务。
+
+## 2026-12-29（Asia/Shanghai）#481 原生 RAG 交付与下一阶段
+
+- 用户已授权把上述原生文档预处理、解析缓存、移动段落复用、评测及文档共 29 个文件提交并推送到跟踪分支 `origin/main`。提交前本地和 GitHub 的 `main` 均为 `66a05b44e877391016db6a214e264187b80ec19c`。交付提交为包含本条记录的 `feat(rag): add native document layout processing and incremental reuse`，推送结果以独立远端引用回读为准。
+- 已验证 Release 完整构建和 150 项定向回归。交付时在最终文件集重新运行还原和格式检查，检查暂存范围与工作树。未授权发布、部署或变更远端 issue。无新增常驻服务和独占临时目录。
+- 新会话继续按原生路线实现父子块检索、持久化解析快照缓存、文本 PDF 表格识别，沿用固定查询集并补正确引用、权限、预算和恢复测试。保留默认路径与来源身份，只参考上游方法，不引入外部解析器或专用中间格式。真实业务语料和真实模型质量仍需分开验收。

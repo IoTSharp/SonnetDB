@@ -53,7 +53,8 @@ internal sealed class DocumentText(RagDocumentParseOptions limits, CancellationT
             ParserVersion = RagDocumentParser.ParserVersion,
             SourceHash = hash,
             MimeType = mime,
-            Modality = parser == "sonnetdb.plain-text" ? SemanticContentModality.Text : SemanticContentModality.Document,
+            Modality = parser is "sonnetdb.plain-text" or "sonnetdb.markdown-layout"
+                ? SemanticContentModality.Text : SemanticContentModality.Document,
             ObjectVersion = string.IsNullOrWhiteSpace(source.ObjectReference.VersionId)
                 ? source.ObjectReference.ETag! : source.ObjectReference.VersionId,
             SizeBytes = length,

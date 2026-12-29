@@ -68,6 +68,73 @@ public sealed class RagDocumentParserTests
     }
 
     [Fact]
+    public void LayoutDocx_GroupsProcedureUnderHeadingsAndKeepsCellsAddressable()
+    {
+        byte[] bytes = CreateDocx("""
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Pump</w:t></w:r></w:p>
+                <w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Repair</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Lock</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Drain</w:t></w:r></w:p>
+                <w:tbl><w:tr><w:tc><w:p><w:r><w:t>24 V</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+              </w:body>
+            </w:document>
+            """);
+        var source = new RagDocumentSource("manual", "guide.docx", null, SourceReference);
+        var plain = RagDocumentParser.Parse(source, bytes);
+        var doc = RagDocumentParser.Parse(source with { Preprocessing = "layout" }, bytes);
+        Assert.Equal("sonnetdb.docx-layout", doc.ParserId);
+        Assert.Equal(plain.SourceHash, doc.SourceHash);
+        Assert.Equal(plain.MimeType, doc.MimeType);
+        Assert.Equal(5, plain.Blocks.Count);
+        Assert.Equal(2, doc.Blocks.Count);
+        Assert.Equal("Pump / Repair\nLock\nDrain", doc.Blocks[0].Text);
+        Assert.Equal(3, doc.Blocks[0].Location.ParagraphNumber);
+        Assert.Equal("Pump / Repair\n24 V", doc.Blocks[1].Text);
+        Assert.Equal(plain.Blocks[4].Location, doc.Blocks[1].Location);
+        Assert.Throws<InvalidDataException>(() => RagDocumentParser.Parse(source with { Preprocessing = "unknown" }, bytes));
+    }
+
+    [Fact]
+    public void LayoutMarkdown_IsolatesCodeAndTableAndKeepsTextModality()
+    {
+        const string text = """
+            # Motor
+            ## Repair
+            Stop.
+
+            Drain.
+
+            ~~~sh
+            # comment
+            exit
+            ~~~
+            | Model | V |
+            | --- | --- |
+            | A | 24 |
+            ## Start
+            Go.
+            """;
+        var source = new RagDocumentSource("manual", "guide.md", null, SourceReference);
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        Assert.Single(RagDocumentParser.Parse(source, bytes).Blocks);
+        var doc = RagDocumentParser.Parse(source with { Preprocessing = "layout" }, bytes);
+        Assert.Equal("sonnetdb.markdown-layout", doc.ParserId);
+        Assert.Equal(SemanticContentModality.Text, doc.Modality);
+        Assert.Equal(4, doc.Blocks.Count);
+        Assert.Equal("Motor / Repair\nStop.\nDrain.", doc.Blocks[0].Text);
+        Assert.Equal(3, doc.Blocks[0].Location.ParagraphNumber);
+        Assert.Equal("Motor / Repair\n~~~sh\n# comment\nexit\n~~~", doc.Blocks[1].Text);
+        Assert.Equal("Motor / Repair\nModel: A\tV: 24", doc.Blocks[2].Text);
+        Assert.Equal(6, doc.Blocks[2].Location.ParagraphNumber);
+        Assert.Equal(1, doc.Blocks[2].Location.TableNumber);
+        Assert.Equal(2, doc.Blocks[2].Location.RowNumber);
+        Assert.Equal("Motor / Start\nGo.", doc.Blocks[3].Text);
+        Assert.Throws<InvalidDataException>(() => RagDocumentParser.Parse(source with { Preprocessing = "unknown" }, bytes));
+    }
+
+    [Fact]
     public void ParseXlsx_UsesXLiburAndPreservesWorksheetRowSource()
     {
         byte[] bytes;

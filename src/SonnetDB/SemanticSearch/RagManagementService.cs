@@ -15,6 +15,8 @@ namespace SonnetDB.SemanticSearch;
 
 internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredProvider, IHttpContextAccessor httpContext)
 {
+    private readonly RagDocumentParseCache _parseCache = new();
+
     internal RagManagementProfiles Profiles()
     {
         EmbeddingProfile profile = configuredProvider.GetManagedProfile();
@@ -61,7 +63,7 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
         {
             token.ThrowIfCancellationRequested();
             var manager = new RagIngestionManager(database, request.Stream,
-                new RagIngestionWriterOptions { MaxDuration = TimeSpan.FromSeconds(120) });
+                new RagIngestionWriterOptions { MaxDuration = TimeSpan.FromSeconds(120), ReuseMovedText = true });
             RagManagementResult result;
             if (operation is "rebuild" or "resume")
             {
@@ -143,6 +145,8 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
         var parseOptions = new RagDocumentParseOptions();
         var manifests = new List<SemanticContentManifest>(request.Sources!.Count);
         var sources = new List<RagManagementAuditSource>(request.Sources.Count);
+        var previous = _parseCache.Read(database, request.Stream, request.ExpectedRevision!.Value);
+        var next = new RagDocumentParseCache.Batch();
         var store = new SndbObjectStore(database);
         long totalBytes = 0;
         foreach (RagDocumentSourceRequest requestSource in request.Sources)
@@ -159,19 +163,20 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
             string mimeType;
             string documentId;
             SemanticObjectReference objectReference;
-            string expectedHash;
+            string hash;
             if (hasUrl)
             {
+                if (requestSource.Preprocessing is not null)
+                    throw new ArgumentException("网页源不支持所选预处理方式。");
                 RagWebFetchResult fetched = await RagWebSource.ReadAsync(
                     requestSource.Url!, checked((int)parseOptions.MaxBytes), token).ConfigureAwait(false);
                 bytes = fetched.Bytes;
                 sourceName = fetched.Source;
                 mimeType = fetched.MimeType;
-                string hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
                 documentId = string.IsNullOrWhiteSpace(requestSource.DocumentId)
                     ? fetched.DocumentId : requestSource.DocumentId;
                 objectReference = new("web", fetched.Source, versionId: hash, eTag: hash);
-                expectedHash = requestSource.ExpectedSha256 ?? hash;
             }
             else
             {
@@ -207,19 +212,24 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
                 documentId = string.IsNullOrWhiteSpace(requestSource.DocumentId)
                     ? $"object:{requestSource.Bucket}/{requestSource.Key}" : requestSource.DocumentId;
                 objectReference = new(requestSource.Bucket, requestSource.Key, info.VersionId, info.ETag);
-                string hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
                 if (!string.IsNullOrWhiteSpace(info.Sha256)
                     && !string.Equals(info.Sha256, hash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("对象 SHA-256 与对象元数据不一致。");
-                expectedHash = requestSource.ExpectedSha256 ?? hash;
             }
 
             totalBytes = checked(totalBytes + bytes.Length);
             if (totalBytes > 64L * 1024 * 1024)
                 throw new InvalidOperationException("本次 RAG 文档总字节数超过 64 MiB 预算。");
-            var source = new RagDocumentSource(documentId, sourceName, mimeType, objectReference, expectedHash);
-            RagDocumentTextSnapshot snapshot = await RagDocumentParser.ParseAsync(source, bytes, parseOptions, token)
-                .ConfigureAwait(false);
+            if (requestSource.ExpectedSha256 is { } expected && !string.Equals(expected, hash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("文档 SHA-256 与期望摘要不一致。");
+            // 使用实际读到的字节摘要构造键。对象身份、版本、文件名、MIME、预处理参数也参与相等比较。
+            var source = new RagDocumentSource(documentId, sourceName, mimeType, objectReference, hash)
+            {
+                Preprocessing = requestSource.Preprocessing,
+            };
+            var cached = hasUrl ? null : previous?.Find(source);
+            var snapshot = cached ?? await RagDocumentParser.ParseAsync(source, bytes, parseOptions, token).ConfigureAwait(false);
             RagDocumentManifestResult manifest;
             try
             {
@@ -231,12 +241,17 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
                 throw new RagDocumentInputException(exception);
             }
             manifests.Add(manifest.Manifest);
+            if (!hasUrl) next.Remember(source, snapshot);
             sources.Add(new(snapshot.ParserId, snapshot.ParserVersion, snapshot.SourceHash,
-                snapshot.MimeType, snapshot.ObjectVersion, snapshot.PageCount, snapshot.ParagraphCount));
+                snapshot.MimeType, snapshot.ObjectVersion, snapshot.PageCount, snapshot.ParagraphCount)
+            {
+                ParseCacheHit = cached is not null,
+            });
         }
 
         var writer = new RagIngestionWriter(database, request.Stream, profile, new RagIngestionWriterOptions
         {
+            ReuseMovedText = true,
             MaxDuration = TimeSpan.FromSeconds(120),
             MaxManifests = 32,
             MaxChunks = 100_000,
@@ -244,6 +259,7 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
         });
         RagIngestionWriteResult result = await writer.WriteAtRevisionAsync(
             new(manifests), request.ExpectedRevision!.Value, Embed, token).ConfigureAwait(false);
+        _parseCache.Publish(database, request.Stream, result.Generation.Revision, next);
         return (result, sources);
 
         async ValueTask<float[]> Embed(SemanticContentChunk chunk, CancellationToken cancellationToken)

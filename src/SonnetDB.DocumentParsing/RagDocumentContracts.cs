@@ -85,6 +85,9 @@ public sealed record RagDocumentSource
     /// <summary>已知 MIME 类型。</summary>
     public string? MimeType { get; }
 
+    /// <summary>可选预处理方式。layout 用于 PDF、DOCX、Markdown、XLSX、CSV 和 TSV。省略时沿用默认解析。</summary>
+    public string? Preprocessing { get; init; }
+
     /// <summary>原始对象引用。</summary>
     public SemanticObjectReference ObjectReference { get; }
 

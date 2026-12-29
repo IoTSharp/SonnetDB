@@ -46,6 +46,10 @@ public static class RagDocumentParser
             throw new InvalidDataException("文档源 SHA-256 与期望的版本不一致。");
 
         string mime = ResolveMimeType(source, bytes.Span);
+        bool layout = source.Preprocessing == "layout";
+        if (source.Preprocessing is not null && (!layout || mime is not
+            ("text/markdown" or Docx or "application/pdf" or Xlsx or "text/csv" or "text/tab-separated-values")))
+            throw new InvalidDataException("预处理方式无效或与文档类型不匹配。");
         string part = Path.GetFileName(source.FileName);
         try
         {
@@ -58,13 +62,17 @@ public static class RagDocumentParser
             string parser;
             switch (mime)
             {
+                case "text/markdown" when layout:
+                    MarkdownLayoutReader.Read(DecodeText(bytes.Span, options.MaxCharacters), part, output);
+                    parser = "sonnetdb.markdown-layout";
+                    break;
                 case "application/pdf":
-                    PdfTextParser.Read(bytes, part, output);
-                    parser = "sonnetdb.pdf-text";
+                    PdfTextParser.Read(bytes, part, output, layout);
+                    parser = layout ? "sonnetdb.pdf-layout" : "sonnetdb.pdf-text";
                     break;
                 case Docx:
-                    OfficeTextParser.Word(stream, output);
-                    parser = "sonnetdb.docx-text";
+                    OfficeTextParser.Word(stream, output, layout);
+                    parser = layout ? "sonnetdb.docx-layout" : "sonnetdb.docx-text";
                     break;
                 case Pptx:
                     OfficeTextParser.Slides(stream, output);
@@ -79,8 +87,8 @@ public static class RagDocumentParser
                 case Xlsx:
                 case "text/csv":
                 case "text/tab-separated-values":
-                    OfficeTextParser.Sheets(stream, mime, output);
-                    parser = "sonnetdb.spreadsheet";
+                    OfficeTextParser.Sheets(stream, mime, output, layout);
+                    parser = layout ? "sonnetdb.spreadsheet-layout" : "sonnetdb.spreadsheet";
                     break;
                 case Xlsb:
                     throw new NotSupportedException("XLSB 读取器在当前 NativeAOT 合同中不可用，请转换为 XLSX 或 CSV。");

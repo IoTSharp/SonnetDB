@@ -23,21 +23,26 @@ internal static class OfficeTextParser
         MaxCharactersInPart = output.Limits.MaxDecompressedBytes,
     };
 
-    internal static void Word(Stream input, DocumentText output)
+    internal static void Word(Stream input, DocumentText output, bool layoutAware)
     {
         using var document = WordprocessingDocument.Open(input, false, Settings(output));
         var main = document.MainDocumentPart ?? throw new InvalidDataException();
         int paragraph = 0, table = 0;
         ReadPart(main);
-        foreach (var part in main.HeaderParts.Cast<OpenXmlPart>().Concat(main.FooterParts)
-            .OrderBy(p => p.Uri.OriginalString, StringComparer.Ordinal))
-            ReadPart(part);
+        if (!layoutAware)
+        {
+            foreach (var part in main.HeaderParts.Cast<OpenXmlPart>().Concat(main.FooterParts)
+                .OrderBy(p => p.Uri.OriginalString, StringComparer.Ordinal))
+                ReadPart(part);
+        }
         if (main.FootnotesPart is { } footnotes) ReadPart(footnotes);
         if (main.EndnotesPart is { } endnotes) ReadPart(endnotes);
 
         void ReadPart(OpenXmlPart part)
         {
             string path = part.Uri.OriginalString.TrimStart('/');
+            var layout = layoutAware && part == main ? new LayoutText(path, output) : null;
+            int heading = 0;
             using var reader = OpenXmlReader.Create(part);
             var tables = new Stack<Table>();
             var text = new StringBuilder();
@@ -59,8 +64,21 @@ internal static class OfficeTextParser
                         row.Column = 0;
                     }
                     if (type == typeof(W.TableCell) && tables.TryPeek(out var cell)) cell.Column++;
-                    if (type == typeof(W.Paragraph)) depth++;
+                    if (type == typeof(W.Paragraph))
+                    {
+                        depth++;
+                        if (depth == 1) heading = 0;
+                    }
                     if (depth == 0) continue;
+                    if (layout is not null && (type == typeof(W.ParagraphStyleId) || type == typeof(W.OutlineLevel)))
+                    {
+                        string? value = reader.Attributes.FirstOrDefault(a => a.LocalName == "val").Value;
+                        if (type == typeof(W.OutlineLevel) && value is [>= '0' and <= '5'])
+                            heading = value[0] - '0' + 1;
+                        else if (type == typeof(W.ParagraphStyleId) && value is { Length: 8 }
+                            && value.StartsWith("Heading", StringComparison.OrdinalIgnoreCase) && value[7] is >= '1' and <= '6')
+                            heading = value[7] - '0';
+                    }
                     if (type == typeof(W.Text)) text.Append(reader.GetText());
                     if (type == typeof(W.TabChar)) text.Append('\t');
                     if (type == typeof(W.Break) || type == typeof(W.CarriageReturn)) text.Append('\n');
@@ -75,11 +93,23 @@ internal static class OfficeTextParser
                         ? new SemanticContentSourceLocation(SemanticContentSourceKind.TableCell, path,
                             paragraphNumber: paragraph, tableNumber: current.Number, rowNumber: current.Row, columnNumber: current.Column)
                         : new SemanticContentSourceLocation(SemanticContentSourceKind.Paragraph, path, paragraphNumber: paragraph);
-                    output.Add(text.ToString(), location, FormattableString.Invariant($"{path}:paragraph:{paragraph}"));
+                    if (paragraph > output.Limits.MaxParagraphs) throw new InvalidDataException();
+                    if (layout is null)
+                        output.Add(text.ToString(), location, FormattableString.Invariant($"{path}:paragraph:{paragraph}"));
+                    else
+                    {
+                        layout.NextBlock(location);
+                        string content = text.ToString();
+                        if (heading > 0 && tables.Count == 0 && !string.IsNullOrWhiteSpace(content))
+                            layout.Heading(heading, content);
+                        else
+                            layout.Append(content, standalone: tables.Count != 0);
+                    }
                     text.Clear();
                 }
             }
             if ((part == main && !body) || tables.Count != 0 || depth != 0) throw new InvalidDataException();
+            layout?.Finish();
         }
     }
 
@@ -146,17 +176,17 @@ internal static class OfficeTextParser
             output.Paragraph(paragraph.ToPlainText(), "RTF");
     }
 
-    internal static void Sheets(Stream stream, string mime, DocumentText output)
+    internal static void Sheets(Stream stream, string mime, DocumentText output, bool layout)
     {
         if (mime.StartsWith("text/", StringComparison.Ordinal))
         {
-            ReadDelimited(stream, mime == "text/csv" ? ',' : '\t', output);
+            ReadDelimited(stream, mime == "text/csv" ? ',' : '\t', output, layout);
             return;
         }
 
         if (mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         {
-            ReadXlsxWithXLibur(stream, output);
+            ReadXlsxWithXLibur(stream, output, layout);
             return;
         }
 
@@ -208,13 +238,14 @@ internal static class OfficeTextParser
         }
     }
 
-    private static void ReadXlsxWithXLibur(Stream stream, DocumentText output)
+    private static void ReadXlsxWithXLibur(Stream stream, DocumentText output, bool layout)
     {
         using var workbook = new XLWorkbook(stream);
         foreach (IXLWorksheet sheet in workbook.Worksheets)
         {
             output.Token.ThrowIfCancellationRequested();
             int sheetNumber = output.NextPart();
+            var rows = new SpreadsheetRows(output, sheet.Name, sheetNumber, layout);
             foreach (IXLRow row in sheet.Rows())
             {
                 output.Token.ThrowIfCancellationRequested();
@@ -232,12 +263,9 @@ internal static class OfficeTextParser
                     if (values[column - 1].Length > output.Remaining)
                         throw new InvalidDataException("表格正文超过预算。");
                 }
-                output.Add(string.Join('\t', values), new(
-                    SemanticContentSourceKind.SheetRow,
-                    sheet.Name,
-                    rowNumber: row.RowNumber())
-                { PartNumber = sheetNumber });
+                rows.Add(values, row.RowNumber());
             }
+            rows.Finish();
         }
     }
 
@@ -250,33 +278,30 @@ internal static class OfficeTextParser
         return value.Replace('\0', ' ');
     }
 
-    private static void ReadDelimited(Stream stream, char separator, DocumentText output)
+    private static void ReadDelimited(Stream stream, char separator, DocumentText output, bool layout)
     {
         using var reader = new StreamReader(stream, RagDocumentContractHelpers.StrictUtf8,
             detectEncodingFromByteOrderMarks: true, bufferSize: 32 * 1024, leaveOpen: true);
-        int rowNumber = 0;
-        string? line;
-        while ((line = reader.ReadLine()) is not null)
+        var rows = new SpreadsheetRows(output, "data", 1, layout);
+        for (int rowNumber = 1; rowNumber <= output.Limits.MaxParagraphs + 1; rowNumber++)
         {
             output.Token.ThrowIfCancellationRequested();
-            string[] values = ParseDelimitedLine(line, separator);
-            if (values.Length > 16_384)
-                throw new InvalidDataException("表格列数超过预算。");
-            output.Add(string.Join('\t', values), new(
-                SemanticContentSourceKind.SheetRow,
-                "data",
-                rowNumber: ++rowNumber)
-            { PartNumber = 1 });
+            string? line = reader.ReadLine();
+            if (line is null) break;
+            if (rowNumber > output.Limits.MaxParagraphs) throw new InvalidDataException("分隔文本行数超过预算。");
+            rows.Add(ParseDelimitedLine(line, separator, output), rowNumber);
         }
+        rows.Finish();
     }
 
-    private static string[] ParseDelimitedLine(string line, char separator)
+    private static string[] ParseDelimitedLine(string line, char separator, DocumentText output)
     {
         var values = new List<string>();
         var value = new StringBuilder();
         bool quoted = false;
         for (int index = 0; index < line.Length; index++)
         {
+            if ((index & 1023) == 0) output.Token.ThrowIfCancellationRequested();
             char current = line[index];
             if (current == '"')
             {
@@ -287,6 +312,7 @@ internal static class OfficeTextParser
             }
             else if (current == separator && !quoted)
             {
+                if (values.Count == 16_383) throw new InvalidDataException("表格列数超过预算。");
                 values.Add(value.ToString());
                 value.Clear();
             }

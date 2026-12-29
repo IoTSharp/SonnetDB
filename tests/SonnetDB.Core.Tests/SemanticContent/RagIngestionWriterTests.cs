@@ -192,6 +192,115 @@ public sealed class RagIngestionWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task WriteAtRevisionAsync_InsertedParagraph_ReusesMovedVectorsWithNewLocations()
+    {
+        using Tsdb database = Open();
+        var writer = Writer(database, reuseMovedText: true);
+        var first = Paragraphs("alpha", "bravo");
+        var updated = Paragraphs("charlie", "alpha", "bravo");
+        await writer.WriteAtRevisionAsync(first, 0, Embed);
+        var expected = updated.Manifests[0].Chunks[1];
+        Assert.NotEqual(first.Manifests[0].Chunks[0].Id, expected.Id);
+        Assert.NotEqual(first.Manifests[0].Chunks[0].StartOffset, expected.StartOffset);
+        int calls = 0;
+        var result = await writer.WriteAtRevisionAsync(updated, 1, (chunk, token) =>
+        {
+            calls++;
+            Assert.Equal("charlie", chunk.Text);
+            return Embed(chunk, token);
+        });
+        Assert.Equal(1, calls);
+        Assert.Equal(1, result.EmbeddedChunks);
+        Assert.Equal(2, result.ReusedChunks);
+        Assert.Equal(2, result.Generation.Revision);
+
+        using var active = database.Generations.AcquireActive("manuals");
+        var collection = Collection(database, active);
+        var moved = Assert.Single(collection.Scan().Select(row =>
+            JsonSerializer.Deserialize(row.Json, RagIngestionWriterJsonContext.Default.RagIngestionChunkDocument)!),
+            document => document.Text == "alpha");
+        Assert.Equal(expected.Id, moved.ChunkId);
+        Assert.Equal(expected.Ordinal, moved.Ordinal);
+        Assert.Equal(expected.SourceLocation, moved.SourceLocation);
+        Assert.Equal(expected.Section, moved.Section);
+        Assert.Equal(new[] { 1f, 0f, 0f }, moved.Embedding);
+        var published = RagIngestionWriter.ReadManagementPublished(database, "manuals", active, new(), CancellationToken.None);
+        Assert.NotNull(published);
+        Assert.Equal(expected, published.Snapshot.Manifests[0].Chunks[1]);
+        Assert.True(collection.VerifyIndexConsistency().IsConsistent);
+    }
+
+    [Fact]
+    public async Task WriteAsync_DefaultDoesNotReuseVectorsBoundToDifferentChunkIds()
+    {
+        using Tsdb database = Open();
+        var writer = Writer(database);
+        await writer.WriteAsync(Paragraphs("alpha", "bravo"), Embed);
+        var result = await writer.WriteAsync(Paragraphs("bravo", "alpha"), Embed);
+        Assert.Equal(2, result.EmbeddedChunks);
+        Assert.Equal(0, result.ReusedChunks);
+    }
+
+    [Fact]
+    public async Task WriteAsync_ChangedCaseAndStaleChunkHash_CannotReuseTextFromAnotherContentId()
+    {
+        using Tsdb database = Open();
+        var writer = Writer(database, reuseMovedText: true);
+        var first = Snapshot(("a", "alpha"), ("A", "ALPHA"));
+        await writer.WriteAsync(first, Embed);
+        var changed = Snapshot(("a", "ALPHA")).Manifests[0];
+        var chunk = changed.Chunks[0] with { ContentHash = first.Manifests[0].Chunks[0].ContentHash };
+        var result = await writer.WriteAsync(new([changed with { Chunks = [chunk] }]), Embed);
+        Assert.Equal(1, result.EmbeddedChunks);
+        Assert.Equal(0, result.ReusedChunks);
+    }
+
+    [Fact]
+    public async Task WriteAsync_MovedParagraphs_RejectsEgressChangeAndReembedsForNewModel()
+    {
+        using Tsdb database = Open();
+        await Writer(database, reuseMovedText: true).WriteAsync(Paragraphs("alpha", "bravo"), Embed);
+        var updated = Paragraphs("bravo", "alpha");
+        var changedPolicy = new RagIngestionWriter(database, "manuals", Profile with
+        {
+            DataEgressPolicy = new(SemanticDataEgressMode.ConfiguredProvider, "other-provider"),
+        });
+        await Assert.ThrowsAsync<ArgumentException>(() => changedPolicy.WriteAsync(updated, NeverEmbed).AsTask());
+        var replacement = new RagIngestionWriter(database, "manuals", Profile with { Id = "v2", Model = "new-model" },
+            new() { ReuseMovedText = true });
+        var result = await replacement.WriteAsync(updated, Embed);
+        Assert.Equal(2, result.EmbeddedChunks);
+        Assert.Equal(0, result.ReusedChunks);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_InterruptedInsertion_ReusesStagingAndRemainingMovedParagraph()
+    {
+        using (Tsdb database = Open())
+        {
+            var writer = Writer(database, attempts: 1, reuseMovedText: true);
+            await writer.WriteAsync(Paragraphs("alpha", "bravo"), Embed);
+            var updated = Paragraphs("charlie", "alpha", "delta", "bravo");
+            await Assert.ThrowsAsync<IOException>(() => writer.WriteAsync(updated, (chunk, token) =>
+                chunk.Text == "delta" ? throw new IOException("offline") : Embed(chunk, token)).AsTask());
+            using var active = database.Generations.AcquireActive("manuals");
+            Assert.Equal(1, active.Generation.Revision);
+            Assert.Empty(FullText(Collection(database, active), "charlie"));
+        }
+
+        using Tsdb reopened = Open();
+        var result = await Writer(reopened, reuseMovedText: true).ResumeAsync((chunk, token) =>
+        {
+            Assert.Equal("delta", chunk.Text);
+            return Embed(chunk, token);
+        });
+        Assert.NotNull(result);
+        Assert.Equal(2, result.Generation.Revision);
+        Assert.Equal(1, result.EmbeddedChunks);
+        Assert.Equal(3, result.ReusedChunks);
+    }
+
+    [Fact]
     public async Task ResumeAsync_FailureAfterAtomicPublish_ReturnsCommittedGenerationWithoutProviderReplay()
     {
         using (Tsdb database = Open())
@@ -469,8 +578,14 @@ public sealed class RagIngestionWriterTests : IDisposable
         Kv = KvOptions.Default with { AutoCheckpointEnabled = false, ExpirerEnabled = false, CleanupEnabled = false },
     });
 
-    private static RagIngestionWriter Writer(Tsdb database, int attempts = 3)
-        => new(database, "manuals", Profile, new() { MaxEmbeddingAttempts = attempts, RetryDelay = TimeSpan.FromMilliseconds(1), MaxDuration = TimeSpan.FromSeconds(30) });
+    private static RagIngestionWriter Writer(Tsdb database, int attempts = 3, bool reuseMovedText = false)
+        => new(database, "manuals", Profile, new()
+        {
+            MaxEmbeddingAttempts = attempts,
+            RetryDelay = TimeSpan.FromMilliseconds(1),
+            MaxDuration = TimeSpan.FromSeconds(30),
+            ReuseMovedText = reuseMovedText,
+        });
 
     private static RagIngestionSnapshot Snapshot(params (string Id, string Text)[] contents)
         => new(contents.Select(item =>
@@ -480,6 +595,28 @@ public sealed class RagIngestionWriterTests : IDisposable
                 "text/plain", SemanticContentModality.Text, Encoding.UTF8.GetByteCount(item.Text))
             { Text = item.Text, Chunks = chunked.Chunks };
         }).ToArray());
+
+    private static RagIngestionSnapshot Paragraphs(params string[] paragraphs)
+    {
+        var manifest = Snapshot(("manual", string.Join('\n', paragraphs))).Manifests[0];
+        var chunks = new SemanticContentChunk[paragraphs.Length];
+        int offset = 0;
+        for (int index = 0; index < paragraphs.Length; index++)
+        {
+            var location = new SemanticContentSourceLocation(SemanticContentSourceKind.Paragraph, paragraphNumber: index + 1);
+            var block = RagTextChunker.Chunk(manifest.Id + "\n" + location.ToDisplayString(), paragraphs[index]);
+            chunks[index] = Assert.Single(block.Chunks) with
+            {
+                Ordinal = index,
+                StartOffset = offset,
+                EndOffset = offset + paragraphs[index].Length,
+                Section = location.ToDisplayString(),
+                SourceLocation = location,
+            };
+            offset += paragraphs[index].Length + 1;
+        }
+        return new([manifest with { Modality = SemanticContentModality.Document, Chunks = chunks }]);
+    }
 
     private static ValueTask<float[]> Embed(SemanticContentChunk chunk, CancellationToken token)
     {

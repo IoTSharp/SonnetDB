@@ -6,6 +6,10 @@ namespace SonnetDB.SemanticContent;
 /// <summary>持久化 RAG writer 的单次工作与 provider 重试预算。</summary>
 public sealed record RagIngestionWriterOptions
 {
+    /// <summary>同一内容和模型合同下，允许正文逐字相同但 ID 已变化的块复用旧向量。
+    /// 仅在向量完全由正文和 profile 决定时启用。预计算向量及依赖位置的自定义提供程序应保留默认值 false。</summary>
+    public bool ReuseMovedText { get; init; }
+
     /// <summary>完整快照允许的最大内容数。</summary>
     public int MaxManifests { get; init; } = 10_000;
 

@@ -16,6 +16,7 @@ namespace SonnetDB.SemanticContent;
 /// <remarks>
 /// 使用数据库现有 KV WAL 与 generation 发布合同。调用方负责原始对象、provider 外发治理和审计，
 /// 并保证同一 profile ID 的模型合同不可变。provider 必须遵守取消令牌；其调用可能因崩溃重放。
+/// 启用 ReuseMovedText 后，同一内容和完整 profile 下，正文完全相同的分块移动后仍可复用向量。
 /// 删除从新 active 版本立即生效；旧版本物理清理由 generation CleanupRetired 在租约释放后执行。
 /// </remarks>
 public sealed partial class RagIngestionWriter
@@ -259,6 +260,7 @@ public sealed partial class RagIngestionWriter
             ? _database.Documents.Open(active.GetRequiredResource(
                 ChunksResourceRole, DatabaseGenerationResourceKind.DocumentCollection).Name)
             : null;
+        Dictionary<(string ContentId, string Text), SemanticContentChunk>? previousByText = null;
         int embedded = 0;
         int reused = 0;
         foreach (SemanticContentManifest manifest in checkpoint.Snapshot.Manifests)
@@ -275,20 +277,16 @@ public sealed partial class RagIngestionWriter
                     embedding = recovered.Embedding;
                     reused++;
                 }
+                else if (FindReusableChunk(id, manifest.Id, chunk) is { } existing)
+                {
+                    ValidateVector(existing.Embedding);
+                    embedding = existing.Embedding;
+                    reused++;
+                }
                 else
                 {
-                    RagIngestionChunkDocument? existing = ReadChunk(old?.Get(id));
-                    if (existing is not null && IsReusable(existing, manifest.Id, chunk))
-                    {
-                        ValidateVector(existing.Embedding);
-                        embedding = existing.Embedding;
-                        reused++;
-                    }
-                    else
-                    {
-                        embedding = await EmbedAsync(chunk, embedAsync, token).ConfigureAwait(false);
-                        embedded++;
-                    }
+                    embedding = await EmbedAsync(chunk, embedAsync, token).ConfigureAwait(false);
+                    embedded++;
                 }
                 token.ThrowIfCancellationRequested();
                 var document = new RagIngestionChunkDocument
@@ -322,6 +320,41 @@ public sealed partial class RagIngestionWriter
             ],
         }, token);
         return Result(checkpoint, generation, embedded, reused);
+
+        RagIngestionChunkDocument? FindReusableChunk(string id, string contentId, SemanticContentChunk chunk)
+        {
+            if (old is null || previous is null)
+                return null;
+            var exact = ReadChunk(old.Get(id));
+            if (exact is not null && IsReusable(exact, contentId, chunk))
+                return exact;
+            if (!_options.ReuseMovedText)
+                return null;
+
+            // 插入段落可能改变后续块 ID。只用旧快照定位候选，再按旧 ID 和精确正文核对实际文档。
+            previousByText ??= IndexPreviousChunks(previous.Snapshot, token);
+            if (!previousByText.TryGetValue((contentId, chunk.Text), out var prior) || prior.Id == chunk.Id)
+                return null;
+            var moved = ReadChunk(old.Get(ChunkDocumentId(contentId, prior.Id)));
+            return moved is not null && IsReusable(moved, contentId, prior) ? moved : null;
+        }
+    }
+
+    private static Dictionary<(string ContentId, string Text), SemanticContentChunk> IndexPreviousChunks(
+        RagIngestionSnapshot snapshot, CancellationToken token)
+    {
+        // 沿用已校验的快照预算，只保存引用。重复正文优先原 ID，否则按快照顺序选择首个候选。
+        var byText = new Dictionary<(string ContentId, string Text), SemanticContentChunk>();
+        foreach (var manifest in snapshot.Manifests)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var chunk in manifest.Chunks)
+            {
+                token.ThrowIfCancellationRequested();
+                byText.TryAdd((manifest.Id, chunk.Text), chunk);
+            }
+        }
+        return byText;
     }
 
     private async ValueTask<float[]> EmbedAsync(

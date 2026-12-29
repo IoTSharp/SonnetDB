@@ -12,6 +12,7 @@ using SonnetDB.Auth;
 using SonnetDB.Configuration;
 using SonnetDB.Contracts;
 using SonnetDB.Copilot;
+using SonnetDB.DocumentParsing;
 using SonnetDB.Engine;
 using SonnetDB.Generations;
 using SonnetDB.Hosting;
@@ -343,6 +344,118 @@ public sealed class RagManagementEndpointTests : IAsyncLifetime
         var audit = Assert.Single(page!.Entries, entry => entry.Operation == "ingest" && entry.Status == "succeeded");
         Assert.Equal("sonnetdb.plain-text", Assert.Single(audit.Sources).ParserId);
         Assert.DoesNotContain("source document", JsonSerializer.Serialize(audit, ServerJsonContext.Default.RagManagementAuditEntry));
+    }
+
+    [Fact]
+    public void ParseCache_IsolatesDatabasesStreamsAndRevisions_AndEnforcesBatchBudget()
+    {
+        var cache = new RagDocumentParseCache();
+        var batch = new RagDocumentParseCache.Batch();
+        var source = new RagDocumentSource("manual", "guide.md", "text/markdown", new("manuals", "guide.md", "v1"),
+            new string('a', 64))
+        {
+            Preprocessing = "layout",
+        };
+        var snapshot = new RagDocumentTextSnapshot
+        {
+            ParserVersion = RagDocumentParser.ParserVersion,
+            Text = new string('x', 2 * 1024 * 1024),
+        };
+        batch.Remember(source, snapshot);
+        var extra = new RagDocumentSource("other", "b.md", null, new("manuals", "b.md", "v1"));
+        batch.Remember(extra, snapshot with { Text = "x" });
+        Assert.Null(batch.Find(extra));
+        Assert.Null(batch.Find(source with { Preprocessing = null }));
+        Assert.Same(snapshot, batch.Find(source));
+        cache.Publish(_database, "docs", 2, batch);
+        cache.Publish(_database, "docs", 1, new());
+        Assert.Same(batch, cache.Read(_database, "docs", 2));
+        Assert.Null(cache.Read(_database, "docs", 1));
+        Assert.Null(cache.Read(_database, "other", 2));
+        _app.Services.GetRequiredService<TsdbRegistry>().TryCreate("two", out var other);
+        Assert.Null(cache.Read(other, "docs", 2));
+    }
+
+    [Fact]
+    public async Task Ingest_Layout_CachesOnlySuccessfulVersionsAndReusesMovedVectors()
+    {
+        await Seed();
+        var store = new SndbObjectStore(_database);
+        store.CreateBucket("manuals", "test manuals");
+        const string body = "# Motor\n## Intro\noverview\n## Torque\ntorquelimit 42 Nm";
+        var valid = await Put("guide.md", body);
+        var invalid = await Put("partial.md", "PRIVATE_PARTIAL\0");
+
+        using var rejected = await Post("ingest", Request(1) with { Sources = [valid, invalid] });
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.DoesNotContain("PRIVATE_PARTIAL", await rejected.Content.ReadAsStringAsync(_deadline.Token));
+        var unchanged = await Status();
+        Assert.Equal(1, unchanged.ActiveRevision);
+        Assert.Null(unchanged.Pending);
+        Assert.Equal(0, _provider.Calls);
+
+        var search = new RagGenerationSearch(_database, "docs", _options.Copilot.Docs.RagProfile!.ToProfile());
+        var old = await search.SearchAsync("PRIVATE_BODY", Vector(), cancellationToken: _deadline.Token);
+        Assert.Equal("private", Assert.Single(old).ContentId);
+
+        using var accepted = await Post("ingest", Request(1) with { Sources = [valid] });
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var first = await Summary(accepted);
+        Assert.False(Assert.Single(first.SourceSummaries).ParseCacheHit);
+        Assert.Equal(2, (await Status()).ActiveRevision);
+        Assert.Equal(2, _provider.Calls);
+        var hits = await search.SearchAsync("torquelimit", Vector(), cancellationToken: _deadline.Token);
+        Assert.Equal("Motor / Torque\ntorquelimit 42 Nm", hits[0].Text);
+        Assert.Equal(5, hits[0].SourceLocation!.ParagraphNumber);
+        Assert.Equal("guide.md", hits[0].SourceLocation!.Part);
+        using var wrongHash = await Post("ingest", Request(2) with
+        {
+            Sources = [valid with { ExpectedSha256 = new string('0', 64) }],
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongHash.StatusCode);
+        using var repeated = await Post("ingest", Request(2) with { Sources = [valid] });
+        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        Assert.True(Assert.Single((await Summary(repeated)).SourceSummaries).ParseCacheHit);
+        Assert.Equal(2, _provider.Calls);
+        Assert.Equal(2, (await Status()).ActiveRevision);
+        var edited = await Put("guide.md", "# Safety\nIsolate power.\n" + body);
+        using var update = await Post("ingest", Request(2) with { Sources = [edited] });
+        var changed = await Summary(update);
+        Assert.False(Assert.Single(changed.SourceSummaries).ParseCacheHit);
+        Assert.Equal(1, changed.EmbeddedChunks);
+        Assert.Equal(2, changed.ReusedChunks);
+        Assert.Equal(3, _provider.Calls);
+        var moved = await search.SearchAsync("torquelimit", Vector(), cancellationToken: _deadline.Token);
+        Assert.Equal(7, moved[0].SourceLocation!.ParagraphNumber);
+        Assert.Equal(hits[0].Text, moved[0].Text);
+        using var plain = await Post("ingest", Request(3) with { Sources = [edited with { Preprocessing = null }] });
+        var original = Assert.Single((await Summary(plain)).SourceSummaries);
+        Assert.False(original.ParseCacheHit);
+        Assert.Equal("sonnetdb.plain-text", original.ParserId);
+        var audit = await _client.GetStringAsync(Base + "audit?limit=20", _deadline.Token);
+        Assert.Contains("sonnetdb.markdown-layout", audit);
+        Assert.DoesNotContain("torquelimit", audit);
+        Assert.DoesNotContain("PRIVATE_", audit);
+
+        async Task<RagManagementIngestionSummary> Summary(HttpResponseMessage response)
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var result = await response.Content.ReadFromJsonAsync(ServerJsonContext.Default.RagManagementResult, _deadline.Token);
+            return Assert.IsType<RagManagementIngestionSummary>(result!.Ingestion);
+        }
+
+        async Task<RagDocumentSourceRequest> Put(string key, string markdown)
+        {
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(markdown), writable: false);
+            var info = await store.PutObjectAsync("manuals", key, stream, "text/markdown", cancellationToken: _deadline.Token);
+            return new()
+            {
+                Bucket = info.Bucket,
+                Key = info.Key,
+                VersionId = info.VersionId,
+                Preprocessing = "layout",
+            };
+        }
     }
 
     [Fact]

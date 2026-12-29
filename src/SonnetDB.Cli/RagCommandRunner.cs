@@ -132,6 +132,7 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
                 {
                     MaxDuration = TimeSpan.FromSeconds(options.TimeoutSeconds),
                     MaxEmbeddingAttempts = online is null ? 1 : 3,
+                    ReuseMovedText = online is not null,
                 });
             RagIngestionWriteResult? result = options.Resume
                 ? await writer.ResumeAsync(ResolveVector, token).ConfigureAwait(false)
@@ -191,6 +192,8 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
         byte[] bytes;
         if (reference.Url is { } url)
         {
+            if (reference.Preprocessing is not null)
+                throw new CliUsageException("网页源不支持所选预处理方式。");
             if (!allowWeb || mime is not null)
                 throw new CliUsageException("网页读取需要 --allow-web，使用响应提供的 MIME 类型。");
             (defaultId, key, mime, bytes) = await RagWebSource.ReadAsync(url, batch.NextFileBytes, token).ConfigureAwait(false);
@@ -216,7 +219,10 @@ internal sealed class RagCommandRunner(TextWriter output, Func<HttpMessageHandle
 
         string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         var source = new RagDocumentSource(reference.DocumentId ?? defaultId, key, mime,
-            new(bucket, key, versionId: hash, eTag: hash), reference.ExpectedSha256);
+            new(bucket, key, versionId: hash, eTag: hash), reference.ExpectedSha256)
+        {
+            Preprocessing = reference.Preprocessing,
+        };
         return await batch.AddAsync(source, bytes, token).ConfigureAwait(false);
     }
 

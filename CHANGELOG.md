@@ -7,6 +7,7 @@
 
 ## [Unreleased]
 
+- RAG CLI 和 Server 新增原生 `preprocessing: "layout"`，支持文本 PDF 重复页边内容过滤、DOCX 与 Markdown 分节，以及 Markdown、XLSX、CSV、TSV 表头继承。Server 可复用同库近期成功摄取的有界对象解析快照。Server 与在线 CLI 支持复用同一文档中移动的相同正文向量，离线预计算和 SDK 默认仍按块 ID 匹配。详见[知识库预处理](docs/rag-document-ingestion.md#知识库预处理)。
 - 增加独立的 `SonnetDB.DocumentParsing` 解析层，覆盖 PDF、DOC/DOCX、PPT/PPTX、XLS/XLSX/XLSB、CSV/TSV、ODF、RTF、EPUB、MOBI、FB2、CHM、HTML、纯文本和图片 OCR。读取器按页、幻灯片、工作表行、章节、帮助主题、网页和图片保留来源定位，统一记录解析器 ID/版本、源 SHA-256、MIME 和对象版本。CLI bundle 的 `documents` 支持本地文件和显式 `--allow-web` 的公网 URL，Server `ingest` 支持固定对象版本和安全 URL 源。解析完成前不写 generation，继续复用 profile、外发策略、checkpoint、revision CAS 和原子发布。RAG chunk 与检索结果带来源定位，审计只记录脱敏摘要，不保存正文。
 - 文档解析依赖固定 NuGet 组件，包括 PdfPig、XLibur、Open XML SDK、DotnetPoi.Legacy、OfficeIMO、AngleSharp 和 Tesseract.Managed。XLibur 用于 XLSX，DotnetPoi.Legacy 用于 XLS，XLSB 明确拒绝。PdfPig、XLibur、Open XML SDK、OfficeIMO 和托管 OCR 已用独立 Windows NativeAOT 探针通过，OCR 同时验证了简体中文和英文模型。XLBench 公开结果与组件评估、依赖版本、许可证、CHM 主题边界、OCR 模型边界和网页 SSRF 防护写入 `docs/rag-document-ingestion.md` 与 `THIRD_PARTY_NOTICES.md`。
 

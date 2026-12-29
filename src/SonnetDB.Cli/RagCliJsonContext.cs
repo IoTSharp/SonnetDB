@@ -23,7 +23,8 @@ internal sealed record RagCliDocumentReference(
     string? MimeType = null,
     string? DocumentId = null,
     string? ExpectedSha256 = null,
-    string? Url = null);
+    string? Url = null,
+    string? Preprocessing = null);
 
 internal sealed record RagCliReport(
     string Status, string Stream, long? Revision, string? GenerationId,

@@ -47,6 +47,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SonnetDB.Core\SonnetDB.Core.csproj" />
+    <ProjectReference Include="..\..\src\SonnetDB.DocumentParsing\SonnetDB.DocumentParsing.csproj" />
     <ProjectReference Include="..\..\src\SonnetDB\SonnetDB.csproj" />
     <ProjectReference Include="..\..\src\SonnetDB.Data\SonnetDB.Data.csproj" />
     <ProjectReference Include="..\SonnetDB.FullTextProcessProbe\SonnetDB.FullTextProcessProbe.csproj" ReferenceOutputAssembly="false" />

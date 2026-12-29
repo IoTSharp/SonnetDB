@@ -40,6 +40,8 @@ public sealed record RagDocumentSourceRequest
     public string? DocumentId { get; init; }
     /// <summary>可选 MIME 类型声明。已知对象类型必须匹配，不能把二进制改标为文本。</summary>
     public string? MimeType { get; init; }
+    /// <summary>对象源可选预处理方式。layout 用于 PDF、DOCX、Markdown、XLSX、CSV 和 TSV。</summary>
+    public string? Preprocessing { get; init; }
     /// <summary>可选的期望源 SHA-256。</summary>
     public string? ExpectedSha256 { get; init; }
 }
@@ -107,7 +109,11 @@ public sealed record RagManagementAuditSource(
     string MimeType,
     string ObjectVersion,
     int PageCount,
-    int ParagraphCount);
+    int ParagraphCount)
+{
+    /// <summary>本次是否复用了同库、同流、同版本和同源摘要的文本快照。</summary>
+    public bool ParseCacheHit { get; init; }
+}
 
 /// <summary>数据库范围内按开始时间倒序的有界审计页。</summary>
 /// <param name="Entries">记录。</param><param name="ContinuationToken">后续游标。</param>
