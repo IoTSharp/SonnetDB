@@ -6,8 +6,15 @@ namespace SonnetDB.DocumentParsing;
 /// <summary>从冻结的源字节生成有界文本快照。读取器不访问外部资源、不调用 embedding、不写数据库。</summary>
 public static class RagDocumentParser
 {
-    /// <summary>当前解析、正文规范化和位置映射合同版本。</summary>
+    /// <summary>默认解析、正文规范化和位置映射合同版本。具体解析器请使用 <see cref="GetParserVersion"/>。</summary>
     public const string ParserVersion = "2";
+
+    /// <summary>返回指定解析器的当前快照版本。未改变的格式保留原版本，避免无关文档重新发布。</summary>
+    public static string GetParserVersion(string parserId)
+        => parserId == OfficeIMOReaderParser.ParserId
+            ? OfficeIMOReaderParser.ParserVersion
+            : parserId is "sonnetdb.markdown-layout" or "sonnetdb.docx-layout" or "sonnetdb.pdf-layout"
+            ? "3" : ParserVersion;
 
     private const string Docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     private const string Pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -17,6 +24,7 @@ public static class RagDocumentParser
     private const string Mobi = "application/x-mobipocket-ebook";
     private const string Fb2 = "application/x-fictionbook+xml";
     private const string Odf = "application/vnd.oasis.opendocument.";
+    private const string OfficeIMO = "application/x-sonnetdb-officeimo";
 
     /// <summary>解析固定版本的文档，失败时不返回部分结果。</summary>
     public static RagDocumentTextSnapshot Parse(RagDocumentSource source, ReadOnlyMemory<byte> bytes,
@@ -91,7 +99,9 @@ public static class RagDocumentParser
                     parser = layout ? "sonnetdb.spreadsheet-layout" : "sonnetdb.spreadsheet";
                     break;
                 case Xlsb:
-                    throw new NotSupportedException("XLSB 读取器在当前 NativeAOT 合同中不可用，请转换为 XLSX 或 CSV。");
+                    OfficeIMOReaderParser.Read(bytes, part, output);
+                    parser = OfficeIMOReaderParser.ParserId;
+                    break;
                 case "application/rtf":
                     OfficeTextParser.RichText(stream, output);
                     parser = "sonnetdb.rtf";
@@ -133,6 +143,10 @@ public static class RagDocumentParser
                 case "application/x-ndjson":
                     output.Paragraph(DecodeText(bytes.Span, options.MaxCharacters), part);
                     parser = "sonnetdb.plain-text";
+                    break;
+                case OfficeIMO:
+                    OfficeIMOReaderParser.Read(bytes, part, output);
+                    parser = OfficeIMOReaderParser.ParserId;
                     break;
                 default:
                     throw new NotSupportedException("不支持该 RAG 文档类型。");
@@ -193,6 +207,7 @@ public static class RagDocumentParser
                     EndOffset = offset + chunk.EndOffset,
                     Section = section,
                     SourceLocation = block.Location,
+                    ParentSectionNumber = block.ParentSectionNumber,
                 });
             }
             offset += block.Text.Length;
@@ -250,7 +265,7 @@ public static class RagDocumentParser
             ".ppt" or ".pps" => "application/vnd.ms-powerpoint",
             ".xls" => "application/vnd.ms-excel",
             ".xlsx" => Xlsx,
-            ".xlsb" => Xlsb,
+            ".xlsb" => OfficeIMO,
             ".csv" => "text/csv",
             ".tsv" => "text/tab-separated-values",
             ".rtf" => "application/rtf",
@@ -273,7 +288,8 @@ public static class RagDocumentParser
             ".json" => "application/json",
             ".jsonl" or ".ndjson" => "application/x-ndjson",
             ".xml" => "application/xml",
-            ".txt" or ".log" or ".ini" or ".yaml" or ".yml" or ".rst" or ".tex" or ".sql" => "text/plain",
+            ".txt" or ".log" or ".ini" or ".yaml" or ".yml" or ".rst" or ".sql" => "text/plain",
+            var extension when OfficeIMOReaderParser.SupportsExtension(extension) => OfficeIMO,
             _ when bytes.StartsWith("%PDF-"u8) => "application/pdf",
             _ when bytes.StartsWith("ITSF"u8) => Chm,
             _ => null,
@@ -281,6 +297,10 @@ public static class RagDocumentParser
         if (requested == "application/octet-stream") return inferred ?? requested;
         if (inferred is not null && requested != inferred
             && !(requested == "text/plain" && inferred is "text/markdown" or "text/csv" or "text/tab-separated-values")
+            && !(requested == "text/plain" && inferred == OfficeIMO
+                && OfficeIMOReaderParser.SupportsExtension(Path.GetExtension(source.FileName).ToLowerInvariant()))
+            && !(requested == OfficeIMO && inferred == OfficeIMO)
+            && !(inferred == OfficeIMO && IsOfficeIMODeclaredMime(requested))
             && !(requested == "text/xml" && inferred == "application/xml"))
             throw new InvalidDataException("文档扩展名与 MIME 类型不匹配。");
         if ((requested.StartsWith("text/", StringComparison.Ordinal) || requested is "application/json" or "application/xml")
@@ -288,4 +308,24 @@ public static class RagDocumentParser
             throw new InvalidDataException("禁止把文档二进制作为文本摄取。");
         return inferred ?? requested;
     }
+
+    private static bool IsOfficeIMODeclaredMime(string mime)
+        => mime.StartsWith("message/", StringComparison.Ordinal)
+            || mime.StartsWith("application/vnd.ms-word.", StringComparison.Ordinal)
+            || mime.StartsWith("application/vnd.ms-excel.", StringComparison.Ordinal)
+            || mime.StartsWith("application/vnd.ms-powerpoint.", StringComparison.Ordinal)
+            || mime.StartsWith("application/vnd.openxmlformats-officedocument.wordprocessingml.", StringComparison.Ordinal)
+            || mime.StartsWith("application/vnd.openxmlformats-officedocument.spreadsheetml.", StringComparison.Ordinal)
+            || mime.StartsWith("application/vnd.openxmlformats-officedocument.presentationml.", StringComparison.Ordinal)
+            || mime is "application/zip"
+                or "application/x-7z-compressed"
+                or "application/x-rar-compressed"
+                or "application/vnd.ms-cab-compressed"
+                or "application/x-msi"
+                or "application/vnd.ms-outlook"
+                or "application/vnd.ms-project"
+                or "application/vnd.ms-publisher"
+                or "application/vnd.visio"
+                or "application/oxps"
+                or "image/vnd.djvu";
 }

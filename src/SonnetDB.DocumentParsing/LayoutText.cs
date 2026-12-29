@@ -13,6 +13,7 @@ internal sealed class LayoutText(string part, DocumentText output)
     private SemanticContentSourceLocation? _first;
     private SemanticContentSourceLocation? _current;
     private SemanticContentSourceLocation? _pendingTitle;
+    private int? _parentSectionNumber;
     private int _level;
     private bool _emitted;
     private string _context = string.Empty;
@@ -36,6 +37,7 @@ internal sealed class LayoutText(string part, DocumentText output)
         _titles[level - 1] = title.Trim();
         _context = string.Join(" / ", _titles.Where(t => t is not null));
         _pendingTitle = _current;
+        _parentSectionNumber = _current!.ParagraphNumber;
         // 异常长的标题只收录一次，避免长前缀在后续每个块中放大。
         if (_context.Length > TargetLength / 3)
         {
@@ -88,7 +90,8 @@ internal sealed class LayoutText(string part, DocumentText output)
 
     private void Emit(string text, SemanticContentSourceLocation location)
     {
-        output.Add(text, location, FormattableString.Invariant($"{location.Kind}:paragraph:{location.ParagraphNumber}"));
+        output.Add(text, location, FormattableString.Invariant($"{location.Kind}:paragraph:{location.ParagraphNumber}"),
+            _parentSectionNumber);
         _emitted = true;
     }
 }

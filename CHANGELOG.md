@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+- 文档摄取接入 OfficeIMO.Reader.All 4.1.0 的本地有界读取器，扩展支持 AsciiDoc、LaTeX、TOML、Jupyter、DjVu、XPS、DocBook、OPML、Apple iWork、OneNote、DBF、邮件本地文件、Project、Publisher、Visio、字幕、源码、漫画归档和受限压缩归档。读取从内存字节执行，不启动 Office、不执行脚本、不访问网络，不把编辑或转换能力写成 SonnetDB 摄取能力。
+- RAG 检索增加可选的父章节上下文。Markdown 和 DOCX 的 `layout` 快照记录父章节编号，检索只从同一 generation 租约内已授权的相邻分块构造有界上下文，保留原命中、引用、来源和权限边界，并支持字符数、分块数、取消和重排隔离测试。
+- Server 解析快照缓存增加持久化索引。缓存复用 `rag-ingestion-jobs` KV 并绑定 stream、revision、generation、解析参数及对象身份，重开数据库可恢复，删除、版本变化、旧代际、损坏和失败批次均有隔离或回退保护。缓存属于可丢弃派生数据，不替代对象备份。
+- 文本 PDF 的原生 `layout` 解析增加基于 PdfPig 字形坐标的保守表格识别。规则表格按单元格继承表头并保留页、表、行、列定位，歧义、错位、旋转页和跨页表格保持原文。详见[父章节上下文](docs/rag-search-fusion.md#按需返回父章节上下文)和[文档摄取](docs/rag-document-ingestion.md#文本-pdf-的坐标表格)。
 - RAG CLI 和 Server 新增原生 `preprocessing: "layout"`，支持文本 PDF 重复页边内容过滤、DOCX 与 Markdown 分节，以及 Markdown、XLSX、CSV、TSV 表头继承。Server 可复用同库近期成功摄取的有界对象解析快照。Server 与在线 CLI 支持复用同一文档中移动的相同正文向量，离线预计算和 SDK 默认仍按块 ID 匹配。详见[知识库预处理](docs/rag-document-ingestion.md#知识库预处理)。
 - 增加独立的 `SonnetDB.DocumentParsing` 解析层，覆盖 PDF、DOC/DOCX、PPT/PPTX、XLS/XLSX/XLSB、CSV/TSV、ODF、RTF、EPUB、MOBI、FB2、CHM、HTML、纯文本和图片 OCR。读取器按页、幻灯片、工作表行、章节、帮助主题、网页和图片保留来源定位，统一记录解析器 ID/版本、源 SHA-256、MIME 和对象版本。CLI bundle 的 `documents` 支持本地文件和显式 `--allow-web` 的公网 URL，Server `ingest` 支持固定对象版本和安全 URL 源。解析完成前不写 generation，继续复用 profile、外发策略、checkpoint、revision CAS 和原子发布。RAG chunk 与检索结果带来源定位，审计只记录脱敏摘要，不保存正文。
 - 文档解析依赖固定 NuGet 组件，包括 PdfPig、XLibur、Open XML SDK、DotnetPoi.Legacy、OfficeIMO、AngleSharp 和 Tesseract.Managed。XLibur 用于 XLSX，DotnetPoi.Legacy 用于 XLS，XLSB 明确拒绝。PdfPig、XLibur、Open XML SDK、OfficeIMO 和托管 OCR 已用独立 Windows NativeAOT 探针通过，OCR 同时验证了简体中文和英文模型。XLBench 公开结果与组件评估、依赖版本、许可证、CHM 主题边界、OCR 模型边界和网页 SSRF 防护写入 `docs/rag-document-ingestion.md` 与 `THIRD_PARTY_NOTICES.md`。

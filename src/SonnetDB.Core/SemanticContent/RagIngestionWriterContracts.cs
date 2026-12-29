@@ -76,6 +76,10 @@ internal sealed record RagIngestionChunkDocument
     public string? Source { get; init; }
     public string? Section { get; init; }
     public int Ordinal { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ParentSectionNumber { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? StartOffset { get; init; }
     public SemanticContentSourceLocation? SourceLocation { get; init; }
     public float[] Embedding { get; init; } = [];
 }

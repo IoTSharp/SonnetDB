@@ -141,6 +141,125 @@ public sealed class RagGenerationSearchTests : IDisposable
         await Assert.ThrowsAsync<ArgumentException>(() => reader.SearchAsync("q", new float[] { 1 }, Options).AsTask());
     }
 
+    private static readonly SemanticSearchFusionOptions Context = Options with
+    {
+        TopK = 1,
+        MaxParentContextCharacters = 128,
+    };
+
+    private static SemanticContentManifest Manual(string id, params SemanticContentChunk[] chunks)
+    {
+        string text = string.Join('\n', chunks.Select(c => c.Text));
+        var manifest = Snapshot((id, text)).Manifests.Single();
+        return manifest with { Chunks = chunks };
+    }
+
+    private static SemanticContentChunk Child(int index, string text, int? section = 1, string part = "body")
+        => new("c" + index, index, text)
+        {
+            ParentSectionNumber = section,
+            SourceLocation = new(SemanticContentSourceKind.Paragraph, part, paragraphNumber: index + 1),
+            Section = "paragraph " + (index + 1),
+        };
+
+    [Fact]
+    public async Task ParentContext_UsesOnlyContiguousAuthorizedChildrenOfOneSectionAndSource()
+    {
+        using Tsdb database = Open();
+        await Writer(database).WriteAsync(new RagIngestionSnapshot([
+            Manual("a", Child(0, "other chapter", 2), Child(1, "bravo"), Child(2, "alpha"), Child(3, "hidden"),
+                Child(4, "later"), Child(5, "notes", part: "footnotes")),
+            Manual("b", Child(0, "other document")),
+        ]), Embed);
+        var reader = new RagGenerationSearch(database, "manuals", Profile);
+        float[] vector = [1, 0, 0];
+        var original = await reader.SearchAsync("alpha", vector, Options with { TopK = 7 });
+        Assert.All(original, h => Assert.Null(h.ParentContext));
+        var hit = Assert.Single(await reader.SearchAsync("alpha", vector, Context));
+        Assert.Equal(original[0], hit with { ParentContext = null });
+        Assert.Equal("alpha", hit.Text);
+        Assert.Equal("bravo\nalpha\nhidden\nlater", hit.ParentContext!.Text);
+        Assert.Equal(1, hit.ParentContext.SectionNumber);
+        Assert.Equal([2, 3, 4, 5], hit.ParentContext.Citations.Select(c => c.SourceLocation!.ParagraphNumber!.Value));
+        Assert.Equal(new RagContextCitation(hit.Id, hit.Section, hit.SourceLocation), hit.ParentContext.Citations[1]);
+
+        var allowed = original.Where(h => h.Text != "hidden").Select(h => h.Id).ToHashSet(StringComparer.Ordinal);
+        var restricted = Assert.Single(await reader.SearchAsync("alpha", vector, Context, allowedDocumentIds: allowed));
+        Assert.Equal("bravo\nalpha", restricted.ParentContext!.Text);
+        Assert.All(restricted.ParentContext.Citations, c => Assert.Contains(c.Id, allowed));
+        allowed.IntersectWith([hit.Id]);
+        Assert.Null(Assert.Single(await reader.SearchAsync("alpha", vector, Context, allowedDocumentIds: allowed)).ParentContext);
+        allowed.Clear();
+        Assert.Empty(await reader.SearchAsync("alpha", vector, Context, allowedDocumentIds: allowed));
+    }
+
+    [Fact]
+    public async Task ParentContext_RerankerSeesOnlyHits_AndExpansionUsesLeasedGeneration()
+    {
+        using Tsdb database = Open();
+        var writer = Writer(database);
+        await writer.WriteAsync(new RagIngestionSnapshot([Manual("a", Child(0, "alpha"), Child(1, "old"))]), Embed);
+        var reader = new RagGenerationSearch(database, "manuals", Profile);
+        var reranker = new SemanticSearchFusionTests.Reranker(async (_, candidates, token) =>
+        {
+            Assert.Null(Assert.Single(candidates).ParentContext);
+            await writer.WriteAsync(new RagIngestionSnapshot([Manual("a", Child(0, "alpha"), Child(1, "new"))]), Embed, token);
+            Assert.Equal([1L], database.Generations.CleanupRetired("manuals").DeferredRevisions);
+            return [new(candidates[0].Id, 7)];
+        });
+        float[] vector = [1, 0, 0];
+        var options = Context with { MaxCandidatesPerSource = 1, MaxRerankCandidates = 1 };
+        var hit = Assert.Single(await reader.SearchAsync("alpha", vector, options, reranker));
+        Assert.Equal(7, hit.Score);
+        Assert.Equal("alpha\nold", hit.ParentContext!.Text);
+        Assert.Equal([1L], database.Generations.CleanupRetired("manuals").RemovedRevisions);
+        Assert.Equal("alpha\nnew", Assert.Single(await reader.SearchAsync("alpha", vector, options)).ParentContext!.Text);
+    }
+
+    [Fact]
+    public async Task ParentContext_EnforcesWholeChunkTotalCharacterAndCountLimits()
+    {
+        using Tsdb database = Open();
+        await Writer(database).WriteAsync(new RagIngestionSnapshot([
+            Manual("a", Child(0, "bravo"), Child(1, "alpha"), Child(2, "other")),
+        ]), Embed);
+        var reader = new RagGenerationSearch(database, "manuals", Profile);
+        float[] vector = [1, 0, 0];
+        var bounded = Context with { TopK = 3, MaxParentContextCharacters = 21, MaxParentContextChunks = 2 };
+        var hits = await reader.SearchAsync("alpha", vector, bounded);
+        Assert.Equal("bravo\nalpha", hits[0].ParentContext!.Text);
+        Assert.Null(hits[1].ParentContext);
+        Assert.Null(hits[2].ParentContext);
+        Assert.Null(Assert.Single(await reader.SearchAsync("alpha", vector, Context with { MaxParentContextCharacters = 10 })).ParentContext);
+        foreach (var invalid in new[]
+        {
+            Context with { MaxParentContextCharacters = -1 }, Context with { MaxParentContextCharacters = 65_537 },
+            Context with { MaxParentContextChunks = 1 }, Context with { MaxParentContextChunks = 65 },
+        })
+        {
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => reader.SearchAsync("alpha", vector, invalid).AsTask());
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            reader.SearchAsync("alpha", vector, Context, cancellationToken: new(true)).AsTask());
+    }
+
+    [Fact]
+    public async Task ParentContext_MissingMetadataAndDuplicateOrdinalsDoNotGuess()
+    {
+        using Tsdb database = Open();
+        var writer = Writer(database);
+        var reader = new RagGenerationSearch(database, "manuals", Profile);
+        float[] vector = [1, 0, 0];
+        await writer.WriteAsync(new RagIngestionSnapshot([
+            Manual("a", Child(0, "alpha", null), Child(1, "old", null)),
+        ]), Embed);
+        Assert.Null(Assert.Single(await reader.SearchAsync("alpha", vector, Context)).ParentContext);
+        await writer.WriteAsync(new RagIngestionSnapshot([
+            Manual("a", Child(0, "alpha"), Child(1, "one"), Child(2, "two") with { Ordinal = 1 }),
+        ]), Embed);
+        Assert.Null(Assert.Single(await reader.SearchAsync("alpha", vector, Context)).ParentContext);
+    }
+
     private Tsdb Open() => Tsdb.Open(new TsdbOptions
     {
         RootDirectory = _root,

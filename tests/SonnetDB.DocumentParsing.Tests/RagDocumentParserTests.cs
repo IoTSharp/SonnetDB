@@ -67,6 +67,44 @@ public sealed class RagDocumentParserTests
         Assert.Contains("right cell", snapshot.Text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("guide.adoc", "= Field guide\n\n== Repair\n\nUse 24 V.")]
+    [InlineData("guide.tex", "\\section{Repair}\nUse 24 V.")]
+    public void Parse_UsesOfficeIMOReaderForAdditionalTextFormats(string fileName, string text)
+    {
+        RagDocumentTextSnapshot snapshot = Parse(fileName, "text/plain", Encoding.UTF8.GetBytes(text));
+
+        Assert.Equal("sonnetdb.officeimo-reader", snapshot.ParserId);
+        Assert.Equal("4.1.0", snapshot.ParserVersion);
+        Assert.Contains("Repair", snapshot.Text, StringComparison.Ordinal);
+        Assert.Contains("24 V", snapshot.Text, StringComparison.Ordinal);
+        Assert.All(snapshot.Blocks, block => Assert.Equal(SemanticContentSourceKind.Paragraph, block.Location.Kind));
+    }
+
+    [Fact]
+    public void Parse_UsesOfficeIMOReaderForJupyterNotebook()
+    {
+        const string notebook = """
+            {
+              "cells": [
+                { "cell_type": "markdown", "metadata": {}, "source": ["# Pump\n", "Use 24 V."] },
+                { "cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["print('ok')"] }
+              ],
+              "metadata": {},
+              "nbformat": 4,
+              "nbformat_minor": 5
+            }
+            """;
+
+        RagDocumentTextSnapshot snapshot = Parse("guide.ipynb", "application/octet-stream",
+            Encoding.UTF8.GetBytes(notebook));
+
+        Assert.Equal("sonnetdb.officeimo-reader", snapshot.ParserId);
+        Assert.Contains("Pump", snapshot.Text, StringComparison.Ordinal);
+        Assert.Contains("Use 24 V", snapshot.Text, StringComparison.Ordinal);
+        Assert.Contains("print('ok')", snapshot.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void LayoutDocx_GroupsProcedureUnderHeadingsAndKeepsCellsAddressable()
     {
@@ -85,6 +123,9 @@ public sealed class RagDocumentParserTests
         var plain = RagDocumentParser.Parse(source, bytes);
         var doc = RagDocumentParser.Parse(source with { Preprocessing = "layout" }, bytes);
         Assert.Equal("sonnetdb.docx-layout", doc.ParserId);
+        Assert.Equal("3", doc.ParserVersion);
+        Assert.All(doc.Blocks, block => Assert.Equal(2, block.ParentSectionNumber));
+        Assert.All(plain.Blocks, block => Assert.Null(block.ParentSectionNumber));
         Assert.Equal(plain.SourceHash, doc.SourceHash);
         Assert.Equal(plain.MimeType, doc.MimeType);
         Assert.Equal(5, plain.Blocks.Count);
@@ -121,6 +162,8 @@ public sealed class RagDocumentParserTests
         Assert.Single(RagDocumentParser.Parse(source, bytes).Blocks);
         var doc = RagDocumentParser.Parse(source with { Preprocessing = "layout" }, bytes);
         Assert.Equal("sonnetdb.markdown-layout", doc.ParserId);
+        Assert.Equal("3", doc.ParserVersion);
+        Assert.Equal([2, 2, 2, 7], doc.Blocks.Select(b => b.ParentSectionNumber!.Value));
         Assert.Equal(SemanticContentModality.Text, doc.Modality);
         Assert.Equal(4, doc.Blocks.Count);
         Assert.Equal("Motor / Repair\nStop.\nDrain.", doc.Blocks[0].Text);
@@ -132,6 +175,18 @@ public sealed class RagDocumentParserTests
         Assert.Equal(2, doc.Blocks[2].Location.RowNumber);
         Assert.Equal("Motor / Start\nGo.", doc.Blocks[3].Text);
         Assert.Throws<InvalidDataException>(() => RagDocumentParser.Parse(source with { Preprocessing = "unknown" }, bytes));
+    }
+
+    [Fact]
+    public void LayoutMarkdown_RepeatedHeadingsAreDistinctAndPreambleIsUnmarked()
+    {
+        var source = new RagDocumentSource("manual", "guide.md", null, SourceReference) { Preprocessing = "layout" };
+        var snapshot = RagDocumentParser.Parse(source, "intro\n# Same\nbody\n# Same\nbody"u8.ToArray());
+        Assert.Equal(new int?[] { null, 2, 4 }, snapshot.Blocks.Select(b => b.ParentSectionNumber));
+        var profile = new EmbeddingProfile("fixture", "fixture", "fixture", "1", 2,
+            supportedModalities: [SemanticContentModality.Text]);
+        var manifest = RagDocumentParser.CreateManifest(snapshot, profile).Manifest;
+        Assert.Equal(new int?[] { null, 2, 4 }, manifest.Chunks.Select(c => c.ParentSectionNumber));
     }
 
     [Fact]

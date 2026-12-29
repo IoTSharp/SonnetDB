@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SonnetDB.SemanticContent;
 
 /// <summary>候选列表的融合算法。</summary>
@@ -40,6 +42,10 @@ public sealed record SemanticSearchFusionOptions
     public int MaxSnapshotBytes { get; init; } = 8 * 1024 * 1024;
     /// <summary>持久 RAG 全文路径最多检查的 posting 次数，范围一至一千万。</summary>
     public long MaxPostingVisits { get; init; } = 100_000;
+    /// <summary>持久 RAG 全部结果的父章节正文总上限，包含命中和分隔符，最多 65,536 个 UTF-16 字符。零表示关闭。</summary>
+    public int MaxParentContextCharacters { get; init; }
+    /// <summary>每个父章节窗口最多包含的连续授权分块数，含命中，范围二至六十四。</summary>
+    public int MaxParentContextChunks { get; init; } = 8;
 
     internal void Validate()
     {
@@ -63,6 +69,10 @@ public sealed record SemanticSearchFusionOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxSnapshotBytes, 64 * 1024 * 1024);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxPostingVisits, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPostingVisits, 10_000_000);
+        ArgumentOutOfRangeException.ThrowIfNegative(MaxParentContextCharacters);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxParentContextCharacters, 65_536);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxParentContextChunks, 2);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxParentContextChunks, 64);
         if (!Enum.IsDefined(Mode) || MaxDuration <= TimeSpan.Zero || MaxDuration > TimeSpan.FromMinutes(5))
             throw new ArgumentOutOfRangeException(nameof(MaxDuration));
     }
@@ -98,7 +108,23 @@ public sealed partial record SemanticSearchHit(string Id, string ContentId, stri
 {
     /// <summary>可选的页、段落或表格来源位置。</summary>
     public SemanticContentSourceLocation? SourceLocation { get; init; }
+
+    /// <summary>持久 RAG 在重排后附加的同节授权上下文。未启用或无法安全扩展时为空。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RagParentContext? ParentContext { get; init; }
 }
+
+/// <summary>同一命中所在内容、源部件和父章节内的有界上下文。</summary>
+/// <param name="SectionNumber">父章节编号。</param>
+/// <param name="Text">按源顺序拼接的正文，含原命中，重叠部分仅保留一次。</param>
+/// <param name="Citations">构成上下文的所有分块引用，按源顺序排列。</param>
+public sealed record RagParentContext(int SectionNumber, string Text, IReadOnlyList<RagContextCitation> Citations);
+
+/// <summary>父章节上下文中的单条授权来源。</summary>
+/// <param name="Id">分块的 Document ID，与命中和授权集合使用同一标识。</param>
+/// <param name="Section">分块的原始章节描述。</param>
+/// <param name="SourceLocation">分块的原始来源位置。</param>
+public sealed record RagContextCitation(string Id, string? Section, SemanticContentSourceLocation? SourceLocation);
 
 /// <summary>重排器只能修改候选分数，不能替换内容。</summary>
 /// <param name="Id">传入重排窗口中的候选标识。</param>

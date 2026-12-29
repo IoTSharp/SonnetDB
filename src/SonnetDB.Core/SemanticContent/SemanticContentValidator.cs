@@ -226,6 +226,8 @@ public static class SemanticContentValidator
                 Add(failures, path + ".id", "unique", "同一内容中的分块 id 不能重复。");
             if (chunk.Ordinal < 0)
                 Add(failures, path + ".ordinal", "minimum", "分块 ordinal 不能为负数。");
+            if (chunk.ParentSectionNumber is <= 0)
+                Add(failures, path + ".parentSectionNumber", "positive", "父章节编号必须大于 0。");
             if (string.IsNullOrWhiteSpace(chunk.Text))
                 Add(failures, path + ".text", "required", "分块 text 不能为空。");
             if (chunk.StartOffset is null != (chunk.EndOffset is null))

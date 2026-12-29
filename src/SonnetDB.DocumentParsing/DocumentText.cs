@@ -23,7 +23,7 @@ internal sealed class DocumentText(RagDocumentParseOptions limits, CancellationT
         return ++_parts;
     }
 
-    internal void Add(string text, SemanticContentSourceLocation location, string? id = null)
+    internal void Add(string text, SemanticContentSourceLocation location, string? id = null, int? parentSectionNumber = null)
     {
         token.ThrowIfCancellationRequested();
         if (++_paragraphs > limits.MaxParagraphs)
@@ -36,7 +36,10 @@ internal sealed class DocumentText(RagDocumentParseOptions limits, CancellationT
             throw new InvalidDataException("文档含无法解析的字符。");
         if (_text.Length != 0) _text.Append('\n');
         _text.Append(text);
-        _blocks.Add(new(id ?? FormattableString.Invariant($"{location.Kind}:{_parts}:{_paragraphs}"), text, location));
+        _blocks.Add(new(id ?? FormattableString.Invariant($"{location.Kind}:{_parts}:{_paragraphs}"), text, location)
+        {
+            ParentSectionNumber = parentSectionNumber,
+        });
     }
 
     internal void Paragraph(string text, string part)
@@ -50,7 +53,7 @@ internal sealed class DocumentText(RagDocumentParseOptions limits, CancellationT
         {
             DocumentId = source.DocumentId,
             ParserId = parser,
-            ParserVersion = RagDocumentParser.ParserVersion,
+            ParserVersion = RagDocumentParser.GetParserVersion(parser),
             SourceHash = hash,
             MimeType = mime,
             Modality = parser is "sonnetdb.plain-text" or "sonnetdb.markdown-layout"

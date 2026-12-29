@@ -1,14 +1,16 @@
+using SonnetDB.SemanticContent;
 using UglyToad.PdfPig.Content;
 
 namespace SonnetDB.DocumentParsing;
 
-/// <summary>按物理页边和跨页重复证据识别固定页眉、页脚。只暂存有界的正文和候选信息。</summary>
-internal sealed class PdfPageLayout(DocumentText output)
+/// <summary>按页暂存有界的正文、表格和页边证据，待重复页边确认后按原文顺序输出。</summary>
+internal sealed class PdfPageLayout(DocumentText output, int pageCount)
 {
-    internal const int MinimumPages = 3;
+    private const int MinimumPages = 3;
     private const int MaxLineLength = 80;
-    private readonly List<(string Text, Evidence? Header, Evidence? Footer)> _pages = [];
+    private readonly List<(string Text, Evidence? Header, Evidence? Footer, List<PdfTableLayout>? Tables)> _pages = [];
     private readonly Dictionary<Margin, Evidence> _margins = [];
+    private int _remainingCells = output.Limits.MaxParagraphs;
     private int _characters;
     private int _nonEmptyPages;
 
@@ -23,32 +25,63 @@ internal sealed class PdfPageLayout(DocumentText output)
         text = text.ReplaceLineEndings("\n").Trim();
         if (text.Length == 0)
         {
-            _pages.Add((text, null, null));
+            _pages.Add((text, null, null, null));
             return;
         }
 
         _characters += separator + text.Length;
         _nonEmptyPages++;
-        Margin? header = Identify(page, text, header: true);
-        Margin? footer = Identify(page, text, header: false);
+        var tables = PdfTableLayout.Find(page, text, output.Token, ref _remainingCells);
+        Margin? header = pageCount >= MinimumPages && tables?[0].Start != 0
+            ? Identify(page, text, header: true) : null;
+        Margin? footer = pageCount >= MinimumPages && tables?[^1].End != text.Length
+            ? Identify(page, text, header: false) : null;
         int start = header?.Text.Length + 1 ?? 0;
         int end = text.Length - (footer?.Text.Length + 1 ?? 0);
         if (start >= end || text.AsSpan(start, end - start).IsWhiteSpace())
         {
-            _pages.Add((text, null, null));
+            _pages.Add((text, null, null, tables));
             return;
         }
 
         ReadOnlyMemory<char> body = text.AsMemory(start, end - start);
-        _pages.Add((text, Observe(header, body), Observe(footer, body)));
+        _pages.Add((text, Observe(header, body), Observe(footer, body), tables));
     }
 
-    internal string GetText(int pageNumber)
+    internal void Write(string part)
     {
-        var (text, header, footer) = _pages[pageNumber - 1];
-        int start = RepeatedLength(header);
-        int end = text.Length - RepeatedLength(footer);
-        return text[start..end];
+        int paragraph = 0;
+        int tableNumber = 0;
+        for (int number = 1; number <= _pages.Count; number++)
+        {
+            output.Token.ThrowIfCancellationRequested();
+            var (text, header, footer, tables) = _pages[number - 1];
+            int start = RepeatedLength(header);
+            int end = text.Length - RepeatedLength(footer);
+            var location = new SemanticContentSourceLocation(SemanticContentSourceKind.Page, part, pageNumber: number);
+            if (tables is null)
+            {
+                output.Add(text[start..end], location, FormattableString.Invariant($"page:{number}"));
+                paragraph++;
+                continue;
+            }
+
+            int fragment = 0;
+            foreach (var table in tables)
+            {
+                AddProse(start, table.Start);
+                table.Write(output, part, number, ++tableNumber, ref paragraph);
+                start = table.End;
+            }
+            AddProse(start, end);
+
+            void AddProse(int from, int to)
+            {
+                if (text.AsSpan(from, to - from).IsWhiteSpace()) return;
+                output.Add(text[from..to], location, FormattableString.Invariant($"page:{number}:text:{++fragment}"));
+                paragraph++;
+            }
+        }
     }
 
     private Evidence? Observe(Margin? candidate, ReadOnlyMemory<char> body)

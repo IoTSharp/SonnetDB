@@ -34,6 +34,35 @@ static async Task<IReadOnlyList<SemanticSearchHit>> SearchManualsAsync(
 
 reader 核对快照中的完整 profile（包含 provider、model、revision、normalization、外发策略和模态），同时核对 generation 身份、向量索引维数/metric 和每个分块 profile。相同 profile ID 不能掩盖换模型；空语料也会检查。未发布 stream、错误维度、非有限向量和余弦零向量均拒绝。结果 `Id` 是 Document 中稳定分块 ID，`ContentId` 是父内容身份；不会用正文相同作为跨内容去重理由。
 
+## 按需返回父章节上下文
+
+长章节适合用短分块匹配问题，再把附近的步骤交给调用方。`RagGenerationSearch.SearchAsync` 默认只返回原命中。以下示例在重排完成后组装父章节，整个查询最多返回 2,048 个 UTF-16 上下文字符，每个窗口最多 6 块。
+
+```csharp
+var hits = await reader.SearchAsync(query, queryVector,
+    new SemanticSearchFusionOptions
+    {
+        TopK = 3,
+        MaxParentContextCharacters = 2048,
+        MaxParentContextChunks = 6,
+    },
+    allowedDocumentIds: authorizedChunkIds,
+    cancellationToken: cancellationToken);
+foreach (var hit in hits)
+{
+    string passage = hit.ParentContext?.Text ?? hit.Text;
+    Console.WriteLine(passage);
+    if (hit.ParentContext is { } parent)
+        foreach (var citation in parent.Citations)
+            Console.WriteLine($"{citation.Id} {citation.Section}");
+}
+```
+
+- **摄取**。新版 Markdown 和 DOCX 的 `layout` 以最近的显式标题段号标记 `ParentSectionNumber`。相同标题的不同出现位置分别编号。标题前正文、没有标题的资料和旧索引不猜测父节。自定义清单也可显式标注正数编号，但调用方应保证同一内容和源部件内的章节身份明确，并按原文顺序连续编排分块 `Ordinal`。检索遇到缺号或重复序号会停止向该侧扩展。SDK 可在 `RagDocumentParser.CreateManifest` 传入 `RagTextChunkingOptions` 设置子块长度和重叠量，示例见[摄取合同](rag-document-ingestion.md#标题与阅读顺序)。
+- **授权**。`authorizedChunkIds` 是获准的分块 Document ID 集合，空集合不返回命中。只有整个 stream 已授权时才能传 `null`。父节只使用同一查询租约下已通过权限过滤的分块，不读取原始对象或用完整快照正文补空隙。即使重排期间发布新版也沿用原租约。重排器只看到原分块，单独调用 `SemanticSearchFusion.FuseAsync` 不做扩展。
+- **范围**。从命中向两侧逐块扩展，距离相同时先取前文。遇到内容 ID、来源、部件或父节变化，以及缺号、重复序号、未授权或不一致的重叠文字时停止向该侧扩展。精确连续的偏移直接拼接，核对一致的重叠部分只保留一次，缺少偏移或存在间隔时插入一个换行符。保留原 `Id`、`Text`、来源定位、融合分、最终分和排名。`ParentContext.Citations` 按源顺序列出所有组成块的 ID、章节描述和来源位置。
+- **预算**。`MaxParentContextCharacters` 默认 0，最大 65,536。按最终排名分配，统计整个返回列表的父章节正文，含原命中和分隔符。`MaxParentContextChunks` 默认 8，允许 2–64，包含命中。只纳入完整分块，某侧超出预算即停止该侧。没有可加入的邻块时 `ParentContext` 为空。检索本身的扫描、文本、posting 和时间预算仍独立执行，失败时不返回部分结果。
+
 ## 融合与确定性规则
 
 `SemanticSearchFusion.FuseAsync` 也可供已有授权检索通道单独调用。最多十六路，每路输入分数越大越相关，不要求预先排序。

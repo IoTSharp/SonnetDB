@@ -57,13 +57,14 @@ public sealed class KnowledgeRetrievalTests(ITestOutputHelper output)
     private static IEnumerable<string> Words(string text)
         => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(word => char.IsLetterOrDigit(word[0]));
 
-    private static float[] Embed(string text, CancellationToken token)
+    private static float[] Embed(string text, CancellationToken token, string[]? vocabulary = null)
     {
-        var counts = new float[Vocabulary.Length];
+        vocabulary ??= Vocabulary;
+        var counts = new float[vocabulary.Length];
         foreach (string word in Words(text))
         {
             token.ThrowIfCancellationRequested();
-            int index = Array.IndexOf(Vocabulary, word);
+            int index = Array.IndexOf(vocabulary, word);
             if (index >= 0) counts[index]++;
         }
         return counts;
@@ -82,8 +83,8 @@ public sealed class KnowledgeRetrievalTests(ITestOutputHelper output)
             SemanticSearchHit[] layout;
             using (Tsdb database = Open(root.FullName, token))
             {
-                await PublishAsync(database, "plain", null, token);
-                await PublishAsync(database, "layout", "layout", token);
+                Assert.Equal(3, (await PublishAsync(database, "plain", null, token)).Vectors);
+                Assert.Equal(5, (await PublishAsync(database, "layout", "layout", token)).Vectors);
                 plain = await SearchAsync(database, "plain", token);
                 layout = await SearchAsync(database, "layout", token);
             }
@@ -102,6 +103,109 @@ public sealed class KnowledgeRetrievalTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>用同一个小块索引比较仅返回命中和附加父节。故障标题和操作步骤分别成为两个向量。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task ParentContext_RestoresProcedureWithoutChangingRankOrGeneratingMoreVectors(int overlap)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        CancellationToken token = deadline.Token;
+        DirectoryInfo root = Directory.CreateTempSubdirectory("sonnetdb-parent-");
+        try
+        {
+            using (Tsdb database = Open(root.FullName, token))
+            {
+                var cost = await PublishAsync(database, "children", "layout", token,
+                    new RagTextChunkingOptions { MaxCharacters = 24, OverlapCharacters = overlap });
+                Assert.Equal(10, cost.Vectors);
+                Assert.Equal(Questions.Sum(q => q.Action.Length) + 107 + (overlap == 0 ? 0 : 15), cost.Characters);
+            }
+            using Tsdb reopened = Open(root.FullName, token);
+            var children = await SearchAsync(reopened, "children", token);
+            var expanded = await SearchAsync(reopened, "children", token, contextCharacters: 64);
+            Assert.Equal(children, expanded.Select(hit => hit with { ParentContext = null }));
+            Assert.Equal(107, children.Sum(hit => hit.Text.Length));
+            for (int i = 0; i < Questions.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var hit = children[i];
+                var q = Questions[i];
+                Assert.Equal(q.Document, hit.ContentId);
+                Assert.Equal(q.Paragraph, hit.SourceLocation!.ParagraphNumber);
+                Assert.Contains(q.Code + " " + q.Fault, hit.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain(Questions, other => hit.Text.Contains(other.Action, StringComparison.Ordinal));
+                var parent = Assert.IsType<RagParentContext>(expanded[i].ParentContext);
+                Assert.Equal(hit.Text + "\n" + q.Action, parent.Text);
+                Assert.Equal(q.Paragraph - 1, parent.SectionNumber);
+                Assert.Equal(2, parent.Citations.Count);
+                Assert.Equal(hit.Id, parent.Citations[0].Id);
+                Assert.All(parent.Citations, c => Assert.Equal(hit.SourceLocation, c.SourceLocation));
+            }
+            var contexts = expanded.Select(hit => hit with { Text = hit.ParentContext!.Text }).ToArray();
+            Assert.Equal(new Counts(5, 5, 0, 0), Evaluate("parent", contexts, token));
+            output.WriteLine($"overlap={overlap}, childChars={children.Sum(h => h.Text.Length)}, parentChars={contexts.Sum(h => h.Text.Length)}");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>两种设备的压力值在同页同列。比较整页和单元格的引用粒度与首次建库输入。</summary>
+    [Fact]
+    public async Task Pdf_RatingsKeepModelAndPressureTogetherAfterReopen()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        CancellationToken token = deadline.Token;
+        byte[] bytes = PdfTableLayoutTests.BuildRatings();
+        var source = new RagDocumentSource("ratings", "ratings.pdf", "application/pdf", new("manuals", "ratings.pdf", "v1"));
+        var plain = RagDocumentParser.Parse(source, bytes, cancellationToken: token);
+        var layout = RagDocumentParser.Parse(source with { Preprocessing = "layout" }, bytes, cancellationToken: token);
+        string[] vocabulary = Words(plain.Text).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var profile = new EmbeddingProfile("pdf-fixture", "fixture", "word-count", "1", vocabulary.Length,
+            supportedModalities: [SemanticContentModality.Document]);
+        DirectoryInfo root = Directory.CreateTempSubdirectory("sonnetdb-pdf-knowledge-");
+        try
+        {
+            using (Tsdb database = Open(root.FullName, token))
+            {
+                foreach (var snapshot in new[] { plain, layout })
+                {
+                    var manifest = RagDocumentParser.CreateManifest(snapshot, profile, cancellationToken: token).Manifest;
+                    var writer = new RagIngestionWriter(database, snapshot.ParserId, profile);
+                    var result = await writer.WriteAsync(new RagIngestionSnapshot([manifest]),
+                        (chunk, ct) => ValueTask.FromResult(Embed(chunk.Text, ct, vocabulary)), token);
+                    Assert.Equal(snapshot == plain ? 1 : 9, result.EmbeddedChunks);
+                    output.WriteLine($"{snapshot.ParserId} vectors={result.EmbeddedChunks}, inputChars={manifest.Chunks.Sum(c => c.Text.Length)}");
+                }
+            }
+            using var reopened = Open(root.FullName, token);
+            var options = new SemanticSearchFusionOptions { TopK = 1, MaxDuration = TimeSpan.FromSeconds(5) };
+            var pages = new RagGenerationSearch(reopened, plain.ParserId, profile);
+            var cells = new RagGenerationSearch(reopened, layout.ParserId, profile);
+            foreach (var (model, value, other, row) in new[] { ("A17", "12.5", "37.0", 2), ("B25", "37.0", "12.5", 3) })
+            {
+                string query = model + " Pressure";
+                var vector = Embed(query, token, vocabulary);
+                var page = Assert.Single(await pages.SearchAsync(query, vector, options, cancellationToken: token));
+                var cell = Assert.Single(await cells.SearchAsync(query, vector, options, cancellationToken: token));
+                Assert.Equal(1, page.SourceLocation!.PageNumber);
+                Assert.Contains(value, page.Text, StringComparison.Ordinal);
+                Assert.Contains(other, page.Text, StringComparison.Ordinal);
+                Assert.Equal("ratings", cell.ContentId);
+                Assert.Equal($"ratings.pdf page 1 table 1 row {row} column 2", cell.Section);
+                Assert.Equal($"Pump model: {model}\tPressure (kPa): {value}", cell.Text);
+                Assert.DoesNotContain(other, cell.Text, StringComparison.Ordinal);
+                output.WriteLine($"{query} -> {cell.Section} {cell.Text}");
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     private static Tsdb Open(string root, CancellationToken token) => Tsdb.Open(new TsdbOptions
     {
         RootDirectory = root,
@@ -110,7 +214,8 @@ public sealed class KnowledgeRetrievalTests(ITestOutputHelper output)
         Kv = KvOptions.Default with { AutoCheckpointEnabled = false, ExpirerEnabled = false, CleanupEnabled = false },
     }, token);
 
-    private async Task PublishAsync(Tsdb database, string stream, string? preprocessing, CancellationToken token)
+    private async Task<(int Vectors, int Characters)> PublishAsync(Tsdb database, string stream, string? preprocessing,
+        CancellationToken token, RagTextChunkingOptions? chunking = null)
     {
         var manifests = new List<SemanticContentManifest>();
         foreach (var (id, markdown) in Manuals)
@@ -122,19 +227,30 @@ public sealed class KnowledgeRetrievalTests(ITestOutputHelper output)
                 Preprocessing = preprocessing,
             };
             var snapshot = await RagDocumentParser.ParseAsync(source, Encoding.UTF8.GetBytes(markdown), cancellationToken: token);
-            manifests.Add(RagDocumentParser.CreateManifest(snapshot, Profile, cancellationToken: token).Manifest);
+            manifests.Add(RagDocumentParser.CreateManifest(snapshot, Profile, chunking, token).Manifest);
         }
 
         var writer = new RagIngestionWriter(database, stream, Profile);
-        var result = await writer.WriteAsync(new RagIngestionSnapshot(manifests),
-            (chunk, ct) => ValueTask.FromResult(Embed(chunk.Text, ct)), token);
-        output.WriteLine($"{stream}: documents={result.AddedContents}, embeddedChunks={result.EmbeddedChunks}");
+        int characters = 0;
+        var result = await writer.WriteAsync(new RagIngestionSnapshot(manifests), (chunk, ct) =>
+        {
+            characters += chunk.Text.Length;
+            return ValueTask.FromResult(Embed(chunk.Text, ct));
+        }, token);
+        output.WriteLine($"{stream}: documents={result.AddedContents}, embeddedChunks={result.EmbeddedChunks}, inputChars={characters}");
+        return (result.EmbeddedChunks, characters);
     }
 
-    private static async Task<SemanticSearchHit[]> SearchAsync(Tsdb database, string stream, CancellationToken token)
+    private static async Task<SemanticSearchHit[]> SearchAsync(Tsdb database, string stream, CancellationToken token,
+        int contextCharacters = 0)
     {
         var reader = new RagGenerationSearch(database, stream, Profile);
-        var options = new SemanticSearchFusionOptions { TopK = 1, MaxDuration = TimeSpan.FromSeconds(5) };
+        var options = new SemanticSearchFusionOptions
+        {
+            TopK = 1,
+            MaxDuration = TimeSpan.FromSeconds(5),
+            MaxParentContextCharacters = contextCharacters,
+        };
         var hits = new SemanticSearchHit[Questions.Length];
         for (int i = 0; i < Questions.Length; i++)
         {

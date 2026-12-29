@@ -9192,3 +9192,14 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 用户已授权把上述原生文档预处理、解析缓存、移动段落复用、评测及文档共 29 个文件提交并推送到跟踪分支 `origin/main`。提交前本地和 GitHub 的 `main` 均为 `66a05b44e877391016db6a214e264187b80ec19c`。交付提交为包含本条记录的 `feat(rag): add native document layout processing and incremental reuse`，推送结果以独立远端引用回读为准。
 - 已验证 Release 完整构建和 150 项定向回归。交付时在最终文件集重新运行还原和格式检查，检查暂存范围与工作树。未授权发布、部署或变更远端 issue。无新增常驻服务和独占临时目录。
 - 新会话继续按原生路线实现父子块检索、持久化解析快照缓存、文本 PDF 表格识别，沿用固定查询集并补正确引用、权限、预算和恢复测试。保留默认路径与来源身份，只参考上游方法，不引入外部解析器或专用中间格式。真实业务语料和真实模型质量仍需分开验收。
+
+## 2026-12-29（Asia/Shanghai）#481 父章节检索、解析快照持久化与文本 PDF 表格
+
+- 共享 `main@bf46502bf41bedef5bfa3343cdf1dfeb70f85eb4`，起始工作树干净。主智能体负责 Core 父子检索、评测和集成审查，两位协作智能体负责 Server 缓存和 PDF。仅本地实现和验证，新增 OfficeIMO.Reader.All 4.1.0 依赖，不引入 MinerU、专用中间格式或外部解析服务。未暂存、提交、推送、发布、部署或修改远端 issue。
+- [父章节检索](docs/rag-search-fusion.md#按需返回父章节上下文) 默认关闭。通过 `MaxParentContextCharacters` 启用，重排后仅在同一租约中扩展同内容、来源、部件及父节的连续授权分块，保留原命中和逐块引用。旧索引缺少编号时不扩展。Markdown、DOCX、PDF 的 `layout` 解析版本为 3，其它仍为 2。
+- Server 使用受保护的 `rag-ingestion-jobs` KV 和 generation 游标保存最近批次的有界解析索引，复用已发布清单正文。重开、版本及参数失效、跨库与删除隔离、损坏回退和失败保护均经过本地测试。PDF 使用 PdfPig 字形坐标识别规则表格，表头和数据格独立定位。证据不足时回退原文，不做跨页续表推断。
+- [固定工程样例](docs/rag-document-ingestion.md#本地质量与增量对照) 使用词频向量，重开本地索引后小块首位命中保留原排名，完整处置 0/5 → 5/5，混引 0/5，同一索引 10 个向量。常规 layout 使用 5 个向量也达到 5/5。单页泵参数 PDF 2/2 正确行列，混引 2/2 → 0/2，向量 1 → 9，输入字符 58 → 182。
+- SDK 11.0.101。OfficeIMO.Reader.All 4.1.0 接入后完整 Release 构建 0 警告、0 错误，文档解析 61/61、Server RAG 管理 21/21、Core RAG/CLI 定向 300/300。早期检索与融合 34 项和 PDF 15 项有重叠，不另行累加。最终规定 format 检查退出 0，工作区加载警告单列，最终空白检查通过。
+- UNKNOWN 无过滤 Core 测试 600 秒超时，只有测试启动输出，无法确定具体用例。NOT_RUN 完整解决方案测试、NativeAOT 发布、强杀恢复、真实工程语料和真实模型账单及生产验收。下一步可拆分 Core 余项，使用合规手册比较单元格与行粒度的引用、混引和向量成本。
+- OfficeIMO.Reader.All 覆盖 AsciiDoc、LaTeX、TOML、Jupyter、DjVu、XPS、DocBook、OPML、Apple iWork、OneNote、DBF、XLSB、邮件本地文件、Project、Publisher、Visio、字幕、源码、漫画和受限归档扩展名。读取从内存字节执行，不启动 Office、不执行脚本、不访问网络。两位协作智能体已关闭，Cordonix 报告有界命令进程树已清理，超时命令 PID 64216 清理后剩余 0。保留源码、测试和文档变更，未创建常驻服务。
+- 下一阶段范围已写入 docs/rag-document-ingestion.md。优先按行级表格向量降低成本，改善 PDF 多栏、页眉页脚、浮动对象和跨页表格阅读顺序，建立真实工程手册、参数表、检修规程、设计说明和图纸文字评测集。设计图和 CAD 另设只读路线，先覆盖 Visio 语义引用，再评估 DWG、DXF、DGN 的解析库、许可证、NativeAOT、几何实体、图层、布局、标题栏、外部引用和恶意文件边界。

@@ -14,6 +14,7 @@ using SonnetDB.Contracts;
 using SonnetDB.Copilot;
 using SonnetDB.DocumentParsing;
 using SonnetDB.Engine;
+using SonnetDB.Exceptions;
 using SonnetDB.Generations;
 using SonnetDB.Hosting;
 using SonnetDB.Json;
@@ -347,9 +348,8 @@ public sealed class RagManagementEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public void ParseCache_IsolatesDatabasesStreamsAndRevisions_AndEnforcesBatchBudget()
+    public void ParseCache_RequiresExactIdentityAndParserVersionAndEnforcesBatchBudget()
     {
-        var cache = new RagDocumentParseCache();
         var batch = new RagDocumentParseCache.Batch();
         var source = new RagDocumentSource("manual", "guide.md", "text/markdown", new("manuals", "guide.md", "v1"),
             new string('a', 64))
@@ -358,7 +358,8 @@ public sealed class RagManagementEndpointTests : IAsyncLifetime
         };
         var snapshot = new RagDocumentTextSnapshot
         {
-            ParserVersion = RagDocumentParser.ParserVersion,
+            ParserId = "sonnetdb.markdown-layout",
+            ParserVersion = RagDocumentParser.GetParserVersion("sonnetdb.markdown-layout"),
             Text = new string('x', 2 * 1024 * 1024),
         };
         batch.Remember(source, snapshot);
@@ -366,14 +367,219 @@ public sealed class RagManagementEndpointTests : IAsyncLifetime
         batch.Remember(extra, snapshot with { Text = "x" });
         Assert.Null(batch.Find(extra));
         Assert.Null(batch.Find(source with { Preprocessing = null }));
+        Assert.Null(batch.Find(new("manual", "guide.md", source.MimeType, source.ObjectReference, new string('b', 64))
+        {
+            Preprocessing = "layout",
+        }));
         Assert.Same(snapshot, batch.Find(source));
-        cache.Publish(_database, "docs", 2, batch);
-        cache.Publish(_database, "docs", 1, new());
-        Assert.Same(batch, cache.Read(_database, "docs", 2));
-        Assert.Null(cache.Read(_database, "docs", 1));
-        Assert.Null(cache.Read(_database, "other", 2));
+        var stale = new RagDocumentParseCache.Batch();
+        stale.Remember(source, snapshot with { ParserVersion = "2", Text = "old" });
+        Assert.Null(stale.Find(source));
+        var plain = snapshot with { ParserId = "sonnetdb.plain-text", ParserVersion = "2", Text = "current" };
+        stale.Remember(extra, plain);
+        Assert.Same(plain, stale.Find(extra));
+        var tooMany = new RagDocumentParseCache.Batch();
+        tooMany.Remember(source, snapshot with { Blocks = new RagDocumentTextBlock[4097] });
+        Assert.Null(tooMany.Find(source));
+    }
+
+    [Fact]
+    public async Task Ingest_ParseCacheReopensWithOriginalBlocksAndParentSections()
+    {
+        var options = new TsdbOptions { RootDirectory = Path.Combine(_root, "parse-reopen") };
+        var body = "# Motor\n## Torque\n" + new string('x', 1850) + "\n## Brake\nStop safely.";
+        RagDocumentSourceRequest guide;
+        RagDocumentSourceRequest plain;
+        RagDocumentSource source;
+        int calls;
+        using (var database = Tsdb.Open(options))
+        {
+            var store = new SndbObjectStore(database);
+            store.CreateBucket("manuals", "test manuals");
+            guide = await PutManual(store, "guide.md", body);
+            plain = (await PutManual(store, "plain.md", "plain document")) with { Preprocessing = null };
+            var first = await Ingest(database, 0, guide, plain);
+            Assert.Equal(1, first.Revision);
+            Assert.All(first.Ingestion!.SourceSummaries, item => Assert.False(item.ParseCacheHit));
+            source = new(guide.DocumentId!, guide.Key, guide.MimeType,
+                new(guide.Bucket, guide.Key, guide.VersionId, guide.ETag), first.Ingestion.SourceSummaries[0].SourceHash)
+            {
+                Preprocessing = guide.Preprocessing,
+            };
+            calls = _provider.Calls;
+        }
+
+        using var reopened = Tsdb.Open(options);
+        var expected = await RagDocumentParser.ParseAsync(source, Encoding.UTF8.GetBytes(body), cancellationToken: _deadline.Token);
+        var restored = ReadBatch(reopened, 1)!.Find(source)!;
+        Assert.Equal(expected.Text, restored.Text);
+        Assert.Equal(expected.Blocks.ToArray(), restored.Blocks.ToArray());
+        Assert.NotNull(restored.Blocks[0].ParentSectionNumber);
+        Assert.True(calls > restored.Blocks.Count + 1);
+        Assert.Null(ReadBatch(reopened, 1, options: new() { MaxPages = 5 }));
+        Assert.Null(ReadBatch(reopened, 2));
+        Assert.Null(ReadBatch(reopened, 1, "other"));
+        var jobs = reopened.Keyspaces.Open(RagDocumentParseCache.KeyspaceName);
+        long version = jobs.GetEntry(RagDocumentParseCache.CacheKey)!.Version;
+        var repeat = await Ingest(reopened, 1, guide, plain);
+        Assert.Equal(1, repeat.Revision);
+        Assert.All(repeat.Ingestion!.SourceSummaries, item => Assert.True(item.ParseCacheHit));
+        Assert.Equal(calls, repeat.Ingestion.ReusedChunks);
+        Assert.Equal(calls, _provider.Calls);
+        Assert.Equal(version, jobs.GetEntry(RagDocumentParseCache.CacheKey)!.Version);
+        var differentMime = guide with { MimeType = "text/x-markdown" };
+        var changed = await Ingest(reopened, 1, differentMime, plain);
+        Assert.False(changed.Ingestion!.SourceSummaries[0].ParseCacheHit);
+        Assert.True(changed.Ingestion.SourceSummaries[1].ParseCacheHit);
+    }
+
+    [Fact]
+    public async Task Ingest_ParseCacheRejectsPersistedLegacyLayoutVersion()
+    {
+        var store = new SndbObjectStore(_database);
+        store.CreateBucket("manuals", "test manuals");
+        const string text = "# Settings\nUse 24 V.";
+        var guide = await PutManual(store, "guide.md", text);
+        var source = new RagDocumentSource(guide.DocumentId!, guide.Key, guide.MimeType,
+            new(guide.Bucket, guide.Key, guide.VersionId, guide.ETag), store.HeadObject(guide.Bucket, guide.Key)!.Sha256)
+        {
+            Preprocessing = guide.Preprocessing,
+        };
+        var snapshot = await RagDocumentParser.ParseAsync(source, Encoding.UTF8.GetBytes(text), cancellationToken: _deadline.Token);
+        var legacy = snapshot with { ParserVersion = "2" };
+        var profile = _options.Copilot.Docs.RagProfile!.ToProfile();
+        var manifest = RagDocumentParser.CreateManifest(legacy, profile, cancellationToken: _deadline.Token).Manifest;
+        var written = await new RagIngestionWriter(_database, "docs", profile).WriteAsync(
+            new([manifest]), (_, _) => ValueTask.FromResult(Vector()), _deadline.Token);
+        var batch = new RagDocumentParseCache.Batch();
+        batch.Remember(source, legacy);
+        await new RagDocumentParseCache().PublishAsync(_database, written.Generation, new(), batch, _deadline.Token);
+        Assert.Null(ReadBatch(_database, 1)!.Find(source));
+        var refreshed = await Ingest(_database, 1, guide);
+        var summary = Assert.Single(refreshed.Ingestion!.SourceSummaries);
+        Assert.False(summary.ParseCacheHit);
+        Assert.Equal(RagDocumentParser.GetParserVersion(snapshot.ParserId), summary.ParserVersion);
+        Assert.Equal(2, refreshed.Revision);
+        Assert.NotNull(ReadBatch(_database, 2)!.Find(source));
+    }
+
+    [Fact]
+    public async Task Ingest_ParseCacheRejectsOldGenerationsAndOmittedOrUnavailableObjects()
+    {
+        var store = new SndbObjectStore(_database);
+        store.CreateBucket("manuals", "test manuals");
+        var keep = await PutManual(store, "keep.md", "# Keep\nuse this");
+        var omit = await PutManual(store, "omit.md", "# Remove\nold content");
+        await Ingest(_database, 0, keep, omit);
+        var jobs = _database.Keyspaces.Open(RagDocumentParseCache.KeyspaceName);
+        var original = jobs.Get(RagDocumentParseCache.CacheKey)!;
+        using var first = _database.Generations.AcquireActive("docs");
         _app.Services.GetRequiredService<TsdbRegistry>().TryCreate("two", out var other);
-        Assert.Null(cache.Read(other, "docs", 2));
+        var otherStore = new SndbObjectStore(other);
+        otherStore.CreateBucket("manuals", "other");
+        await Ingest(other, 0, await PutManual(otherStore, "keep.md", "# Keep\nuse this"));
+        other.Keyspaces.Open(RagDocumentParseCache.KeyspaceName).Put(RagDocumentParseCache.CacheKey, original);
+        Assert.Null(ReadBatch(other, 1));
+
+        var removal = await Ingest(_database, 1, keep);
+        Assert.Equal(1, removal.Ingestion!.DeletedContents);
+        Assert.True(Assert.Single(removal.Ingestion.SourceSummaries).ParseCacheHit);
+        await new RagDocumentParseCache().PublishAsync(_database, first.Generation, new(), new(), _deadline.Token);
+        Assert.Single(ReadBatch(_database, 2)!.Items);
+        Assert.Null(ReadBatch(_database, 1));
+        var restored = await Ingest(_database, 2, keep, omit);
+        Assert.True(restored.Ingestion!.SourceSummaries[0].ParseCacheHit);
+        Assert.False(restored.Ingestion.SourceSummaries[1].ParseCacheHit);
+        var beforeFailure = jobs.Get(RagDocumentParseCache.CacheKey);
+        store.DeleteObject(omit.Bucket, omit.Key);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Ingest(_database, 3, keep, omit with { VersionId = null }));
+        Assert.Equal(beforeFailure, jobs.Get(RagDocumentParseCache.CacheKey));
+        Assert.Equal(3, (await Status()).ActiveRevision);
+        Assert.NotNull(ReadBatch(_database, 3));
+    }
+
+    [Fact]
+    public async Task Ingest_ParseCacheCorruptionFallsBackAndFailedBatchPreservesLastSuccess()
+    {
+        var options = new TsdbOptions { RootDirectory = Path.Combine(_root, "parse-corrupt") };
+        RagDocumentSourceRequest guide;
+        using (var database = Tsdb.Open(options))
+        {
+            var store = new SndbObjectStore(database);
+            store.CreateBucket("manuals", "test manuals");
+            guide = await PutManual(store, "guide.md", "# Repair\nTorque setting.");
+            await Ingest(database, 0, guide);
+            var jobs = database.Keyspaces.Open(RagDocumentParseCache.KeyspaceName);
+            var original = jobs.Get(RagDocumentParseCache.CacheKey)!;
+            Assert.InRange(original.Length, 1, RagDocumentParseIndex.MaxBytes);
+            jobs.Put(RagDocumentParseCache.CacheKey, new byte[RagDocumentParseIndex.MaxBytes + 1]);
+            Assert.Null(ReadBatch(database, 1));
+            original[original.Length / 2] ^= 1;
+            jobs.Put(RagDocumentParseCache.CacheKey, original);
+        }
+
+        using var reopened = Tsdb.Open(options);
+        var repaired = await Ingest(reopened, 1, guide);
+        Assert.False(Assert.Single(repaired.Ingestion!.SourceSummaries).ParseCacheHit);
+        Assert.Equal(1, repaired.Revision);
+        Assert.Equal(0, repaired.Ingestion.EmbeddedChunks);
+        Assert.NotNull(ReadBatch(reopened, 1));
+        var keyspace = reopened.Keyspaces.Open(RagDocumentParseCache.KeyspaceName);
+        var beforeFailure = keyspace.Get(RagDocumentParseCache.CacheKey);
+        var next = await PutManual(new SndbObjectStore(reopened), "guide.md", "# Repair\nChanged setting.");
+        _provider.Fail = true;
+        await Assert.ThrowsAsync<RagManagementEmbeddingException>(() => Ingest(reopened, 1, next));
+        Assert.Equal(beforeFailure, keyspace.Get(RagDocumentParseCache.CacheKey));
+        Assert.NotNull(ReadBatch(reopened, 1));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var cache = new RagDocumentParseCache();
+        Assert.Throws<OperationCanceledException>(() => cache.Read(reopened, "docs", 1, new(), new(), cancelled.Token));
+        using var active = reopened.Generations.AcquireActive("docs");
+        await cache.PublishAsync(reopened, active.Generation, new(), new(), cancelled.Token);
+        Assert.Equal(beforeFailure, keyspace.Get(RagDocumentParseCache.CacheKey));
+    }
+
+    [Fact]
+    public async Task Ingest_ParseCacheEncodingFailureAfterPublishKeepsSuccessfulAudit()
+    {
+        var store = new SndbObjectStore(_database);
+        store.CreateBucket("manuals", "test manuals");
+        var guide = await PutManual(store, "guide.md", "# Motor\nTorque setting.");
+        // 直接调用服务。解析器只使用分号前的 MIME，缓存键保留完整声明，严格 UTF-8 拒绝孤立代理项。
+        var result = await Ingest(_database, 0, guide with { MimeType = "text/markdown;parameter=\uD800" });
+        Assert.Equal("completed", result.Status);
+        Assert.Equal(1, (await Status()).ActiveRevision);
+        Assert.Null(_database.Keyspaces.Open(RagDocumentParseCache.KeyspaceName).Get(RagDocumentParseCache.CacheKey));
+        var audit = await _client.GetFromJsonAsync(Base + "audit", ServerJsonContext.Default.RagManagementAuditPage, _deadline.Token);
+        Assert.Equal("succeeded", Assert.Single(audit!.Entries).Status);
+        var retried = await Ingest(_database, 1, guide);
+        Assert.False(Assert.Single(retried.Ingestion!.SourceSummaries).ParseCacheHit);
+        Assert.NotNull(ReadBatch(_database, 1));
+    }
+
+    private RagDocumentParseCache.Batch? ReadBatch(Tsdb database, long revision, string stream = "docs",
+        RagDocumentParseOptions? options = null)
+        => new RagDocumentParseCache().Read(database, stream, revision, options ?? new(), new(), _deadline.Token);
+
+    private Task<RagManagementResult> Ingest(Tsdb database, long revision, params RagDocumentSourceRequest[] sources)
+        => _app.Services.GetRequiredService<RagManagementService>().ExecuteAsync(
+            database, "ingest", Request(revision) with { Sources = sources }, _deadline.Token);
+
+    private async Task<RagDocumentSourceRequest> PutManual(SndbObjectStore store, string key, string text)
+    {
+        using var body = new MemoryStream(Encoding.UTF8.GetBytes(text), writable: false);
+        var info = await store.PutObjectAsync("manuals", key, body, "text/markdown", cancellationToken: _deadline.Token);
+        return new()
+        {
+            DocumentId = key,
+            Bucket = info.Bucket,
+            Key = info.Key,
+            VersionId = info.VersionId,
+            ETag = info.ETag,
+            MimeType = info.ContentType,
+            Preprocessing = "layout",
+        };
     }
 
     [Fact]

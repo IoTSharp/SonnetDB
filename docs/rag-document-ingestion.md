@@ -27,7 +27,7 @@ SonnetDB 的 RAG 文档解析位于 `SonnetDB.DocumentParsing`。该项目由 CL
 | PPT | `application/vnd.ms-powerpoint` | DotnetPoi.Legacy 提取 PowerPoint 97–2003 文本块 |
 | XLSX | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | XLibur 按工作表行提取单元格值，保留共享字符串和公式可读值 |
 | XLS | `application/vnd.ms-excel` | DotnetPoi.Legacy 按工作表行提取单元格值 |
-| XLSB | `application/vnd.ms-excel.sheet.binary.macroenabled.12` | 当前 AOT 合同显式拒绝，请先转换为 XLSX 或 CSV |
+| XLSB | `application/vnd.ms-excel.sheet.binary.macroenabled.12` | OfficeIMO.Reader.All 在有界读取器中接管，读取前仍受输入、字符和取消预算约束 |
 | CSV、TSV | `text/csv`、`text/tab-separated-values` | 内置有界分隔文本读取器按行提取字段 |
 | ODT、ODS、ODP | OpenDocument MIME | OfficeIMO.OpenDocument 提取段落、工作表行和幻灯片 |
 | RTF | `application/rtf` | OfficeIMO.Rtf 提取纯文本段落 |
@@ -38,6 +38,60 @@ SonnetDB 的 RAG 文档解析位于 `SonnetDB.DocumentParsing`。该项目由 CL
 | HTML、XHTML | `text/html`、`application/xhtml+xml` | AngleSharp 解析可见正文，不执行脚本或外部资源 |
 | PNG、JPEG、BMP、GIF、WebP | 对应图片 MIME | Tesseract.Managed 使用 `eng` 与 `chi_sim` 模型做受限 OCR |
 | 纯文本、Markdown、JSON、XML、NDJSON | 对应文本 MIME | 严格 UTF-8 或 UTF-16 文本读取 |
+
+### OfficeIMO.Reader.All 扩展格式
+
+除上表中已经由 SonnetDB 专用读取器处理的格式外，`SonnetDB.DocumentParsing` 还接入 `OfficeIMO.Reader.All` 4.1.0 的本地有界读取器。文件扩展名会路由到内部 MIME `application/x-sonnetdb-officeimo`，快照继续记录源摘要、对象版本和来源块。对象声明的具体 MIME 仍参与匹配，无法映射的通用二进制 MIME 会在解析快照中使用这个内部类型。
+
+| OfficeIMO 格式族 | 当前接入的扩展名 |
+| --- | --- |
+| AsciiDoc、LaTeX、TOML、Jupyter | `.ad`、`.adoc`、`.asciidoc`、`.latex`、`.tex`、`.toml`、`.ipynb` |
+| Access、DBF/xBase | `.accdb`、`.dbf` |
+| DjVu、XPS/OpenXPS | `.djvu`、`.xps`、`.oxps` |
+| DocBook、OPML | `.docbook`、`.opml` |
+| Apple iWork、OneNote | `.pages`、`.numbers`、`.key`、`.one`、`.onepkg` |
+| Email 本地文件 | `.eml`、`.emlx`、`.mbox`、`.mht`、`.mhtml`、`.msg` |
+| Microsoft Project、Publisher、Visio | `.mpp`、`.mpt`、`.mpx`、`.pub`、`.vsd`、`.vsdx`、`.vssx`、`.vssm`、`.vstx`、`.vstm`、`.vsdm` |
+| 字幕、vCard | `.srt`、`.ssa`、`.ass`、`.sub`、`.vtt`、`.vcard`、`.vcf` |
+| 源代码 | `.c`、`.cpp`、`.h`、`.hpp`、`.cs`、`.csproj`、`.fs`、`.fsproj`、`.java`、`.js`、`.jsx`、`.ts`、`.tsx`、`.py`、`.rs`、`.sh`、`.ps1`、`.bat`、`.cmd` |
+| 压缩和归档 | `.zip`、`.7z`、`.rar`、`.rar5`、`.cab`、`.msi`、`.tar`、`.tgz`、`.gz`、`.xz`、`.bz2`、`.zst`、`.rpm`、`.deb`、`.cpio`、`.wim`、`.xar`、`.pkg` |
+| 漫画归档 | `.cbz`、`.cb7`、`.cbr`、`.cbt` |
+
+OfficeIMO 读取器从内存字节执行，不创建临时文件，不启动 Microsoft Office，不执行脚本，不访问网络。当前调用方显式关闭密码输入，邮件、地址簿、浏览器数据、Google Workspace 和 OCR provider 不因安装 `Reader.All` 自动启用。归档中的嵌套对象仍受本地读取器的展开数量、展开字节、递归深度和总字符预算约束。
+
+格式支持表示能够生成 SonnetDB 文本快照，不代表 OfficeIMO 的所有编辑、转换、版式渲染、邮件存储恢复或固定页面输出能力已经成为 SonnetDB 的产品合同。`layout` 目前仍只对文档摄取章节、表格表头和文本 PDF 坐标表格使用 SonnetDB 专用处理。
+
+### 下一阶段技术路线
+
+下一阶段围绕三项可量化指标推进。表格向量成本、复杂文档阅读顺序和真实工程语料质量。
+
+#### 表格向量成本
+
+- 以行级向量作为默认检索单元，保留单元格级页、表、行、列引用。
+- 同一表格的表头、首列设备型号和数据列在摄取时生成可复用的行上下文，避免每个单元格都单独生成向量。
+- 对查询命中的行按需展开单元格引用，保持 ParentContext 的授权和 generation 边界。
+- 对比当前整页、单元格和行级三条路径的向量数、输入字符、Recall@K、引用准确率、混引率和真实 token 成本。
+
+#### 复杂文档阅读顺序
+
+- PDF 多栏文本按页内坐标、栏边界和标题位置建立有界阅读顺序。
+- DOCX、PPTX、ODT 和 OfficeIMO Reader 结果保留部件、页、幻灯片、标题路径和表格容器。
+- 处理页眉页脚、脚注、尾注、目录、浮动图形、文本框和跨页表格时保持来源定位，不把猜测的顺序当成事实。
+- 每一种顺序策略都保留默认路径回退，证据不足时返回原始顺序并记录诊断。
+
+#### 真实语料质量
+
+- 选择经过授权的工程手册、参数表、检修规程、设计说明和图纸文字作为固定评测集。
+- 逐条记录正确引用、错文档、混引、步骤完整性、表格行列准确率、解析失败、向量规模、耗时和 token 成本。
+- 真实 embedding provider、真实模型质量和账单单独记录，不用词频 fixture 结果替代。
+
+#### 设计图、工程图和 CAD
+
+OfficeIMO 当前可覆盖 Visio 文件和部分固定版式文档。DWG、DXF、DGN 等 CAD 工程图需要独立的原生解析合同，不能因为文件可以转换成 PDF 就宣称已经支持 CAD。
+
+下一阶段先建立 CAD 只读摄取边界。优先识别图纸版本、图幅、比例、单位、图层、布局/视口、块引用、文字、标注、表格、标题栏和坐标范围。每个引用保留文件、布局、图层、实体类型、句柄或稳定实体身份以及可选的几何包围盒。
+
+CAD 路径需要分别评估 DWG、DXF、DGN 的许可证、NativeAOT、跨平台、恶意文件预算和真实样本兼容性。默认不执行脚本、不加载外部引用、不解析网络路径、不写回原图。图纸预览和 OCR 属于派生证据，必须与原生文字、几何和人工验收分开记录。
 
 默认单文件最大 16 MiB，文档页、幻灯片、工作表和章节最多 4,096 个，段落、正文块和表格行最多 100,000 个，抽取文本最多 4 MiB。压缩包解压总量默认最多 32 MiB，Server 一次最多接收 32 个对象源和 64 MiB 总源字节。图片 OCR 默认最多 12,000,000 像素和 30 秒解析期限。
 
@@ -51,7 +105,7 @@ PDF 解析使用 PdfPig，支持常见页面树、字体、ActualText 和过滤�
 
 | 输入 | 模态与解析器 | 处理与定位 |
 | --- | --- | --- |
-| 文本 PDF | Document，`sonnetdb.pdf-layout` | 有充分重复证据时过滤后续相同页眉或页脚，保留首次出现、物理页码和空页计数 |
+| 文本 PDF | Document，`sonnetdb.pdf-layout` | 过滤证据充分的重复页边，保留物理页码和空页计数。规则表格按单元格继承表头并保留页、表、行、列 |
 | DOCX | Document，`sonnetdb.docx-layout` | 按 Heading1–6 或直接标注的大纲 0–5 级合并正文，略过独立页眉页脚部件，保留脚注、尾注及单元格的表、行、列、段落定位 |
 | Markdown | Text，`sonnetdb.markdown-layout` | 根据 ATX 标题分节，识别围栏代码与管线表，保留起始段号和已识别表格的表号、行号 |
 | XLSX、CSV、TSV | Document，`sonnetdb.spreadsheet-layout` | 以每张工作表或分隔文件的首个非空行为候选表头，保留工作表名、序号和数据行号 |
@@ -81,6 +135,16 @@ Server 的 `sources` 数组使用相同字段。下面是一个数组元素，�
 
 偏移对应处理后的快照文本。合并后的正文定位到第一个正文段落。Markdown 中标题、空行分隔的段落、围栏和展开后的每条表格数据行都占一个块号。Markdown 为有限语法，保留正文中的链接字符串，不跟随链接。
 
+Markdown 和 DOCX 的 `layout` 为同一最内层标题下的块记录标题段号 `ParentSectionNumber`，拆成多个子块后沿用这个编号。SDK 可缩小子块，检索时通过[父章节上下文](rag-search-fusion.md#按需返回父章节上下文)恢复邻近步骤。启用检索扩展本身不会调用向量模型。改变摄取分块参数则可能增加建库成本。
+
+```csharp
+var result = RagDocumentParser.CreateManifest(snapshot, profile,
+    new RagTextChunkingOptions { MaxCharacters = 256, OverlapCharacters = 32 },
+    cancellationToken);
+```
+
+Markdown、DOCX 和 PDF 的 `layout` 解析器版本为 `3`，其余解析器保持 `2`。按 `RagDocumentParser.GetParserVersion(parserId)` 核对。旧 generation 仍可查询，缺少章节编号时只返回原命中。重新摄取后才有新元数据。新版本不改变旧任务的冻结清单。
+
 ### 参数表和列名
 
 例如 `型号,额定电压,额定电流` 下的一行 `AB7,24V,5A` 会生成以下独立文本，字段之间以制表符分隔。
@@ -97,11 +161,21 @@ Server 的 `sources` 数组使用相同字段。下面是一个数组元素，�
 
 只检查内容流首行和末行。相同候选需在至少 3 页出现且覆盖至少 75% 的非空页，位于上下 6% 且距离边缘最多 48 磅。还需同时满足页面尺寸、位置、字号、文字一致，与正文间隔明显、字号小于多数正文字符，并存在不同正文。原始抽取量在过滤前校验。动态页码、旋转页面和证据不足的内容优先保留。多栏顺序和扫描页识别仍沿用原 PDF 边界。
 
+### 文本 PDF 的坐标表格
+
+仅对水平、未旋转、文字顺序与基线一致的页面尝试识别。先逐字核对抽取文本，再按基线和水平间隔分列。表格至少两列，包含一行非空且列名唯一的表头和两行数据。要求各行等宽、列起点偏差不超过 2 磅、行距稳定，并有更大的表头字号或数值、设备编号等列证据。错位、缺列、顺序冲突、紧邻疑似折行或证据不足时保留原文，不推断合并单元格和跨页续表。
+
+每个单元格单独定位。表号从文档首表起连续编号，表头为第 1 行，数据从第 2 行开始，列号从 1 开始。数据格带列名，非首列还带本行首列值。例如 `Pump model: A17` 和 `Pressure (kPa): 12.5` 以制表符连接，引用可定位到 `ratings.pdf page 1 table 1 row 2 column 2`。
+
+单页识别上限为 32,768 个字符或字形、1,024 行和 32 列。表头每格最多 64 字符，数据每格最多 128 字符。超出识别范围保留原文，原始抽取量、展开后的文本和单元格数仍须满足整个文档的预算。密集表格会产生较多向量，使用前可先做 CLI `--dry-run`。
+
 ### 解析缓存和移动段落复用
 
-Server 对每个打开的数据库只缓存最近一次成功摄取的一批对象文本快照，限 32 份、合计 2,097,152 个正文字符和 4,096 个块。超额文档正常摄取但不加入缓存。缓存不会落盘，重开数据库后首次摄取需重解析。URL 和 CLI 不使用该缓存。
+Server 在每个库保留最近一次成功摄取的对象解析快照，限 32 份、合计 2,097,152 个正文字符和 4,096 个块。超额文档正常摄取但不加入缓存。URL 和 CLI 不使用该缓存。
 
-命中要求数据库实例、stream、revision、文档 ID、对象版本与 ETag、实际字节摘要、声明的 MIME、预处理方式和解析器版本一致。每次仍读取对象、校验期望 SHA-256，按当前 profile 创建清单，执行 revision 检查。失败批次不替换缓存。Server 源摘要的 `parseCacheHit` 表示跳过了解析，`embeddedChunks` 和 `reusedChunks` 分别统计新向量与复用向量。
+重开时从受保护的 `rag-ingestion-jobs` KV 中读取 `parse:latest` 索引。索引上限 512 KiB，只记录恢复块边界和解析声明所需的信息，正文、来源和父节从对应的已发布清单恢复。游标绑定 stream、revision、generation ID 和解析预算。内存命中与磁盘恢复都要求文档 ID、对象版本与 ETag、实际字节摘要、声明的 MIME、预处理方式和解析器版本一致。每次仍读取对象、校验期望 SHA-256，按当前 profile 创建清单并执行 revision 检查。
+
+同库切换流会替换最近批次。删除的来源不会从旧缓存重新加入，旧代际也不能覆盖新代际。失败批次不替换缓存，缓存缺失、损坏或超限时重新解析。缓存读写各有 2 秒协作期限，保存失败不改变已发布的结果。缓存可丢弃，不能替代对象备份或故障恢复。Server 源摘要的 `parseCacheHit` 表示跳过了解析，`embeddedChunks` 和 `reusedChunks` 分别统计新向量与复用向量。
 
 Server 和在线 CLI 允许同一内容 ID、完整模型合同下的相同正文移动后继续复用向量，采用新位置和新分块 ID。离线 CLI 仍绑定预计算块 ID。直接调用 writer 时，只有向量完全由正文和 profile 决定才应将 `RagIngestionWriterOptions.ReuseMovedText` 设为 `true`，续跑时沿用相同设置。默认值为 `false`。强制重建和更换模型不会沿用旧模型向量。新 generation 仍完整构建索引。
 
@@ -116,6 +190,19 @@ Server 和在线 CLI 允许同一内容 ID、完整模型合同下的相同正�
 | 混入其它处置 | 4/5 | 0/5 |
 | 引错手册或处置 | 0/5 | 0/5 |
 | 首次写入向量数 | 3 | 5 |
+| 首次向量输入字符数 | 141 | 148 |
+
+同一组手册另用 24 字符的小块把故障标题与处置拆开。下表按同一个索引、同一组查询向量对比返回结果。五条查询均保持原首位命中、分数和定位。只返回子块时命中了正确故障，但没有返回操作步骤。
+
+| 返回方式 | 含正确处置且无混引 | 混入其他处置 | 首次向量数 | 首次向量输入字符 | 五次返回正文字符合计 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 子块，零重叠 | 0/5 | 0/5 | 10 | 143 | 107 |
+| 父章节，零重叠 | 5/5 | 0/5 | 10 | 143 | 148 |
+| 父章节，重叠 2 字符 | 5/5 | 0/5 | 10 | 158 | 148 |
+
+返回字符量按调用方选择的 `hit.ParentContext?.Text ?? hit.Text` 统计。父章节包含命中，实际序列化时还会携带原命中与引用。此例普通 `layout` 已能完整回答五题，使用更小分块会增加向量数量。
+
+单页 PDF 样例含 3 列、1 行表头和 2 行泵参数。用 `A17 Pressure` 和 `B25 Pressure` 查询，整页路径两次均带入另一台设备的数值。坐标表格路径分别命中第 2、3 行的第 2 列，结果为 12.5 和 37.0 kPa，混引 0/2。首次向量数从 1 增至 9，向量输入从 58 增至 182 个字符。上述字符均按 UTF-16 计数，不能换算为真实模型的 token 或账单。
 
 `RagManagementEndpointTests` 中两节手册首次生成 2 个向量，重复摄取命中解析缓存且未再次调用模型。开头插入独立章节后只生成 1 个新向量，复用 2 个，原目标段号从 5 更新为 7。测试使用本地服务和测试向量。分节可能增加首次建库向量数，列名扩写也会增加输入字符量。生产收益需另测真实工程语料的引用准确率、模型 token、耗时和存储。
 
@@ -142,7 +229,7 @@ PdfPig、Open XML SDK、OfficeIMO 和 Tesseract.Managed 已用独立 Windows `wi
 
 本轮采用 `XLibur 0.961.0` 处理 XLSX。它是 MIT 许可的 .NET 库，支持 net8/net9/net10/net11，并声明 `IsAotCompatible`。XLibur 的 NuGet 依赖包含其 Open XML fork、OpenMcdf、ExcelNumberFormat、RBush 和 ClosedXML parser。包内 `THIRD-PARTY-NOTICES.md` 记录了来自 dotnet/runtime 的 ZIP 代码和 zlib CRC 逻辑，发布前仍需随依赖许可证门禁一起核对。
 
-XLibur 只负责 XLSX 读取。XLS 继续使用 Apache-2.0 的 DotnetPoi.Legacy，XLSB 当前明确拒绝并要求先转换为 XLSX 或 CSV。
+XLibur 只负责 XLSX 读取。XLS 继续使用 Apache-2.0 的 DotnetPoi.Legacy。XLSB 由 OfficeIMO.Reader.All 的有界读取器接管，真实 XLSB 语料仍需单独验证表格、宏内容和向量成本。
 
 XLBench 页面在 2026-12-27 更新，使用的 XLibur 是 `0.961.1-rc.39`，Open XML SDK 是 `3.5.1`。公开结果显示 XLibur 在以下场景明显领先。该页面是上游基准证据，语料、机器和运行器由 XLBench 管理，不能替代 SonnetDB 目标语料的本机验收。
 

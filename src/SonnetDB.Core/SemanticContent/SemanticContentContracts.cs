@@ -230,6 +230,10 @@ public sealed record SemanticContentChunk
     /// <summary>可选的页、段落或表格来源位置。</summary>
     public SemanticContentSourceLocation? SourceLocation { get; init; }
 
+    /// <summary>同一内容和源部件内的父章节编号，从一开始。未标记的分块不参与上下文扩展。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ParentSectionNumber { get; init; }
+
     /// <summary>稳定标识别名，便于 RAG 引用代码使用。</summary>
     [JsonIgnore]
     public string StableId => Id;
@@ -296,6 +300,7 @@ public sealed record SemanticContentSourceLocation
     public string ToDisplayString() => Kind switch
     {
         SemanticContentSourceKind.Page => $"{Part ?? "document"} page {PageNumber}",
+        SemanticContentSourceKind.TableCell when PageNumber.HasValue => $"{Part ?? "document"} page {PageNumber} table {TableNumber} row {RowNumber} column {ColumnNumber}",
         SemanticContentSourceKind.TableCell => $"{Part ?? "document"} table {TableNumber} row {RowNumber} column {ColumnNumber} paragraph {ParagraphNumber}",
         SemanticContentSourceKind.Paragraph => $"{Part ?? "document"} paragraph {ParagraphNumber}",
         SemanticContentSourceKind.Slide => $"slide {PartNumber}",

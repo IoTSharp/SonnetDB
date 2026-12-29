@@ -33,7 +33,7 @@ public sealed partial class RagIngestionWriter
     /// <summary>分块 embedding Vector 索引名称。</summary>
     public const string VectorIndexName = "rag_vector";
 
-    private const string JobsKeyspaceName = "rag-ingestion-jobs";
+    internal const string JobsKeyspaceName = "rag-ingestion-jobs";
     private static readonly ConditionalWeakTable<Tsdb, SemaphoreSlim> Gates = new();
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly string[] FullTextFields = ["$.text"];
@@ -298,6 +298,8 @@ public sealed partial class RagIngestionWriter
                     Source = manifest.Source,
                     Section = chunk.Section,
                     Ordinal = chunk.Ordinal,
+                    ParentSectionNumber = chunk.ParentSectionNumber,
+                    StartOffset = chunk.ParentSectionNumber.HasValue ? chunk.StartOffset : null,
                     SourceLocation = chunk.SourceLocation,
                     Embedding = embedding,
                 };

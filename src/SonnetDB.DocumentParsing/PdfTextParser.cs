@@ -23,8 +23,7 @@ internal static class PdfTextParser
         });
         if (pdf.IsEncrypted || pdf.NumberOfPages > output.Limits.MaxPages)
             throw new InvalidDataException("PDF 已加密或页数超限。");
-        var layout = layoutAware && pdf.NumberOfPages >= PdfPageLayout.MinimumPages
-            ? new PdfPageLayout(output) : null;
+        var layout = layoutAware ? new PdfPageLayout(output, pdf.NumberOfPages) : null;
         for (int i = 1; i <= pdf.NumberOfPages; i++)
         {
             output.NextPart();
@@ -40,14 +39,7 @@ internal static class PdfTextParser
             else
                 layout.Collect(page, text);
         }
-        if (layout is not null)
-        {
-            for (int i = 1; i <= pdf.NumberOfPages; i++)
-            {
-                output.Token.ThrowIfCancellationRequested();
-                AddPage(i, layout.GetText(i));
-            }
-        }
+        layout?.Write(part);
 
         void AddPage(int number, string text)
             => output.Add(text, new(SemanticContentSourceKind.Page, part, pageNumber: number),

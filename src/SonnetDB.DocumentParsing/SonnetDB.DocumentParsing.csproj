@@ -21,6 +21,7 @@
     <PackageReference Include="OfficeIMO.Mobi" />
     <PackageReference Include="OfficeIMO.Fb2" />
     <PackageReference Include="OfficeIMO.OpenDocument" />
+    <PackageReference Include="OfficeIMO.Reader.All" />
     <PackageReference Include="AngleSharp" />
     <PackageReference Include="Tesseract.Managed" />
     <PackageReference Include="Tesseract.Managed.Models.chi_sim" />

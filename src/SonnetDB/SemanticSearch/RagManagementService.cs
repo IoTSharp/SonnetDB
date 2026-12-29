@@ -13,9 +13,10 @@ using SonnetDB.SemanticContent;
 
 namespace SonnetDB.SemanticSearch;
 
-internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredProvider, IHttpContextAccessor httpContext)
+internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredProvider, IHttpContextAccessor httpContext,
+    ILogger<RagManagementService> logger)
 {
-    private readonly RagDocumentParseCache _parseCache = new();
+    private readonly RagDocumentParseCache _parseCache = new(logger);
 
     internal RagManagementProfiles Profiles()
     {
@@ -145,7 +146,15 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
         var parseOptions = new RagDocumentParseOptions();
         var manifests = new List<SemanticContentManifest>(request.Sources!.Count);
         var sources = new List<RagManagementAuditSource>(request.Sources.Count);
-        var previous = _parseCache.Read(database, request.Stream, request.ExpectedRevision!.Value);
+        var writerOptions = new RagIngestionWriterOptions
+        {
+            ReuseMovedText = true,
+            MaxDuration = TimeSpan.FromSeconds(120),
+            MaxManifests = 32,
+            MaxChunks = 100_000,
+            MaxTextCharacters = 64 * 1024 * 1024,
+        };
+        RagDocumentParseCache.Batch? previous = null;
         var next = new RagDocumentParseCache.Batch();
         var store = new SndbObjectStore(database);
         long totalBytes = 0;
@@ -228,7 +237,14 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
             {
                 Preprocessing = requestSource.Preprocessing,
             };
-            var cached = hasUrl ? null : previous?.Find(source);
+            // 首个对象完成读取及摘要校验后才读缓存。缺失或损坏也只尝试恢复一次，URL 不参与。
+            RagDocumentTextSnapshot? cached = null;
+            if (!hasUrl)
+            {
+                previous ??= _parseCache.Read(database, request.Stream, request.ExpectedRevision!.Value,
+                    parseOptions, writerOptions, token) ?? new();
+                cached = previous.Find(source);
+            }
             var snapshot = cached ?? await RagDocumentParser.ParseAsync(source, bytes, parseOptions, token).ConfigureAwait(false);
             RagDocumentManifestResult manifest;
             try
@@ -249,17 +265,10 @@ internal sealed class RagManagementService(CopilotRagKnowledgeStore configuredPr
             });
         }
 
-        var writer = new RagIngestionWriter(database, request.Stream, profile, new RagIngestionWriterOptions
-        {
-            ReuseMovedText = true,
-            MaxDuration = TimeSpan.FromSeconds(120),
-            MaxManifests = 32,
-            MaxChunks = 100_000,
-            MaxTextCharacters = 64 * 1024 * 1024,
-        });
+        var writer = new RagIngestionWriter(database, request.Stream, profile, writerOptions);
         RagIngestionWriteResult result = await writer.WriteAtRevisionAsync(
             new(manifests), request.ExpectedRevision!.Value, Embed, token).ConfigureAwait(false);
-        _parseCache.Publish(database, request.Stream, result.Generation.Revision, next);
+        await _parseCache.PublishAsync(database, result.Generation, parseOptions, next, token).ConfigureAwait(false);
         return (result, sources);
 
         async ValueTask<float[]> Embed(SemanticContentChunk chunk, CancellationToken cancellationToken)

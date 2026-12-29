@@ -81,6 +81,7 @@ public sealed class RagGenerationSearch
         if (vectorIndex.Dimensions != _profile.Dimensions || vectorIndex.Metric != metric)
             throw new InvalidOperationException("查询 profile 与 generation 向量索引不兼容。");
         var candidates = new Dictionary<string, SemanticSearchCandidate>(StringComparer.Ordinal);
+        var parents = options.MaxParentContextCharacters > 0 ? new RagParentContextIndex() : null;
         long scannedCharacters = 0;
         long textCharacters = query.Length;
         string? afterId = null;
@@ -115,11 +116,13 @@ public sealed class RagGenerationSearch
             double distance = VectorDistance.Compute(metric, vector, document.Embedding);
             if (!double.IsFinite(distance))
                 throw new InvalidDataException("RAG 向量距离不是有限值。");
-            candidates.Add(row.Id, new(row.Id, document.ContentId, document.Text,
+            var candidate = new SemanticSearchCandidate(row.Id, document.ContentId, document.Text,
                 -distance, document.Source, document.Section)
             {
                 SourceLocation = document.SourceLocation,
-            });
+            };
+            candidates.Add(row.Id, candidate);
+            parents?.Add(candidate, document);
         }
         token.ThrowIfCancellationRequested();
         var allowed = candidates.Keys.ToHashSet(StringComparer.Ordinal);
@@ -131,7 +134,9 @@ public sealed class RagGenerationSearch
         SemanticSearchCandidate[] vectorHits = candidates.Values.OrderByDescending(static hit => hit.Score)
             .ThenBy(static hit => hit.Id, StringComparer.Ordinal).Take(options.MaxCandidatesPerSource).ToArray();
         SemanticSearchCandidate[] textHits = lexical.Hits.Select(hit => candidates[hit.DocumentId] with { Score = hit.Score }).ToArray();
-        return await SemanticSearchFusion.FuseAsync(query, [new(vectorHits), new(textHits)], options, reranker, token).ConfigureAwait(false);
+        var hits = await SemanticSearchFusion.FuseAsync(query, [new(vectorHits), new(textHits)], options, reranker, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return parents?.Expand(hits, options, token) ?? hits;
     }
 
     private void ValidateVector(float[] values, string name)

@@ -117,6 +117,9 @@ public sealed record RagDocumentTextBlock
 
     /// <summary>源位置。</summary>
     public SemanticContentSourceLocation Location { get; }
+
+    /// <summary>所属最内层标题在源部件中的段号，从一开始。没有明确标题时为空。</summary>
+    public int? ParentSectionNumber { get; init; }
 }
 
 /// <summary>解析完成的不可变文本快照，不包含 embedding 向量。</summary>

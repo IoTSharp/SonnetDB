@@ -24,6 +24,7 @@
     <PackageVersion Include="OfficeIMO.Mobi" Version="4.1.0" />
     <PackageVersion Include="OfficeIMO.Fb2" Version="4.1.0" />
     <PackageVersion Include="OfficeIMO.OpenDocument" Version="4.1.0" />
+    <PackageVersion Include="OfficeIMO.Reader.All" Version="4.1.0" />
     <PackageVersion Include="AngleSharp" Version="1.11.4" />
     <PackageVersion Include="Tesseract.Managed" Version="1.2.0" />
     <PackageVersion Include="Tesseract.Managed.Models.chi_sim" Version="4.1.1" />
