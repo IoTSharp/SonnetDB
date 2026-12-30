@@ -9209,3 +9209,11 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - SonnetDB `main` 基线 `83204ca0`，两仓起始工作树均干净。子模块 `codex/grafana-monitoring`、GitHub `main`、`v0.1.1` 对应的提交与原引用均为 `afebd950`。建立跟踪 `origin/main` 的本地 `main` 后执行仅快进合并，Git 返回 `Already up to date`，原分支保留。
 - 扩展 `main` 新提交 `dcf55aa553b9e4e14e1036c6a873a33edfeeda19` 只补充交接记录。祖先检查通过，主仓引用前进一项，插件、仪表盘及服务端代码不变。首轮解决方案还原、格式检查与扩展暂存空白检查通过，格式工具提示工作区加载警告。主仓最终提交前重新执行还原、格式与暂存检查。
 - 本次只在本地提交。后续若获授权推送，先确认扩展新提交在远端可达，再推送主仓，确保其他检出可拉取子模块。未重新构建、导入 Grafana 或发布。未创建常驻服务或独占临时文件，已执行的命令进程树已回收。
+
+## 2026-12-30（Asia/Shanghai）SonnetDB 原生 RAG 体系路线图
+
+- 当前基线为共享 `main@3750580a5f3712911bc1fa9af911acb19726a1cf`，开始时工作树干净，`origin/main` 与本地 HEAD 一致。本轮按用户授权只修改路线图、RAG 设计文档、CHANGELOG 和本交接，不修改产品代码，不引入外部运行时或新依赖。
+- 新增 `docs/design/sonnetdb-native-rag.md`，定义结构化内容节点、检索投影、`RagSearchPlan`、`EvidenceSpan`、`ClaimEvidence`、知识编译工件、有限 `RagSearchRound`、派生缓存、统一入口和质量门禁。
+- 扩展 `ROADMAP.md` 的 M44 RAG 段落，新增 M44-A16～M44-A22，并将 M44-A11～M44-A15 写成实际交付、退出条件和执行顺序。M44-A11～A13 先做表格成本、复杂版面和真实质量，随后建立原生结构、投影和证据体系，再实现知识编译、有限多轮检索和统一入口。
+- 变更仍属于规划与设计文档。所有新增项保持 `planned`，没有把 RAGFlow 的功能、SonnetDB 固定样例、词频向量、真实模型质量、生产性能或 CAD 转换结果写成已交付能力。
+- 提交前需要复核文档差异、`git diff --check`、规定的 `dotnet restore SonnetDB.slnx`、`dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/`，再提交并推送。最终提交和远端 SHA 以独立回读为准。

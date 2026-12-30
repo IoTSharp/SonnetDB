@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+- 新增 [SonnetDB 原生 RAG 体系与实施合同](docs/design/sonnetdb-native-rag.md)，并将 M44 RAG 路线图扩展为结构化内容节点、检索投影与 SearchPlan、EvidenceSpan、知识编译工件、有界多轮检索、派生缓存、统一入口和真实质量门禁。该变更是路线与设计文档，不代表相关代码已经实现。
+
 - 文档摄取接入 OfficeIMO.Reader.All 4.1.0 的本地有界读取器，扩展支持 AsciiDoc、LaTeX、TOML、Jupyter、DjVu、XPS、DocBook、OPML、Apple iWork、OneNote、DBF、邮件本地文件、Project、Publisher、Visio、字幕、源码、漫画归档和受限压缩归档。读取从内存字节执行，不启动 Office、不执行脚本、不访问网络，不把编辑或转换能力写成 SonnetDB 摄取能力。
 - RAG 检索增加可选的父章节上下文。Markdown 和 DOCX 的 `layout` 快照记录父章节编号，检索只从同一 generation 租约内已授权的相邻分块构造有界上下文，保留原命中、引用、来源和权限边界，并支持字符数、分块数、取消和重排隔离测试。
 - Server 解析快照缓存增加持久化索引。缓存复用 `rag-ingestion-jobs` KV 并绑定 stream、revision、generation、解析参数及对象身份，重开数据库可恢复，删除、版本变化、旧代际、损坏和失败批次均有隔离或回退保护。缓存属于可丢弃派生数据，不替代对象备份。
