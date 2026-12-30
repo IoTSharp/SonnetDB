@@ -9203,3 +9203,9 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - UNKNOWN 无过滤 Core 测试 600 秒超时，只有测试启动输出，无法确定具体用例。NOT_RUN 完整解决方案测试、NativeAOT 发布、强杀恢复、真实工程语料和真实模型账单及生产验收。下一步可拆分 Core 余项，使用合规手册比较单元格与行粒度的引用、混引和向量成本。
 - OfficeIMO.Reader.All 覆盖 AsciiDoc、LaTeX、TOML、Jupyter、DjVu、XPS、DocBook、OPML、Apple iWork、OneNote、DBF、XLSB、邮件本地文件、Project、Publisher、Visio、字幕、源码、漫画和受限归档扩展名。读取从内存字节执行，不启动 Office、不执行脚本、不访问网络。两位协作智能体已关闭，Cordonix 报告有界命令进程树已清理，超时命令 PID 64216 清理后剩余 0。保留源码、测试和文档变更，未创建常驻服务。
 - 下一阶段范围已写入 docs/rag-document-ingestion.md。优先按行级表格向量降低成本，改善 PDF 多栏、页眉页脚、浮动对象和跨页表格阅读顺序，建立真实工程手册、参数表、检修规程、设计说明和图纸文字评测集。设计图和 CAD 另设只读路线，先覆盖 Visio 语义引用，再评估 DWG、DXF、DGN 的解析库、许可证、NativeAOT、几何实体、图层、布局、标题栏、外部引用和恶意文件边界。
+
+## 2026-12-30（Asia/Shanghai）Grafana 扩展主分支与子模块引用
+
+- SonnetDB `main` 基线 `83204ca0`，两仓起始工作树均干净。子模块 `codex/grafana-monitoring`、GitHub `main`、`v0.1.1` 对应的提交与原引用均为 `afebd950`。建立跟踪 `origin/main` 的本地 `main` 后执行仅快进合并，Git 返回 `Already up to date`，原分支保留。
+- 扩展 `main` 新提交 `dcf55aa553b9e4e14e1036c6a873a33edfeeda19` 只补充交接记录。祖先检查通过，主仓引用前进一项，插件、仪表盘及服务端代码不变。首轮解决方案还原、格式检查与扩展暂存空白检查通过，格式工具提示工作区加载警告。主仓最终提交前重新执行还原、格式与暂存检查。
+- 本次只在本地提交。后续若获授权推送，先确认扩展新提交在远端可达，再推送主仓，确保其他检出可拉取子模块。未重新构建、导入 Grafana 或发布。未创建常驻服务或独占临时文件，已执行的命令进程树已回收。
