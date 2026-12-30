@@ -1,6 +1,19 @@
 # ROADMAP — SonnetDB 产品路线图
 
-2026-12-17（Asia/Shanghai）以 [65040403](https://github.com/IoTSharp/SonnetDB/commit/6504040346f4a396e957cf67a9b0111f5e88648e) 的九模型审计为起点。[5.3.0 升级说明](docs/releases/5.3.0.md) 记录自 [5.2.0](docs/releases/5.2.0.md) 以来的变更，实际发布状态以 [GitHub Releases](https://github.com/IoTSharp/SonnetDB/releases) 和各渠道读回为准。九种原生模型都有实现，整体成熟度仍为 `partial`，Graph 保持 `beta`。[综合审计](docs/audits/comprehensive-capability-audit-20261213.md) · [恢复与运行证据](docs/audits/comprehensive-capability-audit-continuation-20261214.md)
+2026-12-30（Asia/Shanghai）以 [632d65ad](https://github.com/IoTSharp/SonnetDB/commit/632d65ad62c1c3fc4e507a7002d4d8739c40c1c8) 为 5.4.0 发布前基线。[5.4.0 升级说明](docs/releases/5.4.0.md) 记录 5.3.0 以来的兼容性修复、原生 RAG 摄取切片、消息与恢复增量。正式发布状态仍以 [GitHub Releases](https://github.com/IoTSharp/SonnetDB/releases)、NuGet 资产和候选 CI 读回为准。九种原生模型都有实现，整体成熟度仍为 `partial`，Graph 保持 `beta`。[综合审计](docs/audits/comprehensive-capability-audit-20261213.md) · [恢复与运行证据](docs/audits/comprehensive-capability-audit-continuation-20261214.md)
+
+## 5.4.0 发布收口
+
+5.4.0 的代码收口聚焦 VelaShell #954 影响的跨平台生命周期锁，以及 5.3.0 之后已经进入主线的 RAG 摄取、SonnetMQ 收件箱、回执恢复、关系 SQL 和依赖更新。`FileShare.None` 租约修复已覆盖 Core、SonnetMQ 和 ReceiptRecovery，并由 Windows 定向回归验证。
+
+| 范围 | 当前状态 | 5.4.0 口径 |
+| --- | --- | --- |
+| 生命周期锁和 NFSv3 自锁 | ✅ | 已移除同句柄 `FileStream.Lock` 叠加。跨进程保证仍以目标文件系统实现运行时文件锁为前提。 |
+| RAG 文档摄取与 layout | 🟡 | 已有多格式读取、layout、父章节上下文、持久派生缓存和移动正文复用。真实语料质量、真实模型、成本和人工写回仍按 M44 独立门禁。 |
+| SonnetMQ 收件箱和格式 3 | 🟡 | 默认行为保持兼容。格式 3 需要空窗口、绑定组和新服务端，旧端拒读与回退步骤写入升级说明。 |
+| 回执与离线恢复 | ✅ | 多表回执、未知状态核验和单批离线工具已进入主线。现场账本、物理掉电和固定硬件仍属于环境路线。 |
+| 九模型与 Graph | 🟡 | 5.4.0 不把局部入口升级为生产就绪，Graph 继续保持 Beta。 |
+| 正式发布门禁 | ⏳ | 本地 restore、格式、定向构建和锁回归完成后，还需同提交候选 CI、包消费者、标签、NuGet 和 GitHub Release 独立读回。 |
 
 **当前优先交付代码。** [当前推进顺序](#当前推进顺序) 维护全仓编码队列。先做 P0-4 SQL 资源控制、P0-6 KV-LSM 和 P0-7 时序。构建、定向回归和提交前检查随代码完成。完整恢复矩阵、性能门槛、木垒备份和线上同版验收转入[独立验证里程碑](docs/roadmap-environment-validation.md#validation-backlog)。木垒日备份 FAIL 和线上版本不符继续保留。
 

@@ -1,3 +1,13 @@
+## 2026-12-30（Asia/Shanghai）5.4.0 发布收口与 VelaShell #954 生命周期锁修复
+
+- 当前基线为 `main@632d65ad62c1c3fc4e507a7002d4d8739c40c1c8`，开始时工作树干净。本轮已实现 5.4.0 发布前修复并保留待提交改动，未修改两个外部子模块指针。
+- VelaShell #954 与 SonnetDB #488 确认 Linux NFSv3 下同一 `sonnetdb.lock` 句柄叠加 `FileShare.None` 和 `FileStream.Lock` 会触发自锁。已新增 `SonnetDB.Storage.ExclusiveFileLease`，统一由 `FileShare.None` 取得租约，覆盖 `Tsdb`、SonnetMQ 和 ReceiptRecovery。Windows、Unix 本地文件系统及网络文件系统均走同一运行时路径，目标文件系统仍必须提供正确的跨进程锁语义。
+- 新增 `ExclusiveFileLeaseTests`，覆盖第二个句柄在首个租约存活时被拒绝以及释放后的重开。全仓已无可执行的 `FileStream.Lock` 生命周期租约调用。
+- 5.4.0 已新增发行说明、CHANGELOG 归档和路线图收口表，明确 RAG、SonnetMQ 收件箱、回执恢复和 Graph Beta 的实现与验证边界。
+- 本轮 PASS。Core Release 构建 0 警告、0 错误；ReceiptRecovery Release 构建 0 警告、0 错误；Core 锁、SonnetMQ 和回执定向回归 78/78；ReceiptRecovery 独立测试 18/18；CAP 42/42；Quartz 4/4；release artifact contracts 21 项；5.4.0 NuGet 11 包打包和验证；core、client、testcontainers、quartz 清洁消费者 4/4；`dotnet restore SonnetDB.slnx`、规定 `dotnet format ... --verify-no-changes` 和 `git diff --check` 通过。format 仅保留既有工作区加载警告。
+- 本轮 NOT_RUN/UNKNOWN。Windows 主机生成 `win-x64` NativeAOT bundle 时，.NET SDK 报告不支持跨 OS native compilation。未用降级参数绕过，Linux/Windows bundle、安装器和 Docker 正式 runner 验证留给 GitHub Actions。NuGet、GitHub Release、镜像和版本标签尚未写入。
+- 本地发布候选输出保留在被忽略的 `artifacts/release/` 和 `artifacts/package-consumers-5.4.0/`。本轮专用进程树已回收，没有任务专用常驻服务。下一顺序是复核最终差异，提交并推送 5.4.0 候选，读取远端 SHA，执行同提交的候选 Actions 预检，确认所有必要结果后创建并推送 `v5.4.0`，再独立读回 NuGet、GitHub Release、资产校验和消费者状态。
+
 ## 2026-12-26（Asia/Shanghai）194 运行证据复核
 
 - main 基线 `47b12b09`，配套 IoTSharp master 检查基线 `dfa6a76e`。更新[环境验收路线](docs/roadmap-environment-validation.md#当前状态)及[现场回执](docs/audits/iotsharp-194-20261226.md)。ENV-05 在 194 日志分析范围通过，实际接入和运行产物分别留证。服务端为 `eb46df6e`，应用镜像与主程序集修订不同，按现场摘要验收。

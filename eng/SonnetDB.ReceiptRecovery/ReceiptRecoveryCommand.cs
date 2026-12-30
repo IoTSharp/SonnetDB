@@ -4,6 +4,7 @@ using SonnetDB.Catalog;
 using SonnetDB.Engine;
 using SonnetDB.Ingest;
 using SonnetDB.Kv;
+using SonnetDB.Storage;
 using SonnetDB.Storage.Format;
 using SonnetDB.Storage.Segments;
 using SonnetDB.Wal;
@@ -168,9 +169,8 @@ public static class ReceiptRecoveryCommand
             RejectLink(lease);
 
         // 先拒绝已有活动 owner。正式开库还会再次原子获取同一排他租约，覆盖预检和开库之间的竞争。
-        using var check = File.Exists(lease) ? File.Open(lease, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
-        if (check is not null && !OperatingSystem.IsMacOS())
-            check.Lock(0, 1);
+        // 预检与正式开库使用同一套 FileShare.None 租约，不能叠加 FileStream.Lock。
+        using var check = File.Exists(lease) ? ExclusiveFileLease.OpenExisting(lease) : null;
         if (File.Exists(TsdbPaths.MeasurementDropIntentPath(root)) || File.Exists(Path.Combine(wal, WalSegmentLayout.LegacyActiveFileName))
             || Directory.EnumerateFiles(wal, "*" + WalSegmentLayout.FlushPublicationExtension).Any()
             || !Directory.EnumerateFiles(wal, "*" + WalSegmentLayout.Extension).Take(100_000)

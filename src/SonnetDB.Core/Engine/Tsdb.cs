@@ -15,6 +15,7 @@ using SonnetDB.Query;
 using SonnetDB.Query.Functions;
 using SonnetDB.Routines;
 using SonnetDB.Sql.Execution;
+using SonnetDB.Storage;
 using SonnetDB.Storage.Format;
 using SonnetDB.Storage.Segments;
 using SonnetDB.Tables;
@@ -908,21 +909,10 @@ public sealed partial class Tsdb : IDisposable
         FileStream? lifecycleLease = null;
         try
         {
-            // FileShare.None 作为跨进程 lease，必须在加载 catalog、打开/升级 WAL 或清理
-            // 任意恢复 artifact 前取得。进程内 HashSet 仍保留，因为某些平台不会用 share
-            // mode 阻止同一进程重复打开同一文件。
-            lifecycleLease = new FileStream(
-                TsdbPaths.LifecycleLockPath(normalizedRoot),
-                FileMode.OpenOrCreate,
-                FileAccess.ReadWrite,
-                FileShare.None,
-                bufferSize: 1,
-                FileOptions.None);
-            // FileShare.None 在全部支持的平台阻止常规打开；在支持区间锁的平台再加一层
-            // byte-range lease，以覆盖 share-mode 仅为 advisory 的文件系统。macOS 不支持
-            // FileStream.Lock，那里由 FileShare.None 负责跨进程排他。
-            if (!OperatingSystem.IsMacOS())
-                lifecycleLease.Lock(0, 1);
+            // 只使用 FileShare.None 这一套运行时租约。FileStream.Lock 在同一句柄上会
+            // 把 Unix 的 flock 与 fcntl 叠加，在 Linux NFSv3 上会把当前进程误判为第二个 owner。
+            // 进程内 HashSet 继续负责同进程重入保护。
+            lifecycleLease = ExclusiveFileLease.OpenOrCreate(TsdbPaths.LifecycleLockPath(normalizedRoot));
             return new RootDirectoryOwnership(normalizedRoot, lifecycleLease);
         }
         catch (IOException exception)

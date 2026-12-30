@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+暂无。
+
+## [5.4.0]
+
+### 发布前修复与兼容性
+
+- 生命周期租约统一使用 `FileShare.None` 这一套运行时独占合同，覆盖 `Tsdb` 根目录、SonnetMQ 目录和 ReceiptRecovery 预检。移除同一文件句柄上的 `FileStream.Lock` 叠加，修复 Linux NFSv3 下的自锁冲突，并保留 Windows 与 Unix 的统一开库失败边界。
+
 - 新增 [SonnetDB 原生 RAG 体系与实施合同](docs/design/sonnetdb-native-rag.md)，并将 M44 RAG 路线图扩展为结构化内容节点、检索投影与 SearchPlan、EvidenceSpan、知识编译工件、有界多轮检索、派生缓存、统一入口和真实质量门禁。该变更是路线与设计文档，不代表相关代码已经实现。
 
 - 文档摄取接入 OfficeIMO.Reader.All 4.1.0 的本地有界读取器，扩展支持 AsciiDoc、LaTeX、TOML、Jupyter、DjVu、XPS、DocBook、OPML、Apple iWork、OneNote、DBF、邮件本地文件、Project、Publisher、Visio、字幕、源码、漫画归档和受限压缩归档。读取从内存字节执行，不启动 Office、不执行脚本、不访问网络，不把编辑或转换能力写成 SonnetDB 摄取能力。

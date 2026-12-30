@@ -1,3 +1,5 @@
+using SonnetDB.Storage;
+
 namespace SonnetMQ;
 
 public sealed partial class SonnetMqStore
@@ -21,10 +23,8 @@ public sealed partial class SonnetMqStore
         try
         {
             Directory.CreateDirectory(directory);
-            lease = new FileStream(Path.Combine(directory, LifecycleLockFileName), FileMode.OpenOrCreate,
-                FileAccess.ReadWrite, FileShare.None, bufferSize: 1, FileOptions.None);
-            if (!OperatingSystem.IsMacOS())
-                lease.Lock(0, 1);
+            // 只使用 FileShare.None，避免在 Unix/NFSv3 上把 flock 与 fcntl 叠加到同一文件。
+            lease = ExclusiveFileLease.OpenOrCreate(Path.Combine(directory, LifecycleLockFileName));
             _directoryLease = lease;
             _directoryOwnerPath = directory;
         }

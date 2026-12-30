@@ -32,8 +32,9 @@ http://127.0.0.1:5080
 
 ## 当前发布说明
 
-[SonnetDB 5.3.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-3-0/) 说明批写回执、消息恢复、查询与 Quartz 4 升级要求。从 4.x 升级前请核对对应的 5.0 迁移合同。使用发布包时，以对应版本的 GitHub Release、NuGet 资产和镜像标签为准。
+[SonnetDB 5.4.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-4-0/) 说明跨平台生命周期锁修复、原生 RAG 摄取切片、SonnetMQ 收件箱、回执恢复和依赖升级边界。从 4.x 升级前请核对对应的 5.0 迁移合同。使用发布包时，以对应版本的 GitHub Release、NuGet 资产和镜像标签为准。
 
+- [SonnetDB 5.3.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-3-0/)
 - [SonnetDB 5.2.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-2-0/)
 - [SonnetDB 5.1.1]({{ site.docs_baseurl | default: '/help' }}/releases/5-1-1/)
 - [SonnetDB 5.1.0]({{ site.docs_baseurl | default: '/help' }}/releases/5-1-0/)
