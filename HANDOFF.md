@@ -1,3 +1,23 @@
+## 2026-12-31（Asia/Shanghai）5.4.0 正式发布完成与最终读回
+
+- 正式发布已完成。源码提交为 `df15aba5aecd2a0da54c4764ac9022c83d347b6a`，`main`、`origin/main` 和 `v5.4.0` peeled commit 一致。标签对象 `27fa5a521cafe9976d4ceb998b4cff574549ba0e` 未移动。
+- NuGet Secret 在本机 handoff 后成功写入，收据为 `SECRET_WRITE_COMPLETED`。GitHub Secret `NUGET_API_KEY` 更新时间读回为 `2026-12-31T01:32:29Z`。原始正式 Publish workflow `52800640765` 受控 rerun 成功，NuGet、Linux/Windows bundle、安装器和 GitHub Release 全部通过。
+- NuGet 公开索引已出现 `5.4.0`。已读回 `SonnetDB.Core`、`SonnetDB.Client` 和 `SonnetDB.Quartz` 的公开 nuspec，三者均声明版本 `5.4.0`，repository commit 均为 `df15aba5aecd2a0da54c4764ac9022c83d347b6a`。正式 Release 包含 11 个 NuGet 包及各自校验文件。
+- GitHub Release `v5.4.0` 已读回为非 draft、非 prerelease，发布时间为 `2026-12-31T02:11:31Z`。资产包含 Linux/Windows SDK、完整包、Deb、RPM、MSI、Studio 包、NuGet 包及校验文件。
+- 原始 Connectors workflow `52800640805` 在 Publish 成功后受控 rerun 成功。Linux x64、Windows x64、Windows x86 构建与包清单验证通过，Connector Release Assets job 成功，并已将 C、Go、Java、Python、Rust、VB6、PureBasic 连接器资产追加到 `v5.4.0` Release。
+- 正式 Docker workflow `52800640793` 已成功，构建、容器启动/readyz/Admin UI 验证和配置注册表推送步骤均通过。GHCR 匿名 tags API 读回返回 401，未把该匿名读取失败解释为镜像缺失。镜像正式状态以 workflow 的认证推送收据为依据，后续如需公开 digest 可使用有权限的 registry 读回。
+- VelaShell #954 生命周期锁修复仍按跨平台合同交付。Windows、Linux/Unix 本地文件系统和网络文件系统统一使用 `FileShare.None` 租约路径，目标文件系统无法提供可靠跨进程锁语义时继续 fail-closed。真实 NFSv3 现场、物理掉电、固定硬件和长期运行仍保持独立 `NOT_RUN/UNKNOWN`，不被本次公开发布夸大。
+- 本轮未修改版本源码或标签。临时 NuGet 接收器、relay 进程已退出，非敏感发布收据保留。下一步仅需提交本交接文档，并核对最终工作树和远端文档提交。
+
+## 2026-12-30（Asia/Shanghai）5.4.0 正式发布阻塞复核与跨平台文件系统结论
+
+- 当前工作树仍为 `main@df15aba5aecd2a0da54c4764ac9022c83d347b6a`，与 `origin/main` 相同。`v5.4.0` 标签对象 `27fa5a521cafe9976d4ceb998b4cff574549ba0e` 仍指向该提交，未移动、删除或重建。
+- 复核 Linux、Windows、Unix 本地文件系统和网络文件系统的生命周期租约边界。5.4.0 统一使用 `FileShare.None` 这一套运行时独占合同，移除同一句柄的 `FileStream.Lock` 叠加。Windows 依赖共享拒绝，Unix 与网络文件系统依赖运行时提供的文件锁。无法提供可靠跨进程锁语义的文件系统继续按 fail-closed 处理，不能作为安全并发运行目录。全仓可执行 `FileStream.Lock` 已无命中，剩余只有说明性注释。
+- 5.4.0 候选 readiness 仍为 `READY`。候选代码、构建、NativeAOT、安装器、包消费者和 required workflows 已有收据。scheduled parity 七天观察因历史 JSON 中的 `head_commit.message` 解析异常保持非阻断 `UNAVAILABLE`。
+- 正式 tag workflow `52800640765` 的 Linux/Windows bundles 和包验证均通过，唯一失败 job 是 `Publish verified NuGet packages`，NuGet.org 返回 API key 无效/过期/无权限的 403。NuGet 公开版本索引仍没有 `5.4.0`，未发现部分包上传。GitHub Release 尚未创建，连接器正式资产等待 Publish 成功。
+- 已准备一次性本机凭据交接，但本轮接收器两次超时，未写入 `NUGET_API_KEY`。不得把 key 放进聊天、日志、命令行或项目文件。当前下一步是由用户在本机 handoff 页面手动粘贴新建的限包短期 key 并点击发送，随后回读 Secret `updatedAt`，对同一 `52800640765` 执行一次完整 rerun，再读回 NuGet、GitHub Release、连接器资产和镜像状态。
+- 本轮未修改源码、版本号或标签。临时 relay 脚本和接收器进程已清理，非敏感 `replacement6` receipt 保留为 `TIMED_OUT`。工作树因本交接记录暂为 `HANDOFF.md` 未提交改动，正式发布完成后应与发布回执一起提交。
+
 ## 2026-12-30（Asia/Shanghai）5.4.0 发布收口与 VelaShell #954 生命周期锁修复
 
 - 当前基线为 `main@632d65ad62c1c3fc4e507a7002d4d8739c40c1c8`，开始时工作树干净。本轮已实现 5.4.0 发布前修复并保留待提交改动，未修改两个外部子模块指针。
