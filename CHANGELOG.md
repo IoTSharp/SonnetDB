@@ -7,7 +7,8 @@
 
 ## [Unreleased]
 
-暂无。
+- MCP/RAG 增加 `RagEvidenceSpan`、`RagClaimEvidence` 和确定性 Evidence factory。`get_knowledge_evidence` 在同一 generation、chunk 和已发布正文偏移内核对 UTF-16 范围，返回稳定 evidence ID、quote hash、引用正文和来源位置。缺少完整偏移或正文与 generation 快照不一致时返回 typed `knowledge_evidence_unavailable`，不伪造引用。
+- `get_knowledge_chunk` 与 `get_knowledge_document` 回传已发布快照中的结束偏移，补充正文和来源偏移一致性回归。新增 Core EvidenceSpan/ClaimEvidence 合同测试 3/3，Server MCP/RAG 定向回归 60/60，RagManagementEndpointTests 21/21。
 
 ## [5.4.0]
 

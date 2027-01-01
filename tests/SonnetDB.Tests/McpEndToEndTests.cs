@@ -100,6 +100,7 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
             "docs_search",
             "get_knowledge_chunk",
             "get_knowledge_document",
+            "get_knowledge_evidence",
             "explain_sql",
             "list_databases",
             "list_measurements",
@@ -161,6 +162,12 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
             ["contentId"],
             ["contractVersion", "database", "stream", "generationId", "generationRevision", "profileId",
                 "contentId", "contentHash", "source", "mimeType", "sizeBytes", "metadata", "chunks"]);
+        AssertToolSchema(tools["get_knowledge_evidence"],
+            ["contentId", "chunkId", "startOffset", "endOffset", "database", "stream", "generationRevision"],
+            ["contentId", "chunkId", "startOffset", "endOffset"],
+            ["contractVersion", "database", "stream", "generationId", "generationRevision", "profileId",
+                "contentId", "documentId", "chunkId", "contentHash", "metadata", "evidence", "quotedText",
+                "source", "section"]);
         AssertToolSchema(tools["skill_search"], ["query", "k"], ["query"],
             ["contractVersion", "query", "requested", "hits"]);
         AssertToolSchema(tools["skill_load"], ["name"], ["name"],
@@ -576,9 +583,10 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
         "maxRows" or "n" or "k" or "requestedRows" or "returnedRows" or "requested"
             or "matchedSeriesCount" or "estimatedSegmentCount" or "estimatedBlockCount"
             or "estimatedScannedRows" or "estimatedMemTableRows" or "estimatedSegmentRows"
-            or "tagFilterCount" or "generationRevision" or "ordinal" or "maxChunks" or "sizeBytes" => "integer",
+            or "tagFilterCount" or "generationRevision" or "ordinal" or "maxChunks" or "sizeBytes"
+            or "startOffset" or "endOffset" => "integer",
         "truncated" or "hasTimeFilter" => "boolean",
-        "metadata" => "object",
+        "metadata" or "evidence" => "object",
         "databases" or "measurements" or "columns" or "rows" or "hits" or "triggers"
             or "requiresTools" or "allowedDocumentIds" or "chunks" => "array",
         _ => "string",

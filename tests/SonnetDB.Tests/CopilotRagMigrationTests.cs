@@ -104,8 +104,12 @@ public sealed class CopilotRagMigrationTests : IDisposable
         Assert.NotNull(chunk);
         Assert.Equal(result.GenerationId, chunk!.GenerationId);
         Assert.Equal(hit.ContentId, chunk.ContentId);
+        Assert.Equal(hit.DocumentId, chunk.DocumentId);
         Assert.Equal(hit.ChunkId, chunk.ChunkId);
         Assert.Equal(hit.Content, chunk.Text);
+        Assert.NotNull(chunk.StartOffset);
+        Assert.NotNull(chunk.EndOffset);
+        Assert.Equal(chunk.Text.Length, chunk.EndOffset - chunk.StartOffset);
         Assert.Equal(64, chunk.ContentHash.Length);
 
         RagKnowledgeDocumentResult? document = await store.GetKnowledgeDocumentAsync(
@@ -120,7 +124,13 @@ public sealed class CopilotRagMigrationTests : IDisposable
         Assert.Equal(hit.ContentId, document!.ContentId);
         Assert.Equal(result.GenerationId, document.GenerationId);
         Assert.Equal(64, document.ContentHash.Length);
-        Assert.Contains(document.Chunks, item => item.ChunkId == hit.ChunkId && item.Text == hit.Content);
+        Assert.Contains(
+            document.Chunks,
+            item => item.DocumentId == chunk.DocumentId
+                && item.ChunkId == hit.ChunkId
+                && item.Text == hit.Content
+                && item.StartOffset == chunk.StartOffset
+                && item.EndOffset == chunk.EndOffset);
 
         RagKnowledgeSearchResult filtered = await store.SearchKnowledgeAsync(
             DocsIngestor.CopilotDatabaseName,

@@ -7,6 +7,7 @@ using SonnetDB.Copilot;
 using SonnetDB.Hosting;
 using SonnetDB.Json;
 using SonnetDB.Query.Functions;
+using SonnetDB.SemanticContent;
 using SonnetDB.Sql;
 using SonnetDB.Sql.Ast;
 using SonnetDB.Sql.Execution;
@@ -613,6 +614,7 @@ internal sealed partial class SonnetDbMcpTools
                 chunk.Section,
                 chunk.Ordinal,
                 chunk.StartOffset,
+                chunk.EndOffset,
                 chunk.SourceLocation);
             return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpKnowledgeChunkResult);
         }
@@ -637,6 +639,128 @@ internal sealed partial class SonnetDbMcpTools
         catch (Exception)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.OperationFailed, "get_knowledge_chunk 执行失败。");
+        }
+    }
+
+    /// <summary>
+    /// 在同一 database、stream 和 generation 租约内回读一个已核对的原文证据范围。
+    /// </summary>
+    [Description("按 content ID、chunk ID 和 UTF-16 范围生成可回读的 EvidenceSpan，并返回引用正文及 quote hash。")]
+    [McpServerTool(
+        Name = "get_knowledge_evidence",
+        Title = "Get Knowledge Evidence",
+        ReadOnly = true,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true,
+        OutputSchemaType = typeof(McpKnowledgeEvidenceResult))]
+    public static async Task<CallToolResult> GetKnowledgeEvidenceAsync(
+        [Description("知识内容的稳定 content ID。")]
+        string contentId,
+        [Description("内容内的稳定 chunk ID。")]
+        string chunkId,
+        [Description("证据范围的起始 UTF-16 偏移，包含该位置。")]
+        long startOffset,
+        [Description("证据范围的结束 UTF-16 偏移，不包含该位置。")]
+        long endOffset,
+        SonnetDbMcpContextAccessor contextAccessor,
+        CopilotRagKnowledgeStore ragStore,
+        CancellationToken cancellationToken,
+        [Description("可选 database 名称，必须与当前 MCP endpoint 绑定的数据库一致。")]
+        string? database = null,
+        [Description("可选 RAG stream，省略时使用当前配置的默认 stream。")]
+        string? stream = null,
+        [Description("可选 generation revision，省略时读取 active generation。")]
+        long? generationRevision = null)
+    {
+        try
+        {
+            SonnetDbMcpResults.ValidateRequiredText(contentId, nameof(contentId));
+            SonnetDbMcpResults.ValidateRequiredText(chunkId, nameof(chunkId));
+            if (startOffset < 0 || endOffset <= startOffset)
+                throw new ArgumentOutOfRangeException(nameof(startOffset), "证据范围必须是非空的正向 UTF-16 区间。");
+            string databaseName = contextAccessor.GetDatabaseName();
+            ValidateKnowledgeDatabase(database, databaseName);
+            string targetStream = NormalizeKnowledgeStream(stream, ragStore.DefaultStream);
+            RagKnowledgeChunkResult? chunk = await ragStore.GetKnowledgeChunkAsync(
+                databaseName,
+                contextAccessor.GetDatabase(),
+                targetStream,
+                contentId,
+                chunkId,
+                generationRevision,
+                cancellationToken).ConfigureAwait(false);
+            if (chunk is null)
+            {
+                return SonnetDbMcpResults.Error(
+                    SonnetDbMcpErrorCodes.KnowledgeChunkNotFound,
+                    $"未找到 contentId '{contentId}' 与 chunkId '{chunkId}' 对应的知识分块。");
+            }
+
+            RagEvidenceSpan evidence;
+            try
+            {
+                evidence = RagEvidenceFactory.CreateForChunk(
+                    chunk.GenerationId,
+                    chunk.DocumentId,
+                    chunk.ChunkId,
+                    chunk.ContentHash,
+                    chunk.Text,
+                    chunk.StartOffset,
+                    chunk.EndOffset,
+                    startOffset,
+                    endOffset,
+                    chunk.SourceLocation);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or InvalidDataException)
+            {
+                return SonnetDbMcpResults.Error(
+                    SonnetDbMcpErrorCodes.KnowledgeEvidenceUnavailable,
+                    "指定范围无法与已发布 generation 的 chunk 正文和偏移完整核对。");
+            }
+
+            var payload = new McpKnowledgeEvidenceResult(
+                chunk.Database,
+                chunk.Stream,
+                chunk.GenerationId,
+                chunk.GenerationRevision,
+                chunk.ProfileId,
+                chunk.ContentId,
+                chunk.DocumentId,
+                chunk.ChunkId,
+                chunk.ContentHash,
+                chunk.Metadata,
+                evidence,
+                chunk.Text.Substring(
+                    checked((int)(startOffset - chunk.StartOffset!.Value)),
+                    checked((int)(endOffset - startOffset))),
+                chunk.Source,
+                chunk.Section,
+                chunk.SourceLocation);
+            return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpKnowledgeEvidenceResult);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.RequestCancelled,
+                "get_knowledge_evidence 已取消。",
+                retryable: true);
+        }
+        catch (ArgumentException ex)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.ProviderUnavailable,
+                "get_knowledge_evidence 的 RAG generation 当前不可用。",
+                retryable: true);
+        }
+        catch (Exception)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.OperationFailed, "get_knowledge_evidence 执行失败。");
         }
     }
 
@@ -711,6 +835,7 @@ internal sealed partial class SonnetDbMcpTools
                     chunk.Section,
                     chunk.Ordinal,
                     chunk.StartOffset,
+                    chunk.EndOffset,
                     chunk.SourceLocation)).ToArray());
             return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpKnowledgeDocumentResult);
         }

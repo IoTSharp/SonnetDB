@@ -30,6 +30,7 @@ internal static class SonnetDbMcpErrorCodes
     public const string ProviderUnavailable = "provider_unavailable";
     public const string KnowledgeChunkNotFound = "knowledge_chunk_not_found";
     public const string KnowledgeDocumentNotFound = "knowledge_document_not_found";
+    public const string KnowledgeEvidenceUnavailable = "knowledge_evidence_unavailable";
     public const string RequestCancelled = "request_cancelled";
     public const string OperationFailed = "operation_failed";
 }
@@ -171,6 +172,27 @@ internal sealed record McpKnowledgeChunkResult(
     string? Section,
     int Ordinal,
     long? StartOffset,
+    long? EndOffset,
+    SemanticContentSourceLocation? SourceLocation) : McpContractResult;
+
+/// <summary>
+/// MCP tool <c>get_knowledge_evidence</c> 的已核对文本范围。
+/// </summary>
+internal sealed record McpKnowledgeEvidenceResult(
+    string Database,
+    string Stream,
+    string GenerationId,
+    long GenerationRevision,
+    string ProfileId,
+    string ContentId,
+    string DocumentId,
+    string ChunkId,
+    string ContentHash,
+    IReadOnlyDictionary<string, string> Metadata,
+    RagEvidenceSpan Evidence,
+    string QuotedText,
+    string? Source,
+    string? Section,
     SemanticContentSourceLocation? SourceLocation) : McpContractResult;
 
 /// <summary>
@@ -183,6 +205,7 @@ internal sealed record McpKnowledgeDocumentChunk(
     string? Section,
     int Ordinal,
     long? StartOffset,
+    long? EndOffset,
     SemanticContentSourceLocation? SourceLocation);
 
 /// <summary>

@@ -9281,3 +9281,14 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - `get_knowledge_document` typed MCP tool 已加入。它固定 database、stream 和 generation，返回文档 content hash、MIME、大小、metadata，以及有界 chunk 列表。每个 chunk 同时返回内部 `documentId`、逻辑 `chunkId`、正文、section、ordinal、offset 和来源位置。
 - 直接回归新增文档级回读断言，受影响 Server MCP/RAG 回归保持 90/90 PASS，Server Release test build 0 warning/0 error。当前工作树仍未提交、推送、发布或部署。
 - 这一工具提供文档和分块级证据定位，尚未把文本范围升级为 EvidenceSpan，也没有把 metadata filter 解释为外部权限系统的授权证明。后续需要补来源范围快照、EvidenceSpan/ClaimEvidence 和实际权限提供方绑定。
+
+## 2027-01-01（Asia/Shanghai）MCP/RAG EvidenceSpan 范围回读继续实现
+
+- 当前本地 `main@b721419c9bc493cbe17953b4cd3157458a231297`，该分支相对 `origin/main@360c601a85a35936aa6df22fc006ae404b196203` 已有 1 个本地提交 `feat(mcp): add generation-scoped RAG evidence tools`。本轮继续在共享工作树追加未提交改动，保留其它并行文件和两个子模块指针状态。
+- 新增 Core `RagEvidenceSpan`、`RagClaimEvidence` 和 `RagEvidenceFactory`。Evidence ID 绑定 generation、来源节点、chunk、source hash、UTF-16 范围和 quote hash。`CreateForChunk` 要求 chunk 起止偏移完整、范围落在 chunk 内，并核对偏移长度与正文长度。
+- 新增 MCP typed tool `get_knowledge_evidence`。输入为 contentId、chunkId、startOffset、endOffset，可选 database、stream 和 generation revision。工具固定同一 generation lease，返回 evidence、quotedText、quote hash、文档/分块身份、内容 hash 和来源位置。缺少偏移、正文不一致或范围越界时返回 `knowledge_evidence_unavailable`，不生成未经核对的引用。
+- `get_knowledge_chunk` 和 `get_knowledge_document` 使用已发布 manifest 的 `StartOffset`/`EndOffset`，并回传结束偏移。chunk 正文与 generation 快照不一致时拒绝回读。`RagEvidenceSpan.AccessScope` 当前为空，因为本轮尚未接入独立的授权快照提供方，不能把 database/stream endpoint 权限写成业务授权证明。
+- 新增 `RagEvidenceContractsTests` 3/3 PASS，并扩展 Copilot RAG generation 回归检查 documentId、正文长度和起止偏移。Server MCP/RAG 定向回归 60/60 PASS，RagManagementEndpointTests 21/21 PASS。Core test Release build 和 Server test Release build 均为 0 warning/0 error。`git diff --check` PASS。
+- 本轮尚未完成 ClaimEvidence 与分析任务的持久化绑定、独立权限快照、metadata array/range 语义、#490 provider capability/profile 审计、真实 Agent Host 调用、NativeAOT、完整 solution test、真实模型质量、容量、生产和现场验收。当前未执行 push、发布、部署、重启或 GitHub issue 变更。
+- 一次将 Core/Server 两个 build 放入同一 Cordonix batch 的观察窗口在 30 秒处超时，任务子进程已清理。随后分别执行单项目有界 build，均以 PASS 收口。任务专用 `.codex-temp/mcp-rag-*.log` 仍按既有 `BLOCKED` 状态保留。
+- 下一顺序是补独立权限/来源范围快照，再把 ClaimEvidence 接入可恢复 analysis job，随后接 #490 provider capability snapshot 与外发审计。

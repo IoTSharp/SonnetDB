@@ -30,6 +30,7 @@ internal sealed record RagKnowledgeChunkResult(
     long GenerationRevision,
     string ProfileId,
     string ContentId,
+    string DocumentId,
     string ChunkId,
     string ContentHash,
     IReadOnlyDictionary<string, string> Metadata,
@@ -38,6 +39,7 @@ internal sealed record RagKnowledgeChunkResult(
     string? Section,
     int Ordinal,
     long? StartOffset,
+    long? EndOffset,
     SemanticContentSourceLocation? SourceLocation);
 
 internal sealed record RagKnowledgeDocumentChunk(
@@ -47,6 +49,7 @@ internal sealed record RagKnowledgeDocumentChunk(
     string? Section,
     int Ordinal,
     long? StartOffset,
+    long? EndOffset,
     SemanticContentSourceLocation? SourceLocation);
 
 internal sealed record RagKnowledgeDocumentResult(
@@ -213,6 +216,8 @@ internal sealed class CopilotRagKnowledgeStore(
             ?? throw new InvalidDataException("RAG 分块所属内容清单缺失。");
         SemanticContentChunk chunk = manifest.Chunks.SingleOrDefault(item => item.Id == chunkId)
             ?? throw new InvalidDataException("RAG 分块在内容清单中缺失。");
+        if (!string.Equals(document.Text, chunk.Text, StringComparison.Ordinal))
+            throw new InvalidDataException("RAG 分块正文与已发布 generation 快照不一致。");
 
         return new RagKnowledgeChunkResult(
             databaseName,
@@ -221,6 +226,7 @@ internal sealed class CopilotRagKnowledgeStore(
             lease.Generation.Revision,
             profile.Id,
             contentId,
+            documentId,
             chunkId,
             manifest.ContentHash,
             document.Metadata,
@@ -228,7 +234,8 @@ internal sealed class CopilotRagKnowledgeStore(
             document.Source,
             document.Section,
             document.Ordinal,
-            document.StartOffset,
+            chunk.StartOffset,
+            chunk.EndOffset,
             document.SourceLocation);
     }
 
@@ -300,7 +307,8 @@ internal sealed class CopilotRagKnowledgeStore(
                 document.Text,
                 document.Section,
                 document.Ordinal,
-                document.StartOffset,
+                chunk.StartOffset,
+                chunk.EndOffset,
                 document.SourceLocation));
         }
 

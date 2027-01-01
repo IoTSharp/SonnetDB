@@ -21,6 +21,8 @@ namespace SonnetDB.SemanticContent;
 [JsonSerializable(typeof(SemanticDataEgressPolicy))]
 [JsonSerializable(typeof(SemanticIndexStateInfo))]
 [JsonSerializable(typeof(SemanticContentManifest))]
+[JsonSerializable(typeof(RagEvidenceSpan))]
+[JsonSerializable(typeof(RagClaimEvidence))]
 [JsonSerializable(typeof(SemanticContentValidationResult))]
 [JsonSerializable(typeof(SemanticContentValidationFailure))]
 [JsonSerializable(typeof(RagTextSnapshot))]
