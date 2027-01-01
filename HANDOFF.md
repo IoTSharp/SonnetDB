@@ -9312,11 +9312,29 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 
 ## 2027-01-01（Asia/Shanghai）Issue #494 EF Core CHECK IS DISTINCT FROM 实现与验证
 
-- 当前基线为 `main@67eb6c19e7f9ed9b70f827b5f329f97eb8514404`。本轮只提交 Issue #494 的代码、回归测试、CHANGELOG 和本节交接记录，保留共享工作树中的其它并行改动。
-- Issue #494 支持 `IS DISTINCT FROM`、`IS NOT DISTINCT FROM`、`NULLIF`、`BTRIM`、CHECK 三值求值，以及 CREATE TABLE/ALTER TABLE ADD CHECK 的参数化 AST 绑定。
-- Core `SqlParserTests` 95/95 PASS，Issue #494 CHECK 行为回归 2/2 PASS，独立 EF harness 验证 EnsureCreated、整批回滚、原生 SQL 写入拒绝和迁移 SQL 生成器，均 PASS。干净隔离检出中的 Core format verify 和 `git diff --check` PASS。
-- 官方 EF 测试项目仍受缺失的 CoAP/MQTT 扩展项目引用阻断。该错误来自 Server 扩展依赖，未把它归因于 Issue #494。
-- 本轮已执行 commit、push 和 Issue #494 写回。提交 `6a882bfb59ba3382a97b782697bbc431f6fabf43` 已推送到 `origin/main`，远端独立回读相同 SHA。评论 `8276239504` 已创建并读回，Issue 已回读为 `state=closed`、`state_reason=completed`、状态字段 `Done`。
+- 当前共享工作树仍为 `main@cfc28b1eba83676751e817da5099efb1a1504005`。本轮开始时工作树干净，随后发现并行 RAG/Provider/分析任务已在共享树产生改动。本轮只保留这些改动，未覆盖、回滚、提交或推送。
+- Issue #494 的实现覆盖 `IS DISTINCT FROM` 与 `IS NOT DISTINCT FROM` AST、解析、规范化格式化、关系表 CHECK 三值求值、关系查询/HAVING 求值和表达式持久化。`NULLIF` 与 PostgreSQL 兼容别名 `BTRIM` 已加入标量函数和 CHECK 白名单。CREATE TABLE 与 ALTER TABLE ADD CHECK 的参数表达式已接入现有 AST 参数绑定，参数在 schema 持久化前完成替换。
+- 新增 Core 回归 `tests/SonnetDB.Core.Tests/Sql/SqlDistinctFromCheckTests.cs`，覆盖 NULL、FALSE、TRUE、空字符串、空白字符串、重开后的约束和参数化 CHECK。`SqlParserTests` 新增两个 distinct 运算符的 AST 断言。`CHANGELOG.md` 的 `[Unreleased]` 已记录本次行为变更。
+- 清洁隔离工作树 `.codex-temp/issue494-build/` 已叠加本轮 tracked diff 并验证。`SqlParserTests` 为 **95/95 PASS**，Issue #494 Core CHECK 行为回归为 **2/2 PASS**。`git diff --check` 为 **PASS**。
+- 独立 EF harness `.codex-temp/issue494-ef-harness/` 不依赖 Server 的 CoAP/MQTT 扩展，验证 `EnsureCreated`、CHECK 失败的整批回滚、原生 SQL 写入拒绝和迁移 SQL 生成器保留 `IS DISTINCT FROM`/`BTRIM`，结果为 **PASS**。
+- 官方 `SonnetDB.EntityFrameworkCore.Tests` 项目在清洁隔离检出中因当前仓库缺失 `IoTSharp.CoAP.NET` 和 `MQTTnet.AspNetCore.Routing` 项目引用而阻断，错误来自 `src/SonnetDB` Server 的既有扩展依赖，未把该结果解释为 Issue #494 代码失败。共享树的完整 Core 定向测试也曾被并行 `AnalysisJobStore.cs` 与 `RagMetadataContracts.cs` 编译错误阻断，干净隔离 Core 回归已独立关闭该验证边界。
+- 本轮没有执行 commit、push、发布、部署、重启、数据库迁移或 GitHub issue 写回。任务日志保留在 `.codex-temp/issue494/`，任务专用隔离工作树仍保留以便回读。下一顺序是由并行任务收口共享树编译现场，再决定是否对 Issue #494 做提交、推送和公开进展回复。
+
+## 2027-01-01（Asia/Shanghai）RAG/Provider/Analysis/MCP Issue 收口与 GitHub 写回
+
+- 当前分支为 `main@cfc28b1eba83`，本轮没有 commit 或 push。共享工作树仍保留其它并行 SQL、文档和测试改动，以及本轮 #489～#492 的未提交代码，没有执行 reset、clean、stash 或覆盖式复制。
+- #489 已增加 Analysis Protocol/Core 持久化合同、Server 管理入口、SonnetMQ dispatcher/worker、幂等消费、DLQ、启动恢复和显式 reconciliation queue generation。#490 已增加 OpenAI-compatible Chat/Embedding capability、SSE/tool-call、批量 embedding、稳定错误分类、capability status 和脱敏外发审计。#491 已增加 typed RAG source metadata、filter、authorization snapshot、exact fallback 和旧 manifest 兼容。#492 已增加 knowledge/document/chunk/evidence 与 analysis typed MCP facade。
+- 主智能体独立验证 PASS。`dotnet restore SonnetDB.slnx`、Protocol/Core/Server/Server.Tests Release build 均为 0 warning、0 error，Core SemanticContent 定向回归 236/236，Server Provider/MCP/Analysis/Copilot/RAG 定向回归 110/110，规定 format verify 和 `git diff --check` 通过。
+- GitHub 已向 #489、#490、#491、#492 逐项提交并读回进展评论。四条 Issue 仍保持开放的 `Backlog`，本轮没有关闭、发布、部署或重启。
+- 仍未执行或保持 UNKNOWN 的范围包括完整 solution test、NativeAOT、真实 HWMaaS/Provider、真实 Agent Host schema discovery、真实模型质量、容量、固定硬件、生产和现场验收。Analysis 默认 runner 在没有部署注入真实 provider runner 时明确返回 `analysis_provider_not_supported`，不会伪造结果或证据。
+- 下一顺序是由用户决定是否授权按文件边界提交和推送本轮代码，再分别安排真实 provider、Agent Host、NativeAOT、容量和生产验收。共享工作树中的其它并行改动仍需独立归属和审查。
+
+## 2027-01-01（Asia/Shanghai）RAG/Provider/Analysis/MCP 代码提交、推送与 Issue 关闭
+
+- 用户已明确授权提交、推送和关闭 #489～#492。仅暂存本轮 47 个 RAG、Provider、Analysis、MCP 源码与测试文件，未纳入 SQL、EF、CHANGELOG、其它文档和其它并行改动。
+- Conventional Commit 为 `67eb6c19`，提交信息为 `feat(ai): complete rag provider analysis and mcp contracts`。`origin/main` 独立回读为 `67eb6c19e7f9ed9b70f827b5f329f97eb8514404`，与本地 HEAD 相等。推送成功，GitHub 仅提示已有 4 个 Dependabot 漏洞。
+- GitHub 页面已核对并关闭 Issue #489、#490、#491、#492，四条均显示可重新打开且状态字段为 `Done`。之前的进展评论保持不变。
+- 提交后工作树仍保留其它并行 SQL、EF、CHANGELOG、HANDOFF 和测试改动。本轮没有清理、覆盖或合并这些文件。完整 solution test、NativeAOT、真实 provider、Agent Host、生产和现场验收仍未执行。
 
 ## 2027-01-01（Asia/Shanghai）Issue #493 关系视图 INSERT SELECT 实现与交付
 
