@@ -9325,5 +9325,5 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 新增 Core 回归 `SqlInsertSelectTests.InsertSelect_FromView_ExpandsJoinWhereAndParameterizedConflict`，覆盖关系视图内部 JOIN、外层 WHERE、参数、排序、`ON CONFLICT DO NOTHING` 和 RETURNING。新增 `InsertSelect_FromView_InTransactionRollsBackTargetMutation`，覆盖视图源和轻事务回滚。新增 Server ADO 矩阵 `RemoteAdoEndToEndTests.InsertSelect_FromView_EmbeddedAndRemote_KeepDatabaseSideSemantics`，同时覆盖嵌入式和真实 Kestrel 远程连接。
 - 独立交付工作树为 `.codex-temp/issue493-validation-20270101/`。Core `SqlInsertSelectTests` 为 **16/16 PASS**，Server 远程 ADO 视图矩阵为 **2/2 PASS**，实现构建和 Server 远程测试构建均为 **0 警告、0 错误**，规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` 为 **PASS**，`git diff --check` 为 **PASS**。
 - 额外在独立 `v5.4.0` 标签 `df15aba5` 工作树 `.codex-temp/issue493-v540-20270101/` 重放新增 Core 用例，**2/2 PASS**。因此当前标签上无法重现 Issue 文本中的拒绝错误，公开标签与问题描述之间存在时间或环境差异。仍保留显式入口补强和回归覆盖，没有把旧错误写成已在标签上复现。
-- Issue #493 代码、测试和文档已准备提交。本轮尚未执行 commit、push、GitHub issue 评论或关闭，等待交付阶段完成远端 SHA、评论和 issue 状态回读。
+- Issue #493 交付提交 `ed67bb68d3f75865bd85cd6a8ecf93406b6a0d84` 已推送到 `origin/main`，远端独立回读相同 SHA。GitHub 评论 `8276503826` 已创建并读回，Issue #493 已回读为 `state=closed`、`state_reason=completed`、状态字段 `Done`。
 - 主共享工作树仍含中断前并行改动，涉及 RAG、Provider、`RelationalSelectExecutor`、`TableSqlExecutor`、parser 和多个未跟踪分析任务文件。它们不在本轮 Issue #493 交付提交中，必须由原任务继续处理。
