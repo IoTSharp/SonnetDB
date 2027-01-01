@@ -176,10 +176,12 @@ public static class FunctionRegistry
         new BuiltInScalarFunction("atan", 1, 1, static args => EvaluateTrigonometric(args, "atan")),
         new BuiltInScalarFunction("atan2", 2, 2, static args => EvaluateTrigonometric(args, "atan2")),
         new BuiltInScalarFunction("coalesce", 1, int.MaxValue, EvaluateCoalesce),
+        new BuiltInScalarFunction("nullif", 2, 2, EvaluateNullIf),
         new BuiltInScalarFunction("concat", 1, int.MaxValue, EvaluateConcat),
         new BuiltInScalarFunction("lower", 1, 1, EvaluateLower),
         new BuiltInScalarFunction("upper", 1, 1, EvaluateUpper),
         new BuiltInScalarFunction("trim", 1, 2, EvaluateTrim),
+        new BuiltInScalarFunction("btrim", 1, 2, EvaluateBTrim),
         new BuiltInScalarFunction("ltrim", 1, 2, EvaluateLTrim),
         new BuiltInScalarFunction("rtrim", 1, 2, EvaluateRTrim),
         new BuiltInScalarFunction("length", 1, 1, EvaluateLength),
@@ -420,8 +422,21 @@ public static class FunctionRegistry
         return value?.ToUpperInvariant();
     }
 
+    private static object? EvaluateNullIf(IReadOnlyList<object?> args)
+    {
+        object? value = args[0];
+        object? comparison = args[1];
+        return value is not null && comparison is not null
+            && SqlScalarComparer.ValuesEqual(value, comparison)
+            ? null
+            : value;
+    }
+
     private static object? EvaluateTrim(IReadOnlyList<object?> args)
         => EvaluateTrim(args, "trim", static value => value.Trim());
+
+    private static object? EvaluateBTrim(IReadOnlyList<object?> args)
+        => EvaluateTrim(args, "btrim", static value => value.Trim());
 
     private static object? EvaluateLTrim(IReadOnlyList<object?> args)
         => EvaluateTrim(args, "ltrim", static value => value.TrimStart());
@@ -448,7 +463,7 @@ public static class FunctionRegistry
         char[] characters = trimCharacters.ToCharArray();
         return functionName switch
         {
-            "trim" => value.Trim(characters),
+            "trim" or "btrim" => value.Trim(characters),
             "ltrim" => value.TrimStart(characters),
             "rtrim" => value.TrimEnd(characters),
             _ => throw new InvalidOperationException($"未知字符串裁剪函数 {functionName}。"),

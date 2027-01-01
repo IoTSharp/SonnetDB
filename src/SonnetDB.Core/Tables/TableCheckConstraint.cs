@@ -163,8 +163,11 @@ public sealed record TableCheckConstraint(
             || ((string.Equals(function.Name, "lower", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(function.Name, "upper", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(function.Name, "length", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(function.Name, "char_length", StringComparison.OrdinalIgnoreCase))
-                && function.Arguments.Count == 1)
+                    || string.Equals(function.Name, "char_length", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(function.Name, "btrim", StringComparison.OrdinalIgnoreCase))
+                && function.Arguments.Count is 1 or 2)
+            || (string.Equals(function.Name, "nullif", StringComparison.OrdinalIgnoreCase)
+                && function.Arguments.Count == 2)
             || (string.Equals(function.Name, "coalesce", StringComparison.OrdinalIgnoreCase)
                 && function.Arguments.Count > 0);
 }

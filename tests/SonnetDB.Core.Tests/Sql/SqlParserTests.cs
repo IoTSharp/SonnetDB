@@ -275,6 +275,23 @@ public class SqlParserTests
         Assert.Equal("(\"Role\" IN ('Member', 'Owner'))", alter.ExpressionSql);
     }
 
+    [Fact]
+    public void Parse_CheckConstraint_IsDistinctFromAndIsNotDistinctFrom_ReturnsComparisonOperators()
+    {
+        var statement = Assert.IsType<CreateTableStatement>(SqlParser.Parse(
+            "CREATE TABLE Devices (Id INT, IsRepaired BOOL, Reason STRING, PRIMARY KEY (Id), "
+            + "CHECK (IsRepaired IS DISTINCT FROM FALSE OR Reason IS NOT DISTINCT FROM NULL))"));
+
+        var expression = Assert.IsType<BinaryExpression>(Assert.Single(statement.CheckConstraintClauses).Expression);
+        Assert.Equal(SqlBinaryOperator.Or, expression.Operator);
+        Assert.Equal(
+            SqlBinaryOperator.IsDistinctFrom,
+            Assert.IsType<BinaryExpression>(expression.Left).Operator);
+        Assert.Equal(
+            SqlBinaryOperator.IsNotDistinctFrom,
+            Assert.IsType<BinaryExpression>(expression.Right).Operator);
+    }
+
     [Theory]
     [InlineData("ON DELETE CASCADE", ForeignKeyAction.Cascade)]
     [InlineData("ON DELETE SET NULL", ForeignKeyAction.SetNull)]

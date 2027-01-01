@@ -9309,3 +9309,11 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 四条开放 Issue 的回复均明确列出已完成的 generation-scoped RAG、metadata snapshot、typed chunk/document/evidence 回读、allowedDocumentIds 准入、Core EvidenceSpan 合同测试和当前提交，并保留分析任务、provider capability snapshot、独立授权快照、ANN exact fallback、真实 Agent Host 和生产验收等缺口。没有把部分实现回复成完成，也没有关闭未满足范围的 Issue。
 - 本轮没有部署、发布、重启、数据库迁移或现场写入。Cordonix 报告的任务进程已清理，历史任务专用 `.codex-temp/mcp-rag-*.log` 因运行环境拒绝删除仍按 `BLOCKED` 保留，未扩大清理范围。
 - 下一顺序是补独立授权和来源范围快照，把 ClaimEvidence 接入可恢复 analysis job，再补 provider capability/profile 审计和真实 Agent Host 回读。每项仍需独立区分源码、测试、发布、部署和现场验收证据。
+
+## 2027-01-01（Asia/Shanghai）Issue #494 EF Core CHECK IS DISTINCT FROM 实现与验证
+
+- 当前基线为 `main@67eb6c19e7f9ed9b70f827b5f329f97eb8514404`。本轮只提交 Issue #494 的代码、回归测试、CHANGELOG 和本节交接记录，保留共享工作树中的其它并行改动。
+- Issue #494 支持 `IS DISTINCT FROM`、`IS NOT DISTINCT FROM`、`NULLIF`、`BTRIM`、CHECK 三值求值，以及 CREATE TABLE/ALTER TABLE ADD CHECK 的参数化 AST 绑定。
+- Core `SqlParserTests` 95/95 PASS，Issue #494 CHECK 行为回归 2/2 PASS，独立 EF harness 验证 EnsureCreated、整批回滚、原生 SQL 写入拒绝和迁移 SQL 生成器，均 PASS。干净隔离检出中的 Core format verify 和 `git diff --check` PASS。
+- 官方 EF 测试项目仍受缺失的 CoAP/MQTT 扩展项目引用阻断。该错误来自 Server 扩展依赖，未把它归因于 Issue #494。
+- 本轮已获授权执行 commit、push 和 Issue #494 写回。是否关闭 Issue 以远端回读后的实现与验证边界为准。

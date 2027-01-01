@@ -4153,6 +4153,12 @@ internal static partial class RelationalSelectExecutor
                 var right = EvaluateHavingScalar(
                     tsdb, binary.Right, columns, representative, group,
                     allIntegralByAggregate, outerScope, memo);
+                if (binary.Operator is SqlBinaryOperator.IsDistinctFrom or SqlBinaryOperator.IsNotDistinctFrom)
+                {
+                    var equal = ValuesEqual(left, right);
+                    return binary.Operator == SqlBinaryOperator.IsDistinctFrom ? !equal : equal;
+                }
+
                 if (left is null || right is null)
                     return null;
                 int? compare = CompareScalar(left, right);
@@ -4978,6 +4984,12 @@ internal static partial class RelationalSelectExecutor
         {
             left = SqlScalarOperations.ExactDecimalConstant(binary.Left, left);
             right = SqlScalarOperations.ExactDecimalConstant(binary.Right, right);
+        }
+
+        if (binary.Operator is SqlBinaryOperator.IsDistinctFrom or SqlBinaryOperator.IsNotDistinctFrom)
+        {
+            var equal = ValuesEqual(left, right);
+            return binary.Operator == SqlBinaryOperator.IsDistinctFrom ? !equal : equal;
         }
 
         // 三值逻辑：任一操作数为 NULL，比较结果为 UNKNOWN。检测 NULL 只能用 IS [NOT] NULL。
@@ -6200,6 +6212,8 @@ internal static partial class RelationalSelectExecutor
     private static bool IsComparisonOperator(SqlBinaryOperator op) => op is
         SqlBinaryOperator.Equal or
         SqlBinaryOperator.NotEqual or
+        SqlBinaryOperator.IsDistinctFrom or
+        SqlBinaryOperator.IsNotDistinctFrom or
         SqlBinaryOperator.LessThan or
         SqlBinaryOperator.LessThanOrEqual or
         SqlBinaryOperator.GreaterThan or

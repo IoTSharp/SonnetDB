@@ -80,6 +80,10 @@ public enum SqlBinaryOperator
     Equal,
     /// <summary>不等于。</summary>
     NotEqual,
+    /// <summary>值按 SQL 标准进行 NULL-safe distinct 比较。</summary>
+    IsDistinctFrom,
+    /// <summary>值按 SQL 标准进行 NULL-safe not-distinct 比较。</summary>
+    IsNotDistinctFrom,
     /// <summary>小于。</summary>
     LessThan,
     /// <summary>小于等于。</summary>

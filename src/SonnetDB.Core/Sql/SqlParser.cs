@@ -4194,6 +4194,18 @@ public sealed class SqlParser
                     negated = true;
                 }
 
+                if (Current.Kind == TokenKind.KeywordDistinct)
+                {
+                    Advance();
+                    Expect(TokenKind.KeywordFrom);
+                    var right = ParseBitwiseOr();
+                    left = new BinaryExpression(
+                        negated ? SqlBinaryOperator.IsNotDistinctFrom : SqlBinaryOperator.IsDistinctFrom,
+                        left,
+                        right);
+                    continue;
+                }
+
                 Expect(TokenKind.KeywordNull);
                 left = new IsNullExpression(left, negated);
                 continue;

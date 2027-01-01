@@ -7,6 +7,7 @@
 
 ## [Unreleased]
 
+- 关系表 CHECK 约束支持 `IS DISTINCT FROM` 与 `IS NOT DISTINCT FROM` 的 NULL-safe 语义，补充 `NULLIF`、`BTRIM`、参数化 DDL 绑定，以及 Core 约束和独立 EF harness 回归。该变更保留 CHECK 对明确 FALSE 的拒绝边界，不移除约束。
 - MCP/RAG 增加 `RagEvidenceSpan`、`RagClaimEvidence` 和确定性 Evidence factory。`get_knowledge_evidence` 在同一 generation、chunk 和已发布正文偏移内核对 UTF-16 范围，返回稳定 evidence ID、quote hash、引用正文和来源位置。缺少完整偏移或正文与 generation 快照不一致时返回 typed `knowledge_evidence_unavailable`，不伪造引用。
 - `get_knowledge_chunk` 与 `get_knowledge_document` 回传已发布快照中的结束偏移，补充正文和来源偏移一致性回归。新增 Core EvidenceSpan/ClaimEvidence 合同测试 3/3，Server MCP/RAG 定向回归 60/60，RagManagementEndpointTests 21/21。
 - chunk、document 和 evidence 回读现在接受可选 `allowedDocumentIds`。空集合拒绝所有回读，越权 ID 在读取文档集合前返回空，整篇 document 只有在所有组成 chunk 都被允许时才回读。该集合仍是调用方提供的过滤声明，不代表独立业务权限服务。

@@ -29,6 +29,12 @@ internal static class SqlExpressionFormatter
                 Append(builder, cast.Operand);
                 builder.Append(" AS ").Append(DataTypeText(cast.TargetType)).Append(')');
                 return;
+            case ParameterExpression parameter:
+                if (parameter.Name is null)
+                    builder.Append('?');
+                else
+                    builder.Append('@').Append(parameter.Name);
+                return;
             case IdentifierExpression identifier:
                 if (!string.IsNullOrWhiteSpace(identifier.Qualifier))
                 {
@@ -173,6 +179,8 @@ internal static class SqlExpressionFormatter
         SqlBinaryOperator.And => "AND",
         SqlBinaryOperator.Equal => "=",
         SqlBinaryOperator.NotEqual => "!=",
+        SqlBinaryOperator.IsDistinctFrom => "IS DISTINCT FROM",
+        SqlBinaryOperator.IsNotDistinctFrom => "IS NOT DISTINCT FROM",
         SqlBinaryOperator.LessThan => "<",
         SqlBinaryOperator.LessThanOrEqual => "<=",
         SqlBinaryOperator.GreaterThan => ">",

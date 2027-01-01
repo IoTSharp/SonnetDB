@@ -65,6 +65,9 @@ public static class SqlParameterBinder
             {
                 Statement = Bind(explain.Statement, parameters),
             },
+            CreateTableStatement createTable => BindCreateTable(createTable, parameters),
+            AlterTableAddCheckConstraintStatement alterCheck =>
+                BindAlterTableAddCheckConstraint(alterCheck, parameters),
             UpdateStatement update => BindUpdate(update, parameters),
             WriteModbusStatement writeModbus => writeModbus with
             {
@@ -81,8 +84,39 @@ public static class SqlParameterBinder
             CallProcedureStatement call => call with { Arguments = BindExprList(call.Arguments, parameters) },
             SetProcedureParameterStatement assignment => assignment with { Value = BindExpr(assignment.Value, parameters) },
             ReturnProcedureStatement exit => exit with { Value = BindExpr(exit.Value, parameters) },
-            _ => statement, // DDL / 控制面语句不含参数占位符
+            _ => statement, // 其他 DDL / 控制面语句不含参数占位符
         };
+    }
+
+    private static AlterTableAddCheckConstraintStatement BindAlterTableAddCheckConstraint(
+        AlterTableAddCheckConstraintStatement statement,
+        SqlParameters parameters)
+    {
+        var expression = BindExpr(statement.Expression, parameters);
+        return statement with
+        {
+            Expression = expression,
+            ExpressionSql = SqlExpressionFormatter.Format(expression),
+        };
+    }
+
+    private static CreateTableStatement BindCreateTable(CreateTableStatement statement, SqlParameters parameters)
+    {
+        if (statement.CheckConstraintClauses.Count == 0)
+            return statement;
+
+        var checks = statement.CheckConstraintClauses
+            .Select(check =>
+            {
+                var expression = BindExpr(check.Expression, parameters);
+                return check with
+                {
+                    Expression = expression,
+                    ExpressionSql = SqlExpressionFormatter.Format(expression),
+                };
+            })
+            .ToArray();
+        return statement with { CheckConstraints = checks };
     }
 
     private static SqlExpression BindDeleteRowLimit(SqlExpression expression, SqlParameters parameters)

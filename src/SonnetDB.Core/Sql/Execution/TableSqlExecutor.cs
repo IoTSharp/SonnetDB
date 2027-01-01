@@ -6202,6 +6202,12 @@ internal static partial class TableSqlExecutor
             right = SqlScalarOperations.ExactDecimalConstant(binary.Right, right);
         }
 
+        if (binary.Operator is SqlBinaryOperator.IsDistinctFrom or SqlBinaryOperator.IsNotDistinctFrom)
+        {
+            var equal = ValuesEqual(left, right);
+            return binary.Operator == SqlBinaryOperator.IsDistinctFrom ? !equal : equal;
+        }
+
         // 三值逻辑：任一操作数为 NULL，比较结果为 UNKNOWN。检测 NULL 只能用 IS [NOT] NULL。
         if (left is null || right is null)
             return null;
@@ -7183,6 +7189,8 @@ internal static partial class TableSqlExecutor
     private static bool IsComparisonOperator(SqlBinaryOperator op) => op is
         SqlBinaryOperator.Equal or
         SqlBinaryOperator.NotEqual or
+        SqlBinaryOperator.IsDistinctFrom or
+        SqlBinaryOperator.IsNotDistinctFrom or
         SqlBinaryOperator.LessThan or
         SqlBinaryOperator.LessThanOrEqual or
         SqlBinaryOperator.GreaterThan or
