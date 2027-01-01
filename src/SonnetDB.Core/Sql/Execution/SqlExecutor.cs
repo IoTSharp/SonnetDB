@@ -785,6 +785,12 @@ public static partial class SqlExecutor
                 "Graph mutation 不能在活动轻事务内执行；Graph transaction 不会进入关系表事务缓冲。请在事务外执行。");
         }
 
+        if (statement is RefreshMaterializedViewStatement)
+        {
+            throw new NotSupportedException(
+                "REFRESH MATERIALIZED VIEW 不能在活动轻事务内执行；请在事务外执行。");
+        }
+
         if (!IsDdlStatement(statement))
             return;
 
@@ -838,6 +844,7 @@ public static partial class SqlExecutor
             or DropDocumentCollectionStatement
             or DropViewStatement
             or DropMaterializedViewStatement
+            or RefreshMaterializedViewStatement
             or DropProcedureStatement
             or DropTriggerStatement
             or DropTableIndexStatement
@@ -1034,7 +1041,7 @@ public static partial class SqlExecutor
         ArgumentNullException.ThrowIfNull(tsdb);
         ArgumentNullException.ThrowIfNull(statement);
         if (SqlTransactionContext.Current is not null)
-            throw new InvalidOperationException("REFRESH MATERIALIZED VIEW 不能在活动轻事务内执行。");
+            throw new NotSupportedException("REFRESH MATERIALIZED VIEW 不能在活动轻事务内执行。");
         var definition = tsdb.MaterializedViews.Catalog.Resolve(statement.Name, statement.NameIsQuoted)
             ?? throw new InvalidOperationException($"materialized view '{statement.Name}' 不存在。");
         var result = tsdb.MaterializedViews.Refresh(

@@ -297,6 +297,101 @@ public sealed class SqlDdlTransactionWorkspaceTests : IDisposable
         }
     }
 
+    /// <summary>视图和物化视图 DDL 与关系表在同一 workspace 提交，并在当前进程及重开后可见。</summary>
+    [Fact]
+    public void Execute_ViewAndMaterializedViewDdl_CommitPublishesAndReopens()
+    {
+        using (var database = Open())
+        {
+            SqlExecutor.Execute(database, "CREATE TABLE items(id INT,name STRING,PRIMARY KEY(id))");
+            SqlExecutor.Execute(database, "INSERT INTO items(id,name) VALUES(1,'one')");
+            var transaction = new SqlTransactionContext();
+            try
+            {
+                Execute("CREATE VIEW item_view AS SELECT id,name FROM items");
+                Assert.NotNull(transaction.DdlWorkspace);
+                Assert.NotNull(transaction.DdlWorkspace!.Database.Views.Catalog.TryGet("item_view"));
+                Execute("CREATE MATERIALIZED VIEW item_snapshot AS SELECT id,name FROM items");
+                Execute("COMMIT");
+
+                Assert.NotNull(database.Views.Catalog.TryGet("item_view"));
+                Assert.NotNull(database.MaterializedViews.Catalog.TryGet("item_snapshot"));
+            }
+            finally
+            {
+                if (!transaction.IsCompleted)
+                    transaction.MarkCompleted();
+            }
+
+            object? Execute(string sql)
+                => SqlExecutor.ExecuteStatement(database, null, SqlParser.Parse(sql), null, transaction);
+        }
+
+        using var reopened = Open();
+        Assert.NotNull(reopened.Views.Catalog.TryGet("item_view"));
+        Assert.NotNull(reopened.MaterializedViews.Catalog.TryGet("item_snapshot"));
+        var result = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(reopened, "SELECT name FROM item_view"));
+        Assert.Equal(new object?[] { "one" }, result.Rows.Single());
+    }
+
+    /// <summary>视图 workspace 中的后续 DDL 失败时，表、视图和物化视图都不泄漏到持久目录。</summary>
+    [Fact]
+    public void Execute_ViewDdlSecondStepFails_RollbackRestoresAllCatalogs()
+    {
+        using (var database = Open())
+        {
+            var transaction = new SqlTransactionContext();
+            try
+            {
+                Execute("CREATE TABLE items(id INT,name STRING,PRIMARY KEY(id))");
+                Execute("CREATE VIEW item_view AS SELECT id,name FROM items");
+                Execute("CREATE MATERIALIZED VIEW item_snapshot AS SELECT id,name FROM items");
+                Assert.Throws<InvalidOperationException>(() => Execute("CREATE INDEX ix_missing ON items(missing)"));
+                Execute("ROLLBACK");
+            }
+            finally
+            {
+                if (!transaction.IsCompleted)
+                    transaction.MarkCompleted();
+            }
+
+            object? Execute(string sql)
+                => SqlExecutor.ExecuteStatement(database, null, SqlParser.Parse(sql), null, transaction);
+        }
+
+        using var reopened = Open();
+        Assert.Null(reopened.Tables.Catalog.TryGet("items"));
+        Assert.Null(reopened.Views.Catalog.TryGet("item_view"));
+        Assert.Null(reopened.MaterializedViews.Catalog.TryGet("item_snapshot"));
+    }
+
+    /// <summary>物化视图刷新继续保持事务外边界，并返回稳定的拒绝消息。</summary>
+    [Fact]
+    public void RefreshMaterializedView_InTransaction_IsRejectedWithStableBoundary()
+    {
+        using var database = Open();
+        SqlExecutor.Execute(database, "CREATE TABLE items(id INT,name STRING,PRIMARY KEY(id))");
+        SqlExecutor.Execute(database, "CREATE MATERIALIZED VIEW item_snapshot AS SELECT id,name FROM items");
+        var transaction = new SqlTransactionContext();
+        try
+        {
+            var error = Assert.Throws<NotSupportedException>(() =>
+                SqlExecutor.ExecuteStatement(
+                    database,
+                    null,
+                    SqlParser.Parse("REFRESH MATERIALIZED VIEW item_snapshot"),
+                    null,
+                    transaction));
+            Assert.Contains("事务外", error.Message, StringComparison.Ordinal);
+            SqlExecutor.ExecuteStatement(database, null, SqlParser.Parse("ROLLBACK"), null, transaction);
+        }
+        finally
+        {
+            if (!transaction.IsCompleted)
+                transaction.MarkCompleted();
+        }
+    }
+
     /// <summary>真实长数据库根下 workspace owner、catalog 与目录 fsync 均可完成。</summary>
     [Fact]
     public void Create_LongDatabaseRoot_DoesNotShortenOrBypassDurabilityPath()
@@ -378,6 +473,92 @@ public sealed class SqlDdlTransactionWorkspaceTests : IDisposable
             transaction.RollbackDdlWorkspace();
             transaction.MarkCompleted();
         }
+    }
+
+    /// <summary>视图和物化视图 DDL 与关系表在同一 workspace 内提交或回滚，并在重开后保持一致。</summary>
+    [Fact]
+    public void ExecuteDdl_ViewAndMaterializedView_CommitAndRollbackAcrossReopen()
+    {
+        using (var database = Open())
+        {
+            var transaction = new SqlTransactionContext();
+            try
+            {
+                Execute("CREATE TABLE items(id INT, value STRING, PRIMARY KEY(id))");
+                Execute("CREATE VIEW item_view AS SELECT id, value FROM items");
+                Execute("CREATE MATERIALIZED VIEW item_snapshot AS SELECT id, value FROM items");
+                Execute("COMMIT");
+            }
+            finally
+            {
+                if (!transaction.IsCompleted)
+                    transaction.MarkCompleted();
+            }
+
+            Assert.NotNull(database.Views.Catalog.TryGet("item_view"));
+            Assert.NotNull(database.MaterializedViews.Catalog.TryGet("item_snapshot"));
+            SqlExecutor.Execute(database, "REFRESH MATERIALIZED VIEW item_snapshot");
+            Assert.Empty(Assert.IsType<SelectExecutionResult>(
+                SqlExecutor.Execute(database, "SELECT * FROM item_snapshot")).Rows);
+
+            object? Execute(string sql)
+                => SqlExecutor.ExecuteStatement(database, null, SqlParser.Parse(sql), null, transaction);
+        }
+
+        using (var reopened = Open())
+        {
+            Assert.NotNull(reopened.Views.Catalog.TryGet("item_view"));
+            Assert.NotNull(reopened.MaterializedViews.Catalog.TryGet("item_snapshot"));
+            Assert.Empty(Assert.IsType<SelectExecutionResult>(
+                SqlExecutor.Execute(reopened, "SELECT * FROM item_snapshot")).Rows);
+        }
+
+        using (var database = Open())
+        {
+            var dropTransaction = new SqlTransactionContext();
+            try
+            {
+                ExecuteDrop("DROP VIEW item_view");
+                ExecuteDrop("DROP MATERIALIZED VIEW item_snapshot");
+                ExecuteDrop("DROP TABLE items");
+                ExecuteDrop("COMMIT");
+            }
+            finally
+            {
+                if (!dropTransaction.IsCompleted)
+                    dropTransaction.MarkCompleted();
+            }
+
+            var rollbackTransaction = new SqlTransactionContext();
+            try
+            {
+                ExecuteRollback("CREATE TABLE rollback_items(id INT, PRIMARY KEY(id))");
+                ExecuteRollback("CREATE VIEW rollback_view AS SELECT id FROM rollback_items");
+                ExecuteRollback("CREATE MATERIALIZED VIEW rollback_snapshot AS SELECT id FROM rollback_items");
+                Assert.Throws<InvalidOperationException>(() =>
+                    ExecuteRollback("CREATE TABLE rollback_items(id INT, PRIMARY KEY(id))"));
+                ExecuteRollback("ROLLBACK");
+            }
+            finally
+            {
+                if (!rollbackTransaction.IsCompleted)
+                    rollbackTransaction.MarkCompleted();
+            }
+
+            Assert.Null(database.Tables.Catalog.TryGet("rollback_items"));
+            Assert.Null(database.Views.Catalog.TryGet("rollback_view"));
+            Assert.Null(database.MaterializedViews.Catalog.TryGet("rollback_snapshot"));
+
+            object? ExecuteDrop(string sql)
+                => SqlExecutor.ExecuteStatement(database, null, SqlParser.Parse(sql), null, dropTransaction);
+            object? ExecuteRollback(string sql)
+                => SqlExecutor.ExecuteStatement(database, null, SqlParser.Parse(sql), null, rollbackTransaction);
+        }
+
+        using var final = Open();
+        Assert.Null(final.Tables.Catalog.TryGet("rollback_items"));
+        Assert.Null(final.Views.Catalog.TryGet("rollback_view"));
+        Assert.Null(final.MaterializedViews.Catalog.TryGet("rollback_snapshot"));
     }
 
     private Tsdb Open() => Tsdb.Open(new TsdbOptions { RootDirectory = _root });

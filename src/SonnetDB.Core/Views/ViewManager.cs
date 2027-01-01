@@ -112,6 +112,14 @@ public sealed class ViewManager
             .ToArray();
     }
 
+    /// <summary>从已经发布的目录文件刷新当前进程内目录。</summary>
+    internal void ReloadPublishedCatalog()
+    {
+        lock (_schemaSync)
+            lock (_sync)
+                Catalog.Replace(ViewDefinitionCodec.Load(CatalogPath));
+    }
+
     private void PersistLocked()
         => ViewDefinitionCodec.Save(CatalogPath, Catalog.Snapshot());
 

@@ -312,6 +312,27 @@ public sealed class MaterializedViewManager
         }
     }
 
+    /// <summary>从已经发布的目录和快照目录刷新当前进程内目录。</summary>
+    internal void ReloadPublishedCatalog()
+    {
+        lock (_schemaSync)
+            lock (_sync)
+            {
+                IReadOnlyList<MaterializedViewDefinition> definitions = MaterializedViewDefinitionCodec.Load(CatalogPath);
+                foreach (MaterializedViewDefinition definition in definitions)
+                {
+                    if (definition.ActiveGeneration != 0 && !File.Exists(GetGenerationPath(definition)))
+                    {
+                        throw new InvalidDataException(
+                            $"materialized view '{definition.Name}' 的活动代际 {definition.ActiveGeneration} 不存在。");
+                    }
+                }
+
+                _snapshotCache.Clear();
+                Catalog.Replace(definitions);
+            }
+    }
+
     private void PersistAndPublish(MaterializedViewDefinition definition)
     {
         PersistProjectedCatalog(definition, removeName: null);

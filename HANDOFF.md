@@ -9368,6 +9368,24 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 远端新增合并提交 `01d27c70`，合并 PR #482 `DotNetCore.CAP 10.1.0 -> 10.1.1`，实际变更为 `Directory.Packages.props` 的版本更新。PR #482 已不再处于冲突等待状态。
 - 本地已使用 `git merge --ff-only origin/main` 快进到 `01d27c70`，没有覆盖或重写远端提交。此次交接更新只记录同步事实，未执行部署、发布、数据库迁移或现场验收。
 
+## 2027-01-02（Asia/Shanghai）Issue #495 视图与物化视图 DDL workspace 首片实现
+
+- 当前共享工作树仍为 `main@221059e6645c293e35a56f8d57fe13b744f7fe77`。本轮没有提交、推送、发布、部署、重启、数据库迁移或 GitHub issue 写回。并行 ADO 批处理与 Server 文件继续保留，未覆盖、回滚或清理。
+- #495 的关系 DDL workspace 已接通 `CREATE VIEW`、`DROP VIEW`、`CREATE MATERIALIZED VIEW` 和 `DROP MATERIALIZED VIEW`。现有并行实现同时把 `views/` 与 `materialized-views/` 目录复制进 workspace，纳入 undo、prepared/published/committed journal 发布与恢复路径，并在当前 Tsdb 进程重载定义目录和物化快照缓存。
+- 依赖治理已按 staged workspace 的视图目录判断同一事务内的后续 `DROP/ALTER TABLE`，因此可以先删除视图依赖再删除基础表。`REFRESH MATERIALIZED VIEW` 保持事务外边界，活动事务返回稳定的 `NotSupportedException`，不启动刷新。
+- 文档同步更新 `docs/sql-reference.md`、`docs/ado-net.md` 和 `CHANGELOG.md` `[Unreleased]`。新增 Core 与嵌入式 ADO 回归覆盖提交、回滚、重开、同一 workspace 先删依赖再删表和 refresh 拒绝。
+- 验证结果：`dotnet restore SonnetDB.slnx` **PASS**；Core Release build **PASS**，0 warning/0 error；Core test assembly 在保留并行 Data 改动的条件下使用 `/p:BuildProjectReferences=false` 构建 **PASS**；视图 DDL workspace 与嵌入式 ADO 定向回归 **23/23 PASS**；规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` **PASS**；`git diff --check` **PASS**。
+- 完整 Core test project build、完整 solution build、Server/远程 ADO、NativeAOT、完整 solution test、真实迁移脚本、强杀/掉电、容量、生产和现场验收仍未关闭。完整 Core test project build 当前被并行 `src/SonnetDB.Data/Internal/SqlCommandBatch.cs` 的重复 `SndbParameter` 定义阻断，已保留原始构建收据，没有修改该并行文件。
+- 任务专用构建/测试/格式收据保留在 `.codex-temp/issue495-*.log`。当前工作树中除本段交接、#495 相关 Core/测试/文档改动外，还存在并行 ADO/Server 源码及未跟踪批处理文件，交付时必须按归属继续拆分审查。`#496` 的统一多语句 ADO 合同本轮未完成。
+
+## 2027-01-02（Asia/Shanghai）Issue #495 当前实现复核与边界修正
+
+- 在保留共享树并行 ADO/Server 改动的前提下，本轮补齐并复核 #495 的 Core 实现。`SqlDdlTransactionStatement` 现在允许 `CREATE/DROP VIEW` 与 `CREATE/DROP MATERIALIZED VIEW`，workspace 复制 `views/` 与 `materialized-views/`，journal undo、prepared/published/committed、回滚、重开恢复和当前 Tsdb 内存目录刷新均覆盖两个目录。staged dependency governance 允许先删依赖视图再删基础表。
+- `REFRESH MATERIALIZED VIEW` 仍在事务外执行，事务内异常类型已统一为 `NotSupportedException`，并保留稳定提示。没有把刷新代际生成混入关系 DDL workspace。
+- 验证收据：Core Release build **PASS，0 warning/0 error**；`SqlDdlTransactionWorkspaceTests` **17/17 PASS**；嵌入式 `SndbDdlTransactionAdoTests` **6/6 PASS**；物化视图现有回归 **14/14 PASS**；`git diff --check` **PASS**；规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` 在隔离验证树 **PASS**，保留既有 workspace loading warning。
+- 共享完整 test project 通过 `BuildProjectReferences=false` 使用现有并行依赖产物完成上述定向回归。直接完整 Server build 仍为 **BLOCKED**，原因是隔离树缺少现有 `IoTSharp.CoAP.NET` 与 `MQTTnet.AspNetCore.Routing` 子项目，产生依赖缺失错误，与本轮 Core DDL 代码无关。远程 ADO、完整 solution test、NativeAOT、真实迁移脚本、强杀/掉电、容量、生产和现场验收未执行。
+- 本轮没有提交、推送、发布、部署、数据库迁移或 GitHub issue 写回。共享工作树仍同时包含并行 ADO/Server 修改和未跟踪批处理文件，必须按原归属继续审查。
+
 ## 2027-01-02（Asia/Shanghai）Issue #496 ADO.NET 多语句 CommandText 合同实现
 
 - 当前共享工作树为 `main@221059e6645c293e35a56f8d57fe13b744f7fe77`。本轮保留并行 #495 的 Core、测试和文档改动，未覆盖、回滚、提交或推送它们。Issue #496 的拥有文件为 `SqlScriptLimits`、`SqlCommandBatch`、嵌入式/远程 `SndbCommand` 执行路径、SQL Server batch handler、结果读取器、ADO/Server 回归和相关文档。

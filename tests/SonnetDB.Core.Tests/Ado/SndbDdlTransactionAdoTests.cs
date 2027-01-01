@@ -72,6 +72,58 @@ public sealed class SndbDdlTransactionAdoTests : IDisposable
     }
 
     [Fact]
+    public void ViewAndMaterializedViewDdl_CommitAndRollbackWithAdoTransaction()
+    {
+        using (var setup = Open())
+            Execute(setup, "CREATE TABLE items (id INT, name STRING, PRIMARY KEY (id))");
+
+        using (var connection = Open())
+        {
+            using var transaction = connection.BeginTransaction();
+            Execute(connection, transaction, "CREATE VIEW item_view AS SELECT id, name FROM items");
+            Execute(connection, transaction, "CREATE MATERIALIZED VIEW item_snapshot AS SELECT id, name FROM items");
+            transaction.Commit();
+        }
+
+        using (var committed = Open())
+        {
+            Assert.Contains("item_view", QueryFirstColumn(committed, null, "SHOW VIEWS"));
+            Assert.Contains("item_snapshot", QueryFirstColumn(committed, null, "SHOW MATERIALIZED VIEWS"));
+        }
+
+        using (var connection = Open())
+        {
+            using var transaction = connection.BeginTransaction();
+            Execute(connection, transaction, "DROP MATERIALIZED VIEW item_snapshot");
+            Execute(connection, transaction, "DROP VIEW item_view");
+            transaction.Rollback();
+        }
+
+        using var reopened = Open();
+        Assert.Contains("item_view", QueryFirstColumn(reopened, null, "SHOW VIEWS"));
+        Assert.Contains("item_snapshot", QueryFirstColumn(reopened, null, "SHOW MATERIALIZED VIEWS"));
+    }
+
+    [Fact]
+    public void RefreshMaterializedView_InAdoTransaction_IsRejected()
+    {
+        using (var setup = Open())
+        {
+            Execute(setup, "CREATE TABLE items (id INT, PRIMARY KEY (id))");
+            Execute(setup, "CREATE MATERIALIZED VIEW item_snapshot AS SELECT id FROM items");
+        }
+
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "REFRESH MATERIALIZED VIEW item_snapshot";
+        var error = Assert.ThrowsAny<Exception>(() => command.ExecuteNonQuery());
+        Assert.Contains("事务外", error.Message, StringComparison.Ordinal);
+        transaction.Rollback();
+    }
+
+    [Fact]
     public void SecondDdlFailure_DoesNotLeakFirstAlter()
     {
         using (var setup = Open())

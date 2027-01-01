@@ -484,6 +484,7 @@ DROP MATERIALIZED VIEW IF EXISTS active_device_cache;
 - 定义不能包含参数占位符、未知数据源或自引用；物化视图与基础对象、逻辑视图共用名称空间和依赖删除/ALTER 保护。
 - `REFRESH` 需要数据库写权限，不能在活动轻事务内执行，同一物化视图不允许并发刷新；`SHOW`、`DESCRIBE` 和读取只需要读权限并继续经过现有 Frame、MCP、Copilot 与审计入口。
 - 首版只支持显式全量刷新。不支持增量刷新、定时调度、后台自动刷新、`OR REPLACE`、`CASCADE` 或跨数据库依赖。
+- 关系表轻事务的 DDL workspace 支持 `CREATE/DROP VIEW` 与 `CREATE/DROP MATERIALIZED VIEW`。这些语句与同一事务内的关系表 DDL、DML 一起提交或回滚，并在 workspace journal 恢复后保持目录一致。`REFRESH MATERIALIZED VIEW` 会生成新的物理代际，必须在 `BEGIN` 前或 `COMMIT`/`ROLLBACK` 后执行。
 
 ### SQL 存储过程
 
@@ -879,7 +880,8 @@ COMMIT;
 当前边界：
 
 - 轻事务支持同一数据库内多个关系表的 `INSERT` / `UPDATE` / `DELETE` 原子提交与回滚。
-- 不支持嵌套事务、measurement / document 写入事务、DDL 事务、`IMPORT JSON` 或跨数据库事务。在事务上下文内执行 measurement（时序）`INSERT` / `DELETE`、文档集合写入、DDL 或文件导入会抛 `NotSupportedException`（这些操作不进入关系表事务缓冲，`ROLLBACK` 无法撤销，故显式拒绝而非静默执行造成"假回滚"）。
+- 轻事务支持受限的关系 DDL workspace。支持 `CREATE TABLE`、`DROP TABLE`、关系表索引、受支持的 `ALTER TABLE` 结构变更，以及 `CREATE VIEW`、`DROP VIEW`、`CREATE MATERIALIZED VIEW` 和 `DROP MATERIALIZED VIEW`。这些语句与同一事务中的关系表 DML 一起提交或回滚，workspace 会复制并发布视图目录和物化视图快照目录。
+- `REFRESH MATERIALIZED VIEW` 仍必须在事务外执行。事务内调用会返回稳定的 `NotSupportedException`，不会启动刷新或改变活动代际。其它未列入上述集合的 DDL、measurement / document 写入、`IMPORT JSON` 和跨数据库事务也继续拒绝，避免 `ROLLBACK` 无法撤销的假回滚。
 - `COMMIT` 前会校验 NOT NULL、主键、唯一索引、外键、CHECK 和 ROWVERSION 乐观并发列；任一失败时，不会留下已应用的 rowstore / index 变更。
 - 同一轻事务内的后续 `UPDATE` 会读取并合并已缓冲变更，连续两次 `SET value = value + 1` 会累计两次。在未指定或显式 `ReadCommitted` 下，跨事务读取看到已提交数据；事务队列的 UPDATE/DELETE 保留最初读取的行状态，即使没有 ROWVERSION，也会在提交前拒绝已变化或消失的行并返回 `table_concurrency_conflict`。调用方应重试整个业务事务；跨请求的编辑冲突仍建议用 ROWVERSION 和显式版本谓词检测。
 - 同一轻事务内的 `INSERT` / `UPDATE` / `DELETE` 会按主键归并最终净变化，例如 `INSERT→DELETE` 不产生提交写入，`UPDATE→DELETE` 只提交删除，`DELETE→INSERT` 提交替换；每条多行 INSERT/DELETE 只有在全部行求值和校验成功后才写入事务缓冲。

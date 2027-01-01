@@ -7,10 +7,11 @@ namespace SonnetDB.Sql.Execution;
 /// <summary>在私有关系 workspace 执行前复用原数据库的名称、依赖与 UDF 治理。</summary>
 internal static class SqlDdlTransactionGovernance
 {
-    internal static void Validate(Tsdb source, SqlStatement statement)
+    internal static void Validate(Tsdb source, SqlStatement statement, Tsdb? stagedSchema = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(statement);
+        Tsdb dependencySource = stagedSchema ?? source;
         if (statement is CreateTableStatement create)
         {
             SqlSourceNameResolver.EnsureAvailable(source, create.Name, SqlSourceKind.Table);
@@ -28,8 +29,8 @@ internal static class SqlDdlTransactionGovernance
                 throw new InvalidOperationException(
                     $"无法执行 {operation}：property graph '{string.Join("', '", graphs.Select(static graph => graph.Name))}' 依赖 table '{tableName}'。");
             SqlRoutineRuntime.EnsureNoDependents(source, tableName, operation);
-            var views = source.Views.FindDependents(tableName);
-            var materialized = source.MaterializedViews.FindDependents(tableName);
+            var views = dependencySource.Views.FindDependents(tableName);
+            var materialized = dependencySource.MaterializedViews.FindDependents(tableName);
             if (views.Count != 0 || materialized.Count != 0)
             {
                 string dependents = string.Join("', '", views.Select(static view => view.Name)

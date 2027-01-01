@@ -1,4 +1,5 @@
 using System.Text;
+using SonnetDB.Engine;
 using SonnetDB.Sql.Execution;
 using SonnetDB.Wal;
 
@@ -104,7 +105,10 @@ public sealed partial class TableManager
             undoRelative,
             DdlCatalogFloor,
             changedObjects);
-        var backend = new DdlTransactionBackend(this, workspace.Options);
+        var backend = new DdlTransactionBackend(
+            this,
+            workspace.Options,
+            reloadSchemaCatalogs: workspace.SourceDatabase.ReloadDdlSchemaCatalogs);
         TableDdlTransactionCommitCoordinator.Commit(journalPath, journal, backend, cancellationToken);
     }
 
@@ -139,11 +143,13 @@ public sealed partial class TableManager
     private sealed class DdlTransactionBackend(
         TableManager manager,
         SqlDdlTransactionOptions options,
-        bool reloadCatalog = true) : ITableDdlTransactionCommitBackend
+        bool reloadCatalog = true,
+        Action? reloadSchemaCatalogs = null) : ITableDdlTransactionCommitBackend
     {
         private readonly TableManager _manager = manager;
         private readonly SqlDdlTransactionOptions _options = options;
         private readonly bool _reloadCatalog = reloadCatalog;
+        private readonly Action? _reloadSchemaCatalogs = reloadSchemaCatalogs;
 
         public void PrepareUndo(TableDdlTransactionJournal journal, CancellationToken cancellationToken)
         {
@@ -161,6 +167,14 @@ public sealed partial class TableManager
                 cancellationToken);
             // 共享 LSM 实例已随表存储关闭，文件静止；与 rowstore 一起保留撤销副本。
             CopyOptionalEntry(_manager.SharedStorageDirectory, Path.Combine(undo, SharedStorageDirectoryName), cancellationToken);
+            CopyOptionalEntry(
+                TsdbPaths.ViewsDir(DatabaseRootDirectory),
+                Path.Combine(undo, TsdbPaths.ViewsDirName),
+                cancellationToken);
+            CopyOptionalEntry(
+                TsdbPaths.MaterializedViewsDir(DatabaseRootDirectory),
+                Path.Combine(undo, TsdbPaths.MaterializedViewsDirName),
+                cancellationToken);
             DirectoryFsync.FlushRequired(undo);
             DirectoryFsync.FlushRequired(Path.GetDirectoryName(undo)!);
         }
@@ -174,15 +188,24 @@ public sealed partial class TableManager
             string oldSchema = Path.Combine(undo, "published-old.tblschema");
             string oldRowstore = Path.Combine(undo, "published-old-rowstore");
             string oldSharedStorage = Path.Combine(undo, "published-old-" + SharedStorageDirectoryName);
+            string oldViews = Path.Combine(undo, "published-old-" + TsdbPaths.ViewsDirName);
+            string oldMaterializedViews = Path.Combine(undo, "published-old-" + TsdbPaths.MaterializedViewsDirName);
+            string workspaceViews = Path.Combine(workspace, TsdbPaths.ViewsDirName);
+            string workspaceMaterializedViews = Path.Combine(workspace, TsdbPaths.MaterializedViewsDirName);
             using var publication = _manager.EnterDdlPublication();
             MoveOptionalEntry(_manager.SchemaPath, oldSchema);
             MoveOptionalEntry(Path.Combine(_manager._rootDirectory, "rowstore"), oldRowstore);
             MoveOptionalEntry(_manager.SharedStorageDirectory, oldSharedStorage);
+            MoveOptionalEntry(TsdbPaths.ViewsDir(DatabaseRootDirectory), oldViews);
+            MoveOptionalEntry(TsdbPaths.MaterializedViewsDir(DatabaseRootDirectory), oldMaterializedViews);
             MoveOptionalEntry(Path.Combine(workspaceTables, TableSchemaCodec.FileName), _manager.SchemaPath);
             MoveOptionalEntry(Path.Combine(workspaceTables, "rowstore"), Path.Combine(_manager._rootDirectory, "rowstore"));
             MoveOptionalEntry(Path.Combine(workspaceTables, SharedStorageDirectoryName), _manager.SharedStorageDirectory);
+            MoveOptionalEntry(workspaceViews, TsdbPaths.ViewsDir(DatabaseRootDirectory));
+            MoveOptionalEntry(workspaceMaterializedViews, TsdbPaths.MaterializedViewsDir(DatabaseRootDirectory));
             DirectoryFsync.FlushRequired(_manager._rootDirectory);
             _manager.ReloadPublishedCatalogLocked();
+            _reloadSchemaCatalogs?.Invoke();
         }
 
         public void RollbackPrepared(TableDdlTransactionJournal journal, CancellationToken cancellationToken)
@@ -204,12 +227,21 @@ public sealed partial class TableManager
             DeleteOptionalEntry(_manager.SchemaPath);
             DeleteOptionalEntry(Path.Combine(_manager._rootDirectory, "rowstore"));
             DeleteOptionalEntry(_manager.SharedStorageDirectory);
+            DeleteOptionalEntry(TsdbPaths.ViewsDir(DatabaseRootDirectory));
+            DeleteOptionalEntry(TsdbPaths.MaterializedViewsDir(DatabaseRootDirectory));
             CopyOptionalEntry(Path.Combine(undo, TableSchemaCodec.FileName), _manager.SchemaPath, cancellationToken);
             CopyOptionalEntry(Path.Combine(undo, "rowstore"), Path.Combine(_manager._rootDirectory, "rowstore"), cancellationToken);
             CopyOptionalEntry(Path.Combine(undo, SharedStorageDirectoryName), _manager.SharedStorageDirectory, cancellationToken);
+            CopyOptionalEntry(Path.Combine(undo, TsdbPaths.ViewsDirName), TsdbPaths.ViewsDir(DatabaseRootDirectory), cancellationToken);
+            CopyOptionalEntry(
+                Path.Combine(undo, TsdbPaths.MaterializedViewsDirName),
+                TsdbPaths.MaterializedViewsDir(DatabaseRootDirectory),
+                cancellationToken);
             DeleteOptionalEntry(Path.Combine(undo, "published-old.tblschema"));
             DeleteOptionalEntry(Path.Combine(undo, "published-old-rowstore"));
             DeleteOptionalEntry(Path.Combine(undo, "published-old-" + SharedStorageDirectoryName));
+            DeleteOptionalEntry(Path.Combine(undo, "published-old-" + TsdbPaths.ViewsDirName));
+            DeleteOptionalEntry(Path.Combine(undo, "published-old-" + TsdbPaths.MaterializedViewsDirName));
             if (_reloadCatalog)
                 _manager.ReloadPublishedCatalogLocked();
             // prepared journal 还在时必须保留 undo；恢复进程可能在日志删除前再次崩溃。
@@ -227,6 +259,10 @@ public sealed partial class TableManager
             CleanupOwnedDirectory(ResolveRelative(journal.UndoRelativePath), journal.Owner);
             CleanupOwnedDirectory(ResolveRelative(journal.WorkspaceRelativePath), journal.Owner);
         }
+
+        private string DatabaseRootDirectory
+            => Directory.GetParent(_manager._rootDirectory)?.FullName
+                ?? throw new InvalidDataException("无法确定 DDL workspace 的数据库根目录。");
 
         private string ResolveRelative(string relative)
         {

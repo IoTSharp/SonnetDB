@@ -65,6 +65,24 @@ public sealed class MaterializedViewCatalog
         }
     }
 
+    /// <summary>用已加载的定义替换当前目录快照，供 DDL 发布后回读。</summary>
+    /// <param name="definitions">完整的物化视图定义集合。</param>
+    internal void Replace(IReadOnlyList<MaterializedViewDefinition> definitions)
+    {
+        ArgumentNullException.ThrowIfNull(definitions);
+        lock (_sync)
+        {
+            _mutable.Clear();
+            foreach (MaterializedViewDefinition definition in definitions)
+            {
+                if (!_mutable.TryAdd(definition.Name, definition))
+                    throw new InvalidDataException($"MaterializedViewCatalog: duplicate name '{definition.Name}'.");
+            }
+
+            PublishSnapshot();
+        }
+    }
+
     /// <summary>
     /// 删除物化视图定义。
     /// </summary>

@@ -91,7 +91,7 @@ using var r = q.ExecuteReader();
 - 配置等跨进程操作应显式选择 `Serializable`，并把租约检查、条件更新及业务写入放在同一事务中。事务内的影响行数表示当前会话匹配并暂存的行数，成功提交后才可报告操作完成。涉及释放再恢复原值的行，`ReadCommitted` 的行值校验可能允许两个事务都提交。需要在事务执行期间排他时，使用受支持的键条件 `SELECT ... FOR UPDATE NOWAIT`，并将锁竞争与提交冲突分别处理。
 - 旧 Server 上的默认 `ReadCommitted` 可以采用预演后批量提交，预演影响行数不能用作当前事务的租约凭据。远程会话在 REST 与 `Protocol=frame-http2` 下都通过 `/v1/db/{db}/sql/transactions` 工作。后者使用 HTTP/2 承载该会话端点。
 - 提交响应不可用时，ADO 首先回读同一会话。只有服务端仍报告 `active`，且请求未被取消时，才允许对同一会话重试一次。存储恢复中或 Server 重启后，会话状态可能是 `unknown` 或不可查询。此时保留业务操作标识，在新连接中读回业务行及审计记录，再决定如何处理。进程内的事务终态有保留期限。
-- 轻事务可在同一数据库内提交多个关系表的 `INSERT` / `UPDATE` / `DELETE` 和[支持的关系 DDL](sql-reference.md#关系表轻事务)。measurement / document 写入、嵌套事务和跨数据库事务仍超出此范围。
+- 轻事务可在同一数据库内提交多个关系表的 `INSERT` / `UPDATE` / `DELETE` 和[支持的关系 DDL](sql-reference.md#关系表轻事务)。支持集合包含关系表创建/删除、关系索引、受支持的 `ALTER TABLE`，以及逻辑视图和物化视图的创建/删除。measurement / document 写入、`REFRESH MATERIALIZED VIEW`、其它未列入集合的 DDL、嵌套事务和跨数据库事务仍超出此范围。
 
 `SndbCommand.CommandText` 可以包含多条以分号分隔的 SQL。嵌入式和远程连接使用相同的顶层分割规则，远程模式按一次 `/v1/db/{db}/sql/batch` 请求发送。脚本最多包含 128 条语句，SQL 文本最多 1,048,576 个 UTF-8 字节。字符串、双引号标识符、行注释、块注释和触发器体内的分号都会保留在所属语句中。
 

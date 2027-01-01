@@ -247,6 +247,16 @@ public sealed partial class Tsdb : IDisposable
     /// <summary>物化视图定义、刷新状态和物理代际管理器。</summary>
     public MaterializedViewManager MaterializedViews => _materializedViews;
 
+    /// <summary>DDL workspace 发布后刷新视图相关的进程内目录。</summary>
+    internal void ReloadDdlSchemaCatalogs()
+    {
+        lock (_schemaSync)
+        {
+            Views.ReloadPublishedCatalog();
+            MaterializedViews.ReloadPublishedCatalog();
+        }
+    }
+
     /// <summary>SQL 过程、关系表触发器及其治理诊断管理器。</summary>
     public RoutineManager Routines => _routines;
 

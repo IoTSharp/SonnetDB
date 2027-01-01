@@ -75,6 +75,7 @@ internal sealed class SqlDdlTransactionWorkspace : IDisposable
         Tsdb? clone = null;
         try
         {
+            long copiedSchemaBytes = CopySchemaDirectories(database, directory, options, cancellationToken);
             // 克隆阶段不属于用户事务的写集。若沿用 ambient 事务，
             // TableStore.InsertMany 会把 workspace 的数据库锁保留到事务结束，
             // 随后的副本 DDL 反而会等待自己的复制锁。
@@ -94,7 +95,7 @@ internal sealed class SqlDdlTransactionWorkspace : IDisposable
                 },
             });
             (int rows, long bytes) = CopyPersistentTables(
-                database.Tables, clone.Tables, options, cancellationToken);
+                database.Tables, clone.Tables, options, cancellationToken, copiedSchemaBytes);
             var workspace = new SqlDdlTransactionWorkspace(
                 owner,
                 directory,
@@ -131,7 +132,7 @@ internal sealed class SqlDdlTransactionWorkspace : IDisposable
             throw new InvalidOperationException("DDL 事务 workspace 已封存，不能继续执行语句。");
         if (!SqlDdlTransactionStatement.IsSupported(statement))
             throw new NotSupportedException($"语句 {statement.GetType().Name} 不属于 #227 关系 DDL 事务范围。");
-        SqlDdlTransactionGovernance.Validate(_sourceDatabase, statement);
+        SqlDdlTransactionGovernance.Validate(_sourceDatabase, statement, Database);
         // 该副本不属于源连接的 SqlSessionContext；否则 TableManager.CatalogFor
         // 会把源连接的临时目录错误地叠加到私有 workspace。
         using IDisposable sessionSuppression = SqlSessionContext.SuppressCurrent();
@@ -161,18 +162,88 @@ internal sealed class SqlDdlTransactionWorkspace : IDisposable
         DirectoryFsync.FlushRequired(Path.GetDirectoryName(DirectoryPath)!);
     }
 
+    private static long CopySchemaDirectories(
+        Tsdb source,
+        string workspaceDirectory,
+        SqlDdlTransactionOptions options,
+        CancellationToken cancellationToken)
+    {
+        long totalBytes = 0;
+        totalBytes = CopyDirectory(
+            TsdbPaths.ViewsDir(source.RootDirectory),
+            Path.Combine(workspaceDirectory, TsdbPaths.ViewsDirName),
+            totalBytes,
+            options,
+            cancellationToken);
+        totalBytes = CopyDirectory(
+            TsdbPaths.MaterializedViewsDir(source.RootDirectory),
+            Path.Combine(workspaceDirectory, TsdbPaths.MaterializedViewsDirName),
+            totalBytes,
+            options,
+            cancellationToken);
+        return totalBytes;
+    }
+
+    private static long CopyDirectory(
+        string sourceDirectory,
+        string destinationDirectory,
+        long totalBytes,
+        SqlDdlTransactionOptions options,
+        CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(sourceDirectory))
+            return totalBytes;
+
+        long started = Stopwatch.GetTimestamp();
+        var pending = new Queue<(string Source, string Destination, int Depth)>();
+        pending.Enqueue((sourceDirectory, destinationDirectory, 0));
+        int entries = 0;
+        while (pending.Count != 0)
+        {
+            CheckBudget(started, options, cancellationToken);
+            (string currentSource, string currentDestination, int depth) = pending.Dequeue();
+            if (depth > options.MaximumCleanupDepth)
+                throw new IOException("DDL schema 目录复制深度超过预算。");
+            Directory.CreateDirectory(currentDestination);
+            foreach (string entry in Directory.EnumerateFileSystemEntries(currentSource))
+            {
+                CheckBudget(started, options, cancellationToken);
+                if (++entries > options.MaximumCleanupEntries)
+                    throw new IOException("DDL schema 目录复制条目超过预算。");
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("DDL schema 目录包含链接，拒绝复制。");
+
+                string destination = Path.Combine(currentDestination, Path.GetFileName(entry));
+                if (Directory.Exists(entry))
+                {
+                    pending.Enqueue((entry, destination, depth + 1));
+                    continue;
+                }
+
+                long length = new FileInfo(entry).Length;
+                totalBytes = checked(totalBytes + length);
+                if (totalBytes > options.MaximumBytes)
+                    throw new InvalidOperationException("DDL 事务 workspace schema 文件超过字节预算。");
+                File.Copy(entry, destination, overwrite: false);
+            }
+        }
+
+        return totalBytes;
+    }
+
     private static (int Rows, long Bytes) CopyPersistentTables(
         TableManager source,
         TableManager destination,
         SqlDdlTransactionOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long initialBytes)
     {
         long started = Stopwatch.GetTimestamp();
         IReadOnlyList<TableSchema> schemas = source.PersistentCatalog.Snapshot();
         if (schemas.Count > options.MaximumTables)
             throw new InvalidOperationException("DDL 事务 workspace 表数量超过预算。");
         int totalRows = 0;
-        long totalBytes = 0;
+        long totalBytes = initialBytes;
         foreach (TableSchema schema in schemas)
         {
             CheckBudget(started, options, cancellationToken);

@@ -72,6 +72,24 @@ public sealed class ViewCatalog
         }
     }
 
+    /// <summary>用已加载的定义替换当前目录快照，供 DDL 发布后回读。</summary>
+    /// <param name="definitions">完整的视图定义集合。</param>
+    internal void Replace(IReadOnlyList<ViewDefinition> definitions)
+    {
+        ArgumentNullException.ThrowIfNull(definitions);
+        lock (_sync)
+        {
+            _mutable.Clear();
+            foreach (ViewDefinition definition in definitions)
+            {
+                if (!_mutable.TryAdd(definition.Name, definition))
+                    throw new InvalidDataException($"ViewCatalog: duplicate view '{definition.Name}'.");
+            }
+
+            PublishSnapshot();
+        }
+    }
+
     /// <summary>
     /// 删除视图定义。
     /// </summary>
