@@ -9316,4 +9316,4 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - Issue #494 支持 `IS DISTINCT FROM`、`IS NOT DISTINCT FROM`、`NULLIF`、`BTRIM`、CHECK 三值求值，以及 CREATE TABLE/ALTER TABLE ADD CHECK 的参数化 AST 绑定。
 - Core `SqlParserTests` 95/95 PASS，Issue #494 CHECK 行为回归 2/2 PASS，独立 EF harness 验证 EnsureCreated、整批回滚、原生 SQL 写入拒绝和迁移 SQL 生成器，均 PASS。干净隔离检出中的 Core format verify 和 `git diff --check` PASS。
 - 官方 EF 测试项目仍受缺失的 CoAP/MQTT 扩展项目引用阻断。该错误来自 Server 扩展依赖，未把它归因于 Issue #494。
-- 本轮已获授权执行 commit、push 和 Issue #494 写回。是否关闭 Issue 以远端回读后的实现与验证边界为准。
+- 本轮已执行 commit、push 和 Issue #494 写回。提交 `6a882bfb59ba3382a97b782697bbc431f6fabf43` 已推送到 `origin/main`，远端独立回读相同 SHA。评论 `8276239504` 已创建并读回，Issue 已回读为 `state=closed`、`state_reason=completed`、状态字段 `Done`。
