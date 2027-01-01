@@ -61,6 +61,93 @@ public sealed class CopilotRagMigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task SearchKnowledgeAsync_BindsGenerationAndReadsChunkByEvidenceIdentity()
+    {
+        var provider = new FixtureProvider();
+        ServerOptions options = Options();
+        options.Copilot.Docs.StorageMode = "rag";
+        await using var app = CreateApp(options, provider);
+        string file = Path.Combine(DocsPath, "manual.md");
+        await File.WriteAllTextAsync(file, "# Manual\nknowledge body", _deadline.Token);
+
+        var ingestor = app.Services.GetRequiredService<DocsIngestor>();
+        await ingestor.IngestAsync([DocsPath], cancellationToken: _deadline.Token);
+        var database = ingestor.GetKnowledgeDb();
+        var store = app.Services.GetRequiredService<CopilotRagKnowledgeStore>();
+
+        RagKnowledgeSearchResult result = await store.SearchKnowledgeAsync(
+            DocsIngestor.CopilotDatabaseName,
+            database,
+            options.Copilot.Docs.RagStream,
+            "manual",
+            5,
+            generationRevision: null,
+            allowedDocumentIds: null,
+            metadataFilter: null,
+            cancellationToken: _deadline.Token);
+        Assert.Equal(options.Copilot.Docs.RagStream, result.Stream);
+        Assert.NotEmpty(result.GenerationId);
+        Assert.True(result.GenerationRevision > 0);
+        var hit = Assert.Single(result.Hits);
+        Assert.NotNull(hit.DocumentId);
+        Assert.NotNull(hit.ChunkId);
+        Assert.NotNull(hit.ContentId);
+
+        RagKnowledgeChunkResult? chunk = await store.GetKnowledgeChunkAsync(
+            DocsIngestor.CopilotDatabaseName,
+            database,
+            result.Stream,
+            hit.ContentId!,
+            hit.ChunkId!,
+            result.GenerationRevision,
+            _deadline.Token);
+        Assert.NotNull(chunk);
+        Assert.Equal(result.GenerationId, chunk!.GenerationId);
+        Assert.Equal(hit.ContentId, chunk.ContentId);
+        Assert.Equal(hit.ChunkId, chunk.ChunkId);
+        Assert.Equal(hit.Content, chunk.Text);
+        Assert.Equal(64, chunk.ContentHash.Length);
+
+        RagKnowledgeDocumentResult? document = await store.GetKnowledgeDocumentAsync(
+            DocsIngestor.CopilotDatabaseName,
+            database,
+            result.Stream,
+            hit.ContentId!,
+            result.GenerationRevision,
+            maxChunks: 100,
+            cancellationToken: _deadline.Token);
+        Assert.NotNull(document);
+        Assert.Equal(hit.ContentId, document!.ContentId);
+        Assert.Equal(result.GenerationId, document.GenerationId);
+        Assert.Equal(64, document.ContentHash.Length);
+        Assert.Contains(document.Chunks, item => item.ChunkId == hit.ChunkId && item.Text == hit.Content);
+
+        RagKnowledgeSearchResult filtered = await store.SearchKnowledgeAsync(
+            DocsIngestor.CopilotDatabaseName,
+            database,
+            result.Stream,
+            "manual",
+            5,
+            result.GenerationRevision,
+            new HashSet<string>(StringComparer.Ordinal) { hit.DocumentId! },
+            metadataFilter: null,
+            cancellationToken: _deadline.Token);
+        Assert.Single(filtered.Hits);
+
+        RagKnowledgeSearchResult denied = await store.SearchKnowledgeAsync(
+            DocsIngestor.CopilotDatabaseName,
+            database,
+            result.Stream,
+            "manual",
+            5,
+            result.GenerationRevision,
+            new HashSet<string>(StringComparer.Ordinal) { "not-authorized" },
+            metadataFilter: null,
+            cancellationToken: _deadline.Token);
+        Assert.Empty(denied.Hits);
+    }
+
+    [Fact]
     public async Task IngestAsync_ProviderFailure_KeepsOldGenerationAndResumesAfterReopen()
     {
         string file = Path.Combine(DocsPath, "manual.md");

@@ -294,10 +294,30 @@ public static class RagIngestionPlanner
                left.EmbeddingProfileId,
                right.EmbeddingProfileId,
                StringComparison.Ordinal)
+           && EquivalentMetadata(left.Metadata, right.Metadata, cancellationToken)
            && string.Equals(left.Text, right.Text, StringComparison.Ordinal)
            && EquivalentItems(left.Chunks, right.Chunks, cancellationToken)
            && EquivalentItems(left.Segments, right.Segments, cancellationToken)
            && EquivalentBindings(left.Embeddings, right.Embeddings, cancellationToken);
+
+    private static bool EquivalentMetadata(
+        IReadOnlyDictionary<string, string> left,
+        IReadOnlyDictionary<string, string> right,
+        CancellationToken cancellationToken)
+    {
+        if (left.Count != right.Count)
+            return false;
+        foreach (var pair in left)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!right.TryGetValue(pair.Key, out string? value)
+                || !string.Equals(pair.Value, value, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static bool EquivalentItems<T>(
         IReadOnlyList<T> left,

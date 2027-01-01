@@ -9247,3 +9247,37 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 扩展 `ROADMAP.md` 的 M44 RAG 段落，新增 M44-A16～M44-A22，并将 M44-A11～M44-A15 写成实际交付、退出条件和执行顺序。M44-A11～A13 先做表格成本、复杂版面和真实质量，随后建立原生结构、投影和证据体系，再实现知识编译、有限多轮检索和统一入口。
 - 变更仍属于规划与设计文档。所有新增项保持 `planned`，没有把 RAGFlow 的功能、SonnetDB 固定样例、词频向量、真实模型质量、生产性能或 CAD 转换结果写成已交付能力。
 - 提交前需要复核文档差异、`git diff --check`、规定的 `dotnet restore SonnetDB.slnx`、`dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/`，再提交并推送。最终提交和远端 SHA 以独立回读为准。
+
+## 2027-01-01（Asia/Shanghai）GitHub RAG/MCP issue 首片实现
+
+- 当前基线为共享 `main@360c601a85a35936aa6df22fc006ae404b196203`，开始时普通文件工作树干净，`origin/main` 与本地 HEAD 一致。按用户要求读取 GitHub 当前开放 issue，优先级收敛为 #491 来源元数据/范围过滤与权限合同、#492 MCP typed knowledge/analysis/evidence tools、#490 OpenAI-compatible Provider 能力合同、#489 可恢复分析任务。#481 已有原生文档摄取实现，本轮不重复。
+- 本轮实现第一片 MCP/RAG 向量能力。`search_knowledge` typed MCP tool 复用当前 Copilot RAG 向量检索，返回 `chunkId`、`contentId`、`generationId`、`generationRevision`、`profileId`、来源位置和命中正文，同时保留现有 `docs_search` 兼容。RAG chunk 读取改为 Core 的 source-generated JSON metadata，未引入新依赖。
+- 变更文件为 `src/SonnetDB/Copilot/CopilotRagKnowledgeStore.cs`、`src/SonnetDB/Copilot/DocsSearchService.cs`、`src/SonnetDB/Json/ServerJsonContext.cs`、`src/SonnetDB/Mcp/SonnetDbMcpResults.cs`、`src/SonnetDB/Mcp/SonnetDbMcpTools.cs` 和 `tests/SonnetDB.Tests/McpEndToEndTests.cs`。未修改其它并行工作，未提交、未推送、未发布、未部署，也未修改 GitHub issue。
+- 验证 PASS。Server Release build 0 warning/0 error。MCP contract 与端到端回归 59/59。Core RAG generation/ingestion 定向回归 58/58。Server RagManagementEndpointTests 21/21。规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` 复跑退出 0，保留既有 workspace loading warning。`git diff --check` PASS。
+- 当前交付边界仍有限。新工具的 `Scope` 固定为 `copilot-docs`，复用现有 Copilot knowledge service，尚未接入通用 database/stream 参数、#491 的结构化业务元数据过滤与 ANN exact fallback、`get_knowledge_document`/`get_knowledge_chunk`、EvidenceSpan、分析任务、Provider capability snapshot、真实 Agent Host 回读、NativeAOT publish、完整 solution test、真实模型质量、容量、生产和现场验收。
+- 本轮构建和测试命令由 Cordonix 有界执行并已回收进程树。任务专用 `.codex-temp/mcp-rag-*.log` 日志已核对为本轮创建，但删除动作被当前运行环境拒绝，文件仍保留，状态为 `BLOCKED`，未扩大清理范围。下一顺序是先把检索 scope 从 Copilot 专用路径抽象为显式 database/stream/generation 合同，再实现 #491 的 metadata/filter 快照和 `get_knowledge_chunk` 证据回读，最后接 #490 provider profile/capability 审计。
+
+## 2027-01-01（Asia/Shanghai）MCP/RAG generation scope 与证据回读继续实现
+
+- 当前基线保持 `main@360c601a85a35936aa6df22fc006ae404b196203`，普通工作树在本轮开始时只包含上一轮未提交的 MCP/RAG 改动。本轮继续在共享工作树修改，未提交、推送、发布、部署、重启或修改 GitHub issue。
+- Core `RagGenerationSearch` 增加 generation-aware 结果 `RagGenerationSearchResult`，保留旧 `SearchAsync` 入口，并支持按指定 generation revision 建立查询租约。检索命中保留内部 `DocumentId` 和逻辑 `ChunkId`，避免授权过滤把跨内容同名 chunk 误认为同一对象。RAG writer 持久化 `ContentHash`，并提供受控的 chunk document ID 计算入口。
+- `search_knowledge` 现在通过显式 database、stream、generation revision 和 `allowedDocumentIds` 执行同一 generation 的检索，返回 database、stream、generation、profile、documentId、chunkId、contentId 和来源位置。`get_knowledge_chunk` 按 `contentId + chunkId + generation` 回读正文、内容 hash、来源位置和 chunk 顺序，正文属性命名为 `text`，避免与 MCP 外层 content envelope 混淆。旧 `docs_search` 保持不变。
+- 新增回归覆盖同一 generation 的检索、generation revision 固定、授权集合过滤、chunk hash 与正文回读。受影响 Server 回归 90/90 PASS，Core generation/writer/fusion 定向回归 63/63 PASS。新增直接证据回读测试 1/1 PASS。Server test assembly Release build 0 warning/0 error。规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` PASS，仅保留既有 workspace loading warning。`git diff --check` PASS。
+- 当前仍未完成 #491 的结构化业务 metadata map、授权快照和 metadata filter 语义，也未实现 `get_knowledge_document`、EvidenceSpan/ClaimEvidence、多轮分析任务、#490 provider capability snapshot 和外发审计。真实 Agent Host schema discovery、NativeAOT publish、完整 solution test、真实模型质量、容量、生产和现场验收仍未执行。
+- 当前变更仍未提交、推送、发布或部署。变更文件包含 Core RAG generation/writer/fusion、Copilot knowledge store、MCP results/tools、JSON context 和 Server 回归测试，另有本交接文档。上一轮任务专用 `.codex-temp/mcp-rag-*.log` 文件仍按 `BLOCKED` 状态保留。
+- 下一顺序是把 metadata 作为 manifest 与 chunk 的同一 generation 快照字段，加入有界 equality/array filter 和授权快照回读，再实现 document 级证据入口与 EvidenceSpan，最后接入 #490 provider capability/profile 审计。
+
+## 2027-01-01（Asia/Shanghai）MCP/RAG metadata snapshot filter 继续实现
+
+- 当前基线仍为 `main@360c601a85a35936aa6df22fc006ae404b196203`。本轮继续保留共享工作树中的未提交改动，没有提交、推送、发布、部署、重启或修改远端 issue。
+- `SemanticContentManifest` 增加有界字符串 metadata map。预检阶段限制每个清单最多 64 个键，键最多 256 个字符，值最多 4096 个字符，并复制为冻结快照。RAG chunk 文档继承同一 metadata，增量计划将 metadata 变化视为内容更新，generation 重开后仍从快照读取。
+- `RagGenerationSearch` 支持同一 generation 内的 metadata equality filter，命中和 `get_knowledge_chunk` 都回传 metadata。MCP `search_knowledge` 增加 `metadata` 对象输入，过滤与 `allowedDocumentIds` 都在 generation 文档扫描和融合之前生效。`documentId` 继续作为授权集合键，`contentId + chunkId` 只负责证据回读。
+- 新增 Core metadata snapshot filter 回归。Core generation/writer/fusion 定向回归 64/64 PASS。受影响 Server MCP/RAG 回归 90/90 PASS。Server test assembly Release build 0 warning/0 error。规定 format 检查 PASS，仅保留既有 workspace loading warning。`git diff --check` PASS。
+- 当前未完成项仍包括 metadata array/range 语义、独立授权服务或权限快照来源、`get_knowledge_document`、EvidenceSpan/ClaimEvidence、可恢复分析任务、#490 provider capability snapshot 与外发审计、真实 Agent Host schema discovery、NativeAOT publish、完整 solution test、真实模型质量、容量、生产和现场验收。
+- 本轮没有新增常驻服务。上一轮 `.codex-temp/mcp-rag-*.log` 文件仍核对为任务专用且删除被运行环境拒绝，状态保持 `BLOCKED`。下一顺序是补文档级证据入口与 EvidenceSpan，再设计权限快照的真实来源，随后接 #490 provider capability/profile 审计。
+
+## 2027-01-01（Asia/Shanghai）MCP/RAG 文档级回读继续实现
+
+- `get_knowledge_document` typed MCP tool 已加入。它固定 database、stream 和 generation，返回文档 content hash、MIME、大小、metadata，以及有界 chunk 列表。每个 chunk 同时返回内部 `documentId`、逻辑 `chunkId`、正文、section、ordinal、offset 和来源位置。
+- 直接回归新增文档级回读断言，受影响 Server MCP/RAG 回归保持 90/90 PASS，Server Release test build 0 warning/0 error。当前工作树仍未提交、推送、发布或部署。
+- 这一工具提供文档和分块级证据定位，尚未把文本范围升级为 EvidenceSpan，也没有把 metadata filter 解释为外部权限系统的授权证明。后续需要补来源范围快照、EvidenceSpan/ClaimEvidence 和实际权限提供方绑定。

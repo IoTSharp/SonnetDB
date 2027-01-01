@@ -39,6 +39,7 @@ namespace SonnetDB.SemanticContent;
 [JsonSerializable(typeof(IReadOnlyList<SemanticEmbeddingBinding>))]
 [JsonSerializable(typeof(IReadOnlyList<SemanticContentModality>))]
 [JsonSerializable(typeof(IReadOnlyDictionary<string, EmbeddingProfile>))]
+[JsonSerializable(typeof(IReadOnlyDictionary<string, string>))]
 [JsonSerializable(typeof(IReadOnlyList<SemanticContentManifest>))]
 [JsonSerializable(typeof(IReadOnlyList<RagIngestionAction>))]
 internal sealed partial class SemanticContentJsonContext : JsonSerializerContext;

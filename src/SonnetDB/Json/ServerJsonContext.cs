@@ -9,6 +9,7 @@ using SonnetDB.Graphs;
 using SonnetDB.Mcp;
 using SonnetDB.Modbus;
 using SonnetDB.Model;
+using SonnetDB.SemanticContent;
 using SonnetDB.SemanticSearch;
 
 namespace SonnetDB.Json;
@@ -411,6 +412,13 @@ namespace SonnetDB.Json;
 [JsonSerializable(typeof(McpExecuteSqlResult))]
 [JsonSerializable(typeof(McpDocsSearchHit))]
 [JsonSerializable(typeof(McpDocsSearchResult))]
+[JsonSerializable(typeof(McpKnowledgeSearchHit))]
+[JsonSerializable(typeof(McpKnowledgeSearchResult))]
+[JsonSerializable(typeof(McpKnowledgeChunkResult))]
+[JsonSerializable(typeof(McpKnowledgeDocumentChunk))]
+[JsonSerializable(typeof(McpKnowledgeDocumentResult))]
+[JsonSerializable(typeof(IReadOnlyDictionary<string, string>))]
+[JsonSerializable(typeof(SemanticContentSourceLocation))]
 [JsonSerializable(typeof(McpSkillSearchHit))]
 [JsonSerializable(typeof(McpSkillSearchResult))]
 [JsonSerializable(typeof(McpSkillLoadResult))]

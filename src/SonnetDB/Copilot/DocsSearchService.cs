@@ -1,3 +1,4 @@
+using SonnetDB.SemanticContent;
 using SonnetDB.Sql.Ast;
 using SonnetDB.Sql.Execution;
 
@@ -12,7 +13,17 @@ internal sealed record DocsSearchResult(
     string Section,
     string Content,
     double Score,
-    long Time);
+    long Time)
+{
+    public string? DocumentId { get; init; }
+    public string? ChunkId { get; init; }
+    public string? ContentId { get; init; }
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+    public string? ProfileId { get; init; }
+    public string? GenerationId { get; init; }
+    public long? GenerationRevision { get; init; }
+    public SemanticContentSourceLocation? SourceLocation { get; init; }
+}
 
 /// <summary>
 /// 封装 docs knowledge 库的 embedding 检索。

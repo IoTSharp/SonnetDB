@@ -446,6 +446,299 @@ internal sealed partial class SonnetDbMcpTools
     }
 
     /// <summary>
+    /// 在显式 database、stream 和 generation 范围内执行有界 RAG 检索，并返回可回读的 chunk 身份。
+    /// </summary>
+    [Description("检索指定 RAG stream 中与问题相关的有界片段，可传入 generation revision 和已授权 Document ID 集合。")]
+    [McpServerTool(
+        Name = "search_knowledge",
+        Title = "Search Knowledge",
+        ReadOnly = true,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true,
+        OutputSchemaType = typeof(McpKnowledgeSearchResult))]
+    public static async Task<CallToolResult> SearchKnowledgeAsync(
+        [Description("检索问题。")]
+        string query,
+        SonnetDbMcpContextAccessor contextAccessor,
+        CopilotRagKnowledgeStore ragStore,
+        CancellationToken cancellationToken,
+        [Description("建议返回命中数为 1..50；省略或不大于 0 时为 5，大于 50 时按 50 处理。")]
+        int? k = null,
+        [Description("可选 database 名称，必须与当前 MCP endpoint 绑定的数据库一致。")]
+        string? database = null,
+        [Description("可选 RAG stream，省略时使用当前配置的默认 stream。")]
+        string? stream = null,
+        [Description("可选 generation revision，省略时读取 active generation。")]
+        long? generationRevision = null,
+        [Description("可选已授权 RAG Document ID 集合。传入后只返回集合内的分块。")]
+        string[]? allowedDocumentIds = null,
+        [Description("可选 metadata equality filter。所有键值必须在同一 generation 快照中完全匹配。")]
+        Dictionary<string, string>? metadata = null)
+    {
+        try
+        {
+            SonnetDbMcpResults.ValidateRequiredText(query, nameof(query));
+            string databaseName = contextAccessor.GetDatabaseName();
+            ValidateKnowledgeDatabase(database, databaseName);
+            string targetStream = NormalizeKnowledgeStream(stream, ragStore.DefaultStream);
+            IReadOnlySet<string>? allowed = NormalizeKnowledgeDocumentIds(allowedDocumentIds);
+            IReadOnlyDictionary<string, string>? metadataFilter = NormalizeKnowledgeMetadata(metadata);
+            var requested = NormalizeSearchLimit(k);
+            RagKnowledgeSearchResult result = await ragStore.SearchKnowledgeAsync(
+                databaseName,
+                contextAccessor.GetDatabase(),
+                targetStream,
+                query,
+                requested,
+                generationRevision,
+                allowed,
+                metadataFilter,
+                cancellationToken).ConfigureAwait(false);
+            var payload = new McpKnowledgeSearchResult(
+                Scope: string.Equals(targetStream, ragStore.DefaultStream, StringComparison.Ordinal)
+                    ? "copilot-docs"
+                    : "rag",
+                Database: result.Database,
+                Stream: result.Stream,
+                Query: query,
+                Requested: requested,
+                GenerationId: result.GenerationId,
+                GenerationRevision: result.GenerationRevision,
+                ProfileId: result.ProfileId,
+                Hits: result.Hits.Select(static h => new McpKnowledgeSearchHit(
+                    h.DocumentId,
+                    h.ChunkId,
+                    h.ContentId,
+                    h.Source,
+                    h.Title,
+                    h.Section,
+                    h.Content,
+                    h.Score,
+                    h.Time,
+                    h.SourceLocation)
+                {
+                    Metadata = h.Metadata,
+                }).ToArray());
+
+            return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpKnowledgeSearchResult);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.RequestCancelled,
+                "search_knowledge 已取消。",
+                retryable: true);
+        }
+        catch (ArgumentException ex)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.ProviderUnavailable,
+                "search_knowledge 的 embedding provider 当前不可用。",
+                retryable: true);
+        }
+        catch (Exception)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.OperationFailed, "search_knowledge 执行失败。");
+        }
+    }
+
+    /// <summary>
+    /// 在同一 database、stream 和 generation 租约内回读一个已检索的知识分块。
+    /// </summary>
+    [Description("按 content ID 和 chunk ID 回读同一 RAG generation 中的正文、hash、来源位置和 generation 身份。")]
+    [McpServerTool(
+        Name = "get_knowledge_chunk",
+        Title = "Get Knowledge Chunk",
+        ReadOnly = true,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true,
+        OutputSchemaType = typeof(McpKnowledgeChunkResult))]
+    public static async Task<CallToolResult> GetKnowledgeChunkAsync(
+        [Description("知识内容的稳定 content ID。")]
+        string contentId,
+        [Description("内容内的稳定 chunk ID。")]
+        string chunkId,
+        SonnetDbMcpContextAccessor contextAccessor,
+        CopilotRagKnowledgeStore ragStore,
+        CancellationToken cancellationToken,
+        [Description("可选 database 名称，必须与当前 MCP endpoint 绑定的数据库一致。")]
+        string? database = null,
+        [Description("可选 RAG stream，省略时使用当前配置的默认 stream。")]
+        string? stream = null,
+        [Description("可选 generation revision，省略时读取 active generation。")]
+        long? generationRevision = null)
+    {
+        try
+        {
+            SonnetDbMcpResults.ValidateRequiredText(contentId, nameof(contentId));
+            SonnetDbMcpResults.ValidateRequiredText(chunkId, nameof(chunkId));
+            string databaseName = contextAccessor.GetDatabaseName();
+            ValidateKnowledgeDatabase(database, databaseName);
+            string targetStream = NormalizeKnowledgeStream(stream, ragStore.DefaultStream);
+            RagKnowledgeChunkResult? chunk = await ragStore.GetKnowledgeChunkAsync(
+                databaseName,
+                contextAccessor.GetDatabase(),
+                targetStream,
+                contentId,
+                chunkId,
+                generationRevision,
+                cancellationToken).ConfigureAwait(false);
+            if (chunk is null)
+            {
+                return SonnetDbMcpResults.Error(
+                    SonnetDbMcpErrorCodes.KnowledgeChunkNotFound,
+                    $"未找到 contentId '{contentId}' 与 chunkId '{chunkId}' 对应的知识分块。");
+            }
+
+            var payload = new McpKnowledgeChunkResult(
+                chunk.Database,
+                chunk.Stream,
+                chunk.GenerationId,
+                chunk.GenerationRevision,
+                chunk.ProfileId,
+                chunk.ContentId,
+                chunk.ChunkId,
+                chunk.ContentHash,
+                chunk.Metadata,
+                chunk.Text,
+                chunk.Source,
+                chunk.Section,
+                chunk.Ordinal,
+                chunk.StartOffset,
+                chunk.SourceLocation);
+            return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpKnowledgeChunkResult);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.RequestCancelled,
+                "get_knowledge_chunk 已取消。",
+                retryable: true);
+        }
+        catch (ArgumentException ex)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.ProviderUnavailable,
+                "get_knowledge_chunk 的 RAG generation 当前不可用。",
+                retryable: true);
+        }
+        catch (Exception)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.OperationFailed, "get_knowledge_chunk 执行失败。");
+        }
+    }
+
+    /// <summary>
+    /// 在同一 database、stream 和 generation 租约内回读一个知识文档及其有界 chunk 列表。
+    /// </summary>
+    [Description("按 content ID 回读同一 RAG generation 的文档 hash、metadata、来源和有界 chunk 列表。")]
+    [McpServerTool(
+        Name = "get_knowledge_document",
+        Title = "Get Knowledge Document",
+        ReadOnly = true,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true,
+        OutputSchemaType = typeof(McpKnowledgeDocumentResult))]
+    public static async Task<CallToolResult> GetKnowledgeDocumentAsync(
+        [Description("知识内容的稳定 content ID。")]
+        string contentId,
+        SonnetDbMcpContextAccessor contextAccessor,
+        CopilotRagKnowledgeStore ragStore,
+        CancellationToken cancellationToken,
+        [Description("可选 database 名称，必须与当前 MCP endpoint 绑定的数据库一致。")]
+        string? database = null,
+        [Description("可选 RAG stream，省略时使用当前配置的默认 stream。")]
+        string? stream = null,
+        [Description("可选 generation revision，省略时读取 active generation。")]
+        long? generationRevision = null,
+        [Description("最多回读的 chunk 数量，范围 1..100，省略时为 100。")]
+        int? maxChunks = null)
+    {
+        try
+        {
+            SonnetDbMcpResults.ValidateRequiredText(contentId, nameof(contentId));
+            string databaseName = contextAccessor.GetDatabaseName();
+            ValidateKnowledgeDatabase(database, databaseName);
+            string targetStream = NormalizeKnowledgeStream(stream, ragStore.DefaultStream);
+            int requestedChunks = maxChunks ?? 100;
+            if (requestedChunks is < 1 or > 100)
+                throw new ArgumentOutOfRangeException(nameof(maxChunks));
+            RagKnowledgeDocumentResult? document = await ragStore.GetKnowledgeDocumentAsync(
+                databaseName,
+                contextAccessor.GetDatabase(),
+                targetStream,
+                contentId,
+                generationRevision,
+                requestedChunks,
+                cancellationToken).ConfigureAwait(false);
+            if (document is null)
+            {
+                return SonnetDbMcpResults.Error(
+                    SonnetDbMcpErrorCodes.KnowledgeDocumentNotFound,
+                    $"未找到 contentId '{contentId}' 对应的知识文档。");
+            }
+
+            var payload = new McpKnowledgeDocumentResult(
+                document.Database,
+                document.Stream,
+                document.GenerationId,
+                document.GenerationRevision,
+                document.ProfileId,
+                document.ContentId,
+                document.ContentHash,
+                document.Source,
+                document.MimeType,
+                document.SizeBytes,
+                document.Metadata,
+                document.Chunks.Select(static chunk => new McpKnowledgeDocumentChunk(
+                    chunk.DocumentId,
+                    chunk.ChunkId,
+                    chunk.Text,
+                    chunk.Section,
+                    chunk.Ordinal,
+                    chunk.StartOffset,
+                    chunk.SourceLocation)).ToArray());
+            return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpKnowledgeDocumentResult);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.RequestCancelled,
+                "get_knowledge_document 已取消。",
+                retryable: true);
+        }
+        catch (ArgumentException ex)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            return SonnetDbMcpResults.Error(
+                SonnetDbMcpErrorCodes.ProviderUnavailable,
+                "get_knowledge_document 的 RAG generation 当前不可用。",
+                retryable: true);
+        }
+        catch (Exception)
+        {
+            return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.OperationFailed, "get_knowledge_document 执行失败。");
+        }
+    }
+
+    /// <summary>
     /// 在 Copilot 技能库 <c>__copilot__.skills</c> 上做向量召回（PR #65）。
     /// 返回 top-K 技能的元数据（不含完整 body），由调用方决定是否进一步 <c>skill_load</c>。
     /// </summary>
@@ -554,6 +847,65 @@ internal sealed partial class SonnetDbMcpTools
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.OperationFailed, "skill_load 执行失败。");
         }
+    }
+
+    private static void ValidateKnowledgeDatabase(string? requested, string current)
+    {
+        if (!string.IsNullOrWhiteSpace(requested)
+            && !string.Equals(requested, current, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("database 必须与当前 MCP endpoint 绑定的数据库一致。", nameof(requested));
+        }
+    }
+
+    private static string NormalizeKnowledgeStream(string? requested, string defaultStream)
+    {
+        string stream = string.IsNullOrWhiteSpace(requested) ? defaultStream : requested.Trim();
+        SonnetDbMcpResults.ValidateRequiredText(stream, nameof(requested));
+        if (stream.Length > 256)
+            throw new ArgumentOutOfRangeException(nameof(requested), "stream 不能超过 256 个字符。");
+        return stream;
+    }
+
+    private static IReadOnlySet<string>? NormalizeKnowledgeDocumentIds(string[]? requested)
+    {
+        if (requested is null || requested.Length == 0)
+            return null;
+        if (requested.Length > 10_000)
+            throw new ArgumentOutOfRangeException(nameof(requested), "allowedDocumentIds 不能超过 10000 项。");
+
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string documentId in requested)
+        {
+            SonnetDbMcpResults.ValidateRequiredText(documentId, nameof(requested));
+            if (documentId.Length > 4096 || !result.Add(documentId))
+                throw new ArgumentException("allowedDocumentIds 必须唯一且每项不超过 4096 个字符。", nameof(requested));
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyDictionary<string, string>? NormalizeKnowledgeMetadata(
+        Dictionary<string, string>? requested)
+    {
+        if (requested is null || requested.Count == 0)
+            return null;
+        if (requested.Count > 64)
+            throw new ArgumentOutOfRangeException(nameof(requested), "metadata 不能超过 64 项。");
+
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in requested)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 256
+                || pair.Value is null || pair.Value.Length > 4096
+                || !result.TryAdd(pair.Key, pair.Value))
+            {
+                throw new ArgumentException(
+                    "metadata 的键必须非空且不超过 256 个字符，值不能超过 4096 个字符且键必须唯一。",
+                    nameof(requested));
+            }
+        }
+        return result;
     }
 
     internal static int NormalizeSearchLimit(int? requested)

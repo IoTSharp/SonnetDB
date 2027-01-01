@@ -3,6 +3,7 @@ using System.Text.Json.Serialization.Metadata;
 using ModelContextProtocol.Protocol;
 using SonnetDB.Contracts;
 using SonnetDB.Json;
+using SonnetDB.SemanticContent;
 using SonnetDB.Sql.Ast;
 using SonnetDB.Sql.Execution;
 
@@ -27,6 +28,8 @@ internal static class SonnetDbMcpErrorCodes
     public const string MeasurementNotFound = "measurement_not_found";
     public const string SkillNotFound = "skill_not_found";
     public const string ProviderUnavailable = "provider_unavailable";
+    public const string KnowledgeChunkNotFound = "knowledge_chunk_not_found";
+    public const string KnowledgeDocumentNotFound = "knowledge_document_not_found";
     public const string RequestCancelled = "request_cancelled";
     public const string OperationFailed = "operation_failed";
 }
@@ -116,6 +119,88 @@ internal sealed record McpDocsSearchResult(
     string Query,
     int Requested,
     IReadOnlyList<McpDocsSearchHit> Hits) : McpContractResult;
+
+/// <summary>
+/// MCP tool <c>search_knowledge</c> 的单条知识命中。
+/// </summary>
+internal sealed record McpKnowledgeSearchHit(
+    string? DocumentId,
+    string? ChunkId,
+    string? ContentId,
+    string Source,
+    string Title,
+    string Section,
+    string Content,
+    double Score,
+    long ObservedAtUnixMilliseconds,
+    SemanticContentSourceLocation? SourceLocation)
+{
+    /// <summary>命中分块的稳定 metadata 快照。</summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+}
+
+/// <summary>
+/// MCP tool <c>search_knowledge</c> 的带 generation 身份的知识检索结果。
+/// </summary>
+internal sealed record McpKnowledgeSearchResult(
+    string Scope,
+    string Database,
+    string Stream,
+    string Query,
+    int Requested,
+    string? GenerationId,
+    long? GenerationRevision,
+    string? ProfileId,
+    IReadOnlyList<McpKnowledgeSearchHit> Hits) : McpContractResult;
+
+/// <summary>
+/// MCP tool <c>get_knowledge_chunk</c> 的同 generation 证据回读结果。
+/// </summary>
+internal sealed record McpKnowledgeChunkResult(
+    string Database,
+    string Stream,
+    string GenerationId,
+    long GenerationRevision,
+    string ProfileId,
+    string ContentId,
+    string ChunkId,
+    string ContentHash,
+    IReadOnlyDictionary<string, string> Metadata,
+    string Text,
+    string? Source,
+    string? Section,
+    int Ordinal,
+    long? StartOffset,
+    SemanticContentSourceLocation? SourceLocation) : McpContractResult;
+
+/// <summary>
+/// MCP tool <c>get_knowledge_document</c> 的单条分块引用。
+/// </summary>
+internal sealed record McpKnowledgeDocumentChunk(
+    string DocumentId,
+    string ChunkId,
+    string Text,
+    string? Section,
+    int Ordinal,
+    long? StartOffset,
+    SemanticContentSourceLocation? SourceLocation);
+
+/// <summary>
+/// MCP tool <c>get_knowledge_document</c> 的文档快照回读结果。
+/// </summary>
+internal sealed record McpKnowledgeDocumentResult(
+    string Database,
+    string Stream,
+    string GenerationId,
+    long GenerationRevision,
+    string ProfileId,
+    string ContentId,
+    string ContentHash,
+    string? Source,
+    string MimeType,
+    long SizeBytes,
+    IReadOnlyDictionary<string, string> Metadata,
+    IReadOnlyList<McpKnowledgeDocumentChunk> Chunks) : McpContractResult;
 
 /// <summary>
 /// MCP tool <c>skill_search</c> 的单条命中（PR #65）。

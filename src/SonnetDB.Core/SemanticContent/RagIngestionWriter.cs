@@ -293,6 +293,8 @@ public sealed partial class RagIngestionWriter
                 {
                     ContentId = manifest.Id,
                     ChunkId = chunk.Id,
+                    ContentHash = chunk.ContentHash,
+                    Metadata = manifest.Metadata,
                     ProfileId = _profile.Id,
                     Text = chunk.Text,
                     Source = manifest.Source,
@@ -442,8 +444,11 @@ public sealed partial class RagIngestionWriter
     private KvKeyspace Jobs => _database.Keyspaces.Open(JobsKeyspaceName);
     private string JobKey => Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(_stream)));
     private static string ResourceName(RagIngestionWriterCheckpoint checkpoint) => "rag_" + checkpoint.GenerationId;
-    private static string ChunkDocumentId(string contentId, string chunkId)
+    internal static string GetChunkDocumentId(string contentId, string chunkId)
         => Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(FormattableString.Invariant($"{contentId.Length}:{contentId}{chunkId}"))));
+
+    private static string ChunkDocumentId(string contentId, string chunkId)
+        => GetChunkDocumentId(contentId, chunkId);
 
     private static void ValidateUtf8(string? text)
     {

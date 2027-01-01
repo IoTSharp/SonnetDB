@@ -98,11 +98,14 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
         [
             "describe_measurement",
             "docs_search",
+            "get_knowledge_chunk",
+            "get_knowledge_document",
             "explain_sql",
             "list_databases",
             "list_measurements",
             "query_sql",
             "sample_rows",
+            "search_knowledge",
             "skill_load",
             "skill_search",
         ];
@@ -144,6 +147,20 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
             ]);
         AssertToolSchema(tools["docs_search"], ["query", "k"], ["query"],
             ["contractVersion", "query", "requested", "hits"]);
+        AssertToolSchema(tools["search_knowledge"],
+            ["query", "k", "database", "stream", "generationRevision", "allowedDocumentIds", "metadata"],
+            ["query"],
+            ["contractVersion", "scope", "database", "stream", "query", "requested", "generationId", "generationRevision", "profileId", "hits"]);
+        AssertToolSchema(tools["get_knowledge_chunk"],
+            ["contentId", "chunkId", "database", "stream", "generationRevision"],
+            ["contentId", "chunkId"],
+            ["contractVersion", "database", "stream", "generationId", "generationRevision", "profileId",
+                "contentId", "chunkId", "contentHash", "metadata", "text", "source", "section", "ordinal"]);
+        AssertToolSchema(tools["get_knowledge_document"],
+            ["contentId", "database", "stream", "generationRevision", "maxChunks"],
+            ["contentId"],
+            ["contractVersion", "database", "stream", "generationId", "generationRevision", "profileId",
+                "contentId", "contentHash", "source", "mimeType", "sizeBytes", "metadata", "chunks"]);
         AssertToolSchema(tools["skill_search"], ["query", "k"], ["query"],
             ["contractVersion", "query", "requested", "hits"]);
         AssertToolSchema(tools["skill_load"], ["name"], ["name"],
@@ -559,10 +576,11 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
         "maxRows" or "n" or "k" or "requestedRows" or "returnedRows" or "requested"
             or "matchedSeriesCount" or "estimatedSegmentCount" or "estimatedBlockCount"
             or "estimatedScannedRows" or "estimatedMemTableRows" or "estimatedSegmentRows"
-            or "tagFilterCount" => "integer",
+            or "tagFilterCount" or "generationRevision" or "ordinal" or "maxChunks" or "sizeBytes" => "integer",
         "truncated" or "hasTimeFilter" => "boolean",
+        "metadata" => "object",
         "databases" or "measurements" or "columns" or "rows" or "hits" or "triggers"
-            or "requiresTools" => "array",
+            or "requiresTools" or "allowedDocumentIds" or "chunks" => "array",
         _ => "string",
     };
 

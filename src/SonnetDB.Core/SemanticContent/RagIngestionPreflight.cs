@@ -81,6 +81,9 @@ internal static class RagIngestionPreflight
             ?? throw new ArgumentException($"{path}.Segments 不能为 null。", parameterName);
         IReadOnlyList<SemanticEmbeddingBinding> embeddingSource = manifest.Embeddings
             ?? throw new ArgumentException($"{path}.Embeddings 不能为 null。", parameterName);
+        IReadOnlyDictionary<string, string> metadata = manifest.Metadata
+            ?? throw new ArgumentException($"{path}.Metadata 不能为 null。", parameterName);
+        Dictionary<string, string> frozenMetadata = FreezeMetadata(metadata, path + ".Metadata", parameterName);
 
         int chunkCount = chunkSource.Count;
         cancellationToken.ThrowIfCancellationRequested();
@@ -133,6 +136,7 @@ internal static class RagIngestionPreflight
             Chunks = chunks,
             Segments = segments,
             Embeddings = embeddings,
+            Metadata = frozenMetadata,
         };
         cancellationToken.ThrowIfCancellationRequested();
         SemanticContentValidator.ValidateOrThrow(
@@ -140,6 +144,29 @@ internal static class RagIngestionPreflight
             profiles: null,
             cancellationToken: cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+        return frozen;
+    }
+
+    private static Dictionary<string, string> FreezeMetadata(
+        IReadOnlyDictionary<string, string> metadata,
+        string path,
+        string parameterName)
+    {
+        if (metadata.Count > 64)
+            throw new InvalidOperationException($"{path} 条目数超过预算 64。");
+
+        var frozen = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in metadata)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 256
+                || pair.Value is null || pair.Value.Length > 4096
+                || !frozen.TryAdd(pair.Key, pair.Value))
+            {
+                throw new ArgumentException(
+                    $"{path} 的键必须非空且不超过 256 个字符，值不能超过 4096 个字符且键必须唯一。",
+                    parameterName);
+            }
+        }
         return frozen;
     }
 

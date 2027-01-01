@@ -9,6 +9,10 @@ namespace SonnetDB.SemanticContent;
 
 /// <summary>在同一持久 RAG generation 租约内执行有界精确向量、全文融合与可选重排。</summary>
 /// <remarks>适用于预算内的嵌入式语料；不调用模型、不使用无预算的 ANN 或全量 SQL 物化路径。</remarks>
+public sealed record RagGenerationSearchResult(
+    DatabaseGeneration Generation,
+    IReadOnlyList<SemanticSearchHit> Hits);
+
 public sealed class RagGenerationSearch
 {
     private readonly Tsdb _database;
@@ -50,6 +54,27 @@ public sealed class RagGenerationSearch
         ISemanticSearchReranker? reranker = null, IReadOnlySet<string>? allowedDocumentIds = null,
         CancellationToken cancellationToken = default)
     {
+        RagGenerationSearchResult result = await SearchWithGenerationAsync(
+            query, embedding, options, reranker, allowedDocumentIds, cancellationToken).ConfigureAwait(false);
+        return result.Hits;
+    }
+
+    /// <summary>在固定 generation 租约内执行检索，并返回 generation 身份和命中集合。</summary>
+    /// <param name="query">非空查询文本。</param>
+    /// <param name="embedding">属于构造时 profile 的查询向量。</param>
+    /// <param name="options">候选、扫描、posting、字符与时间预算。</param>
+    /// <param name="reranker">可选重排扩展。</param>
+    /// <param name="allowedDocumentIds">可选的已授权分块 Document ID 集。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <param name="generationRevision">为空时使用 active generation，否则固定指定 revision。</param>
+    /// <param name="metadataFilter">可选的稳定字符串 metadata equality filter。</param>
+    /// <returns>同一 generation 身份和授权命中。</returns>
+    public async ValueTask<RagGenerationSearchResult> SearchWithGenerationAsync(
+        string query, ReadOnlyMemory<float> embedding, SemanticSearchFusionOptions? options = null,
+        ISemanticSearchReranker? reranker = null, IReadOnlySet<string>? allowedDocumentIds = null,
+        CancellationToken cancellationToken = default, long? generationRevision = null,
+        IReadOnlyDictionary<string, string>? metadataFilter = null)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(query.Length, 8192);
         options ??= new();
@@ -62,7 +87,9 @@ public sealed class RagGenerationSearch
         token.ThrowIfCancellationRequested();
         float[] vector = embedding.ToArray();
         ValidateVector(vector, nameof(embedding));
-        using DatabaseGenerationQueryLease lease = _database.Generations.AcquireActive(_stream);
+        using DatabaseGenerationQueryLease lease = generationRevision is { } revision
+            ? _database.Generations.Acquire(_stream, revision)
+            : _database.Generations.AcquireActive(_stream);
         ValidatePublishedProfile(lease, options, token);
         token.ThrowIfCancellationRequested();
         string name = lease.GetRequiredResource(RagIngestionWriter.ChunksResourceRole, DatabaseGenerationResourceKind.DocumentCollection).Name;
@@ -109,6 +136,8 @@ public sealed class RagGenerationSearch
             ValidateVector(document.Embedding, "storedEmbedding");
             if (string.IsNullOrWhiteSpace(document.ContentId) || string.IsNullOrWhiteSpace(document.ChunkId) || document.Text is null)
                 throw new InvalidDataException("RAG 分块身份或正文无效。");
+            if (metadataFilter is not null && !MetadataMatches(metadataFilter, document.Metadata))
+                continue;
             textCharacters += document.Text.Length + (long)document.ContentId.Length + row.Id.Length
                 + (document.Source?.Length ?? 0) + (document.Section?.Length ?? 0) + (document.SourceLocation?.Part?.Length ?? 0);
             if (textCharacters > options.MaxTextCharacters)
@@ -120,6 +149,8 @@ public sealed class RagGenerationSearch
                 -distance, document.Source, document.Section)
             {
                 SourceLocation = document.SourceLocation,
+                ChunkId = document.ChunkId,
+                Metadata = document.Metadata,
             };
             candidates.Add(row.Id, candidate);
             parents?.Add(candidate, document);
@@ -136,7 +167,27 @@ public sealed class RagGenerationSearch
         SemanticSearchCandidate[] textHits = lexical.Hits.Select(hit => candidates[hit.DocumentId] with { Score = hit.Score }).ToArray();
         var hits = await SemanticSearchFusion.FuseAsync(query, [new(vectorHits), new(textHits)], options, reranker, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return parents?.Expand(hits, options, token) ?? hits;
+        IReadOnlyList<SemanticSearchHit> expanded = parents?.Expand(hits, options, token) ?? hits;
+        return new RagGenerationSearchResult(lease.Generation, expanded);
+    }
+
+    private static bool MetadataMatches(
+        IReadOnlyDictionary<string, string> filter,
+        IReadOnlyDictionary<string, string> metadata)
+    {
+        if (filter.Count > 64)
+            throw new ArgumentOutOfRangeException(nameof(filter), "metadataFilter 不能超过 64 项。");
+        foreach (var pair in filter)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 256 || pair.Value is null || pair.Value.Length > 4096)
+                throw new ArgumentException("metadataFilter 的键和值超出预算。", nameof(filter));
+            if (!metadata.TryGetValue(pair.Key, out string? actual)
+                || !string.Equals(actual, pair.Value, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void ValidateVector(float[] values, string name)

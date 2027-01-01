@@ -655,6 +655,10 @@ public sealed record SemanticContentManifest
     /// <summary>默认 embedding profile 标识。</summary>
     public string? EmbeddingProfileId { get; init; }
 
+    /// <summary>用于业务范围过滤的稳定字符串 metadata 快照。</summary>
+    public IReadOnlyDictionary<string, string> Metadata { get; init; }
+        = new Dictionary<string, string>(StringComparer.Ordinal);
+
     /// <summary>生成正文快照的解析器身份。</summary>
     public string? ParserId { get; init; }
 

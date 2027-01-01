@@ -15,6 +15,54 @@ using SonnetDB.SemanticSearch;
 
 namespace SonnetDB.Copilot;
 
+internal sealed record RagKnowledgeSearchResult(
+    string Database,
+    string Stream,
+    string GenerationId,
+    long GenerationRevision,
+    string ProfileId,
+    IReadOnlyList<DocsSearchResult> Hits);
+
+internal sealed record RagKnowledgeChunkResult(
+    string Database,
+    string Stream,
+    string GenerationId,
+    long GenerationRevision,
+    string ProfileId,
+    string ContentId,
+    string ChunkId,
+    string ContentHash,
+    IReadOnlyDictionary<string, string> Metadata,
+    string Text,
+    string? Source,
+    string? Section,
+    int Ordinal,
+    long? StartOffset,
+    SemanticContentSourceLocation? SourceLocation);
+
+internal sealed record RagKnowledgeDocumentChunk(
+    string DocumentId,
+    string ChunkId,
+    string Text,
+    string? Section,
+    int Ordinal,
+    long? StartOffset,
+    SemanticContentSourceLocation? SourceLocation);
+
+internal sealed record RagKnowledgeDocumentResult(
+    string Database,
+    string Stream,
+    string GenerationId,
+    long GenerationRevision,
+    string ProfileId,
+    string ContentId,
+    string ContentHash,
+    string? Source,
+    string MimeType,
+    long SizeBytes,
+    IReadOnlyDictionary<string, string> Metadata,
+    IReadOnlyList<RagKnowledgeDocumentChunk> Chunks);
+
 /// <summary>显式启用的 RAG 知识库；旧 measurement 保持可回滚，失败不暴露 staging。</summary>
 internal sealed class CopilotRagKnowledgeStore(
     TsdbRegistry registry, DocsSourceScanner scanner, IEmbeddingProvider provider, IOptions<ServerOptions> options)
@@ -34,6 +82,242 @@ internal sealed class CopilotRagKnowledgeStore(
         "rag" => true,
         _ => throw new InvalidOperationException("Copilot Docs.StorageMode 必须为 legacy 或 rag。"),
     };
+
+    internal string DefaultStream => _docs.RagStream;
+
+    internal async Task<RagKnowledgeSearchResult> SearchKnowledgeAsync(
+        string databaseName,
+        Tsdb database,
+        string stream,
+        string query,
+        int k,
+        long? generationRevision,
+        IReadOnlySet<string>? allowedDocumentIds,
+        IReadOnlyDictionary<string, string>? metadataFilter,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentNullException.ThrowIfNull(database);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stream);
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        if (query.Length > 8192 || k is < 1 or > 50)
+            throw new ArgumentOutOfRangeException(nameof(k));
+        if (generationRevision is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(generationRevision));
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(1));
+        CancellationToken token = deadline.Token;
+        EmbeddingProfile profile = ValidateProfile();
+        float[] vector = await EmbedAsync(database, profile, query, token).ConfigureAwait(false);
+        int candidateLimit = Math.Max(k, 32);
+        var search = new RagGenerationSearch(database, stream, profile);
+        RagGenerationSearchResult result = await search.SearchWithGenerationAsync(
+            query,
+            vector,
+            new SemanticSearchFusionOptions
+            {
+                TopK = k,
+                MaxCandidatesPerSource = candidateLimit,
+                MaxTotalCandidates = checked(candidateLimit * 2),
+                MaxRerankCandidates = candidateLimit,
+                MaxDuration = TimeSpan.FromMinutes(1),
+            },
+            allowedDocumentIds: allowedDocumentIds,
+            cancellationToken: token,
+            generationRevision: generationRevision,
+            metadataFilter: metadataFilter).ConfigureAwait(false);
+
+        long observedAt = result.Generation.PublishedAtUtc.ToUnixTimeMilliseconds();
+        var hits = result.Hits.Select(hit => new DocsSearchResult(
+            hit.Source ?? string.Empty,
+            hit.Section ?? string.Empty,
+            hit.Section ?? string.Empty,
+            hit.Text,
+            hit.Score,
+            observedAt)
+        {
+            DocumentId = hit.Id,
+            ChunkId = hit.ChunkId,
+            ContentId = hit.ContentId,
+            Metadata = hit.Metadata,
+            ProfileId = profile.Id,
+            GenerationId = result.Generation.GenerationId,
+            GenerationRevision = result.Generation.Revision,
+            SourceLocation = hit.SourceLocation,
+        }).ToArray();
+
+        return new RagKnowledgeSearchResult(
+            databaseName,
+            stream,
+            result.Generation.GenerationId,
+            result.Generation.Revision,
+            profile.Id,
+            hits);
+    }
+
+    internal async Task<RagKnowledgeChunkResult?> GetKnowledgeChunkAsync(
+        string databaseName,
+        Tsdb database,
+        string stream,
+        string contentId,
+        string chunkId,
+        long? generationRevision,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentNullException.ThrowIfNull(database);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stream);
+        ArgumentException.ThrowIfNullOrWhiteSpace(contentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(chunkId);
+        if (contentId.Length > 4096 || chunkId.Length > 4096)
+            throw new ArgumentOutOfRangeException(nameof(contentId));
+        if (generationRevision is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(generationRevision));
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(1));
+        CancellationToken token = deadline.Token;
+        EmbeddingProfile profile = ValidateProfile();
+        using DatabaseGenerationQueryLease lease = generationRevision is { } revision
+            ? database.Generations.Acquire(stream, revision)
+            : database.Generations.AcquireActive(stream);
+        using JsonDocument checkpoint = ReadCheckpoint(database, lease, token);
+        var publishedProfile = checkpoint.RootElement.GetProperty("profile")
+            .Deserialize(RagIngestionWriterJsonContext.Default.EmbeddingProfile);
+        if (publishedProfile is null || JsonSerializer.Serialize(
+                publishedProfile,
+                RagIngestionWriterJsonContext.Default.EmbeddingProfile)
+            != JsonSerializer.Serialize(profile, RagIngestionWriterJsonContext.Default.EmbeddingProfile))
+            throw new InvalidOperationException("查询 profile 与已发布 profile 不完全一致。");
+
+        string collectionName = lease.GetRequiredResource(
+            RagIngestionWriter.ChunksResourceRole,
+            DatabaseGenerationResourceKind.DocumentCollection).Name;
+        var collection = database.Documents.Open(collectionName);
+        string documentId = RagIngestionWriter.GetChunkDocumentId(contentId, chunkId);
+        var row = collection.Get(documentId);
+        if (row is null)
+            return null;
+        RagIngestionChunkDocument document = JsonSerializer.Deserialize(
+            row.Json,
+            RagIngestionWriterJsonContext.Default.RagIngestionChunkDocument)
+            ?? throw new InvalidDataException("RAG 分块文档无效。");
+        if (document.ContentId != contentId || document.ChunkId != chunkId || document.ProfileId != profile.Id)
+            throw new InvalidDataException("RAG 分块身份或 profile 不一致。");
+
+        RagIngestionSnapshot snapshot = checkpoint.RootElement.GetProperty("snapshot")
+            .Deserialize(SemanticContentJsonContext.Default.RagIngestionSnapshot)
+            ?? throw new InvalidDataException("RAG generation 快照无效。");
+        SemanticContentManifest manifest = snapshot.Manifests.SingleOrDefault(item => item.Id == contentId)
+            ?? throw new InvalidDataException("RAG 分块所属内容清单缺失。");
+        SemanticContentChunk chunk = manifest.Chunks.SingleOrDefault(item => item.Id == chunkId)
+            ?? throw new InvalidDataException("RAG 分块在内容清单中缺失。");
+
+        return new RagKnowledgeChunkResult(
+            databaseName,
+            stream,
+            lease.Generation.GenerationId,
+            lease.Generation.Revision,
+            profile.Id,
+            contentId,
+            chunkId,
+            manifest.ContentHash,
+            document.Metadata,
+            document.Text,
+            document.Source,
+            document.Section,
+            document.Ordinal,
+            document.StartOffset,
+            document.SourceLocation);
+    }
+
+    internal async Task<RagKnowledgeDocumentResult?> GetKnowledgeDocumentAsync(
+        string databaseName,
+        Tsdb database,
+        string stream,
+        string contentId,
+        long? generationRevision,
+        int maxChunks,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentNullException.ThrowIfNull(database);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stream);
+        ArgumentException.ThrowIfNullOrWhiteSpace(contentId);
+        if (contentId.Length > 4096)
+            throw new ArgumentOutOfRangeException(nameof(contentId));
+        if (generationRevision is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(generationRevision));
+        if (maxChunks is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(maxChunks));
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(1));
+        CancellationToken token = deadline.Token;
+        EmbeddingProfile profile = ValidateProfile();
+        using DatabaseGenerationQueryLease lease = generationRevision is { } revision
+            ? database.Generations.Acquire(stream, revision)
+            : database.Generations.AcquireActive(stream);
+        using JsonDocument checkpoint = ReadCheckpoint(database, lease, token);
+        var publishedProfile = checkpoint.RootElement.GetProperty("profile")
+            .Deserialize(RagIngestionWriterJsonContext.Default.EmbeddingProfile);
+        if (publishedProfile is null || JsonSerializer.Serialize(
+                publishedProfile,
+                RagIngestionWriterJsonContext.Default.EmbeddingProfile)
+            != JsonSerializer.Serialize(profile, RagIngestionWriterJsonContext.Default.EmbeddingProfile))
+            throw new InvalidOperationException("查询 profile 与已发布 profile 不完全一致。");
+
+        RagIngestionSnapshot snapshot = checkpoint.RootElement.GetProperty("snapshot")
+            .Deserialize(SemanticContentJsonContext.Default.RagIngestionSnapshot)
+            ?? throw new InvalidDataException("RAG generation 快照无效。");
+        SemanticContentManifest? manifest = snapshot.Manifests.SingleOrDefault(item => item.Id == contentId);
+        if (manifest is null)
+            return null;
+        if (manifest.Chunks.Count > maxChunks)
+            throw new InvalidOperationException("知识文档分块数超过回读预算。");
+
+        string collectionName = lease.GetRequiredResource(
+            RagIngestionWriter.ChunksResourceRole,
+            DatabaseGenerationResourceKind.DocumentCollection).Name;
+        var collection = database.Documents.Open(collectionName);
+        var chunks = new List<RagKnowledgeDocumentChunk>(manifest.Chunks.Count);
+        foreach (SemanticContentChunk chunk in manifest.Chunks)
+        {
+            token.ThrowIfCancellationRequested();
+            string documentId = RagIngestionWriter.GetChunkDocumentId(contentId, chunk.Id);
+            var row = collection.Get(documentId)
+                ?? throw new InvalidDataException("RAG 文档包含缺失的 chunk 文档。");
+            RagIngestionChunkDocument document = JsonSerializer.Deserialize(
+                row.Json,
+                RagIngestionWriterJsonContext.Default.RagIngestionChunkDocument)
+                ?? throw new InvalidDataException("RAG chunk 文档无效。");
+            if (document.ContentId != contentId || document.ChunkId != chunk.Id || document.ProfileId != profile.Id)
+                throw new InvalidDataException("RAG 文档 chunk 身份或 profile 不一致。");
+            chunks.Add(new(
+                documentId,
+                document.ChunkId,
+                document.Text,
+                document.Section,
+                document.Ordinal,
+                document.StartOffset,
+                document.SourceLocation));
+        }
+
+        return new RagKnowledgeDocumentResult(
+            databaseName,
+            stream,
+            lease.Generation.GenerationId,
+            lease.Generation.Revision,
+            profile.Id,
+            manifest.Id,
+            manifest.ContentHash,
+            manifest.Source,
+            manifest.MimeType,
+            manifest.SizeBytes,
+            manifest.Metadata,
+            chunks);
+    }
 
     internal async Task<DocsIngestStats> IngestAsync(IReadOnlyList<string> roots, bool dryRun, CancellationToken cancellationToken)
     {
@@ -129,12 +413,25 @@ internal sealed class CopilotRagKnowledgeStore(
         {
             token.ThrowIfCancellationRequested();
             var row = collection.Get(hit.Id) ?? throw new InvalidDataException("RAG generation 分块缺失。");
-            using JsonDocument document = JsonDocument.Parse(row.Json);
-            JsonElement root = document.RootElement;
-            string source = root.GetProperty("source").GetString() ?? string.Empty;
-            string section = root.GetProperty("section").GetString() ?? string.Empty;
-            results.Add(new(source, section, section, root.GetProperty("text").GetString()!, hit.Distance,
-                lease.Generation.PublishedAtUtc.ToUnixTimeMilliseconds()));
+            RagIngestionChunkDocument chunk = JsonSerializer.Deserialize(
+                row.Json,
+                RagIngestionWriterJsonContext.Default.RagIngestionChunkDocument)
+                ?? throw new InvalidDataException("RAG generation 分块正文无效。");
+            results.Add(new(
+                chunk.Source ?? string.Empty,
+                chunk.Section ?? string.Empty,
+                chunk.Section ?? string.Empty,
+                chunk.Text,
+                hit.Distance,
+                lease.Generation.PublishedAtUtc.ToUnixTimeMilliseconds())
+            {
+                ChunkId = chunk.ChunkId,
+                ContentId = chunk.ContentId,
+                ProfileId = chunk.ProfileId,
+                GenerationId = lease.Generation.GenerationId,
+                GenerationRevision = lease.Generation.Revision,
+                SourceLocation = chunk.SourceLocation,
+            });
         }
         CopilotDiagnostics.RecordKnowledgeRecall(results.Count > 0);
         return results;

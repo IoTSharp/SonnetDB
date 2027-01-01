@@ -96,6 +96,8 @@ public static class SemanticSearchFusion
             return new SemanticSearchHit(candidate.Id, candidate.ContentId, candidate.Text, candidate.Source, candidate.Section, pair.Value, pair.Value)
             {
                 SourceLocation = candidate.SourceLocation,
+                ChunkId = candidate.ChunkId,
+                Metadata = candidate.Metadata,
             };
         }).OrderByDescending(static hit => hit.Score).ThenBy(static hit => hit.Id, StringComparer.Ordinal);
         if (options.DeduplicateByContent)

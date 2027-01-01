@@ -80,6 +80,45 @@ public sealed class RagGenerationSearchTests : IDisposable
     }
 
     [Fact]
+    public async Task SearchWithGenerationAsync_MetadataFilterUsesPublishedSnapshot()
+    {
+        using Tsdb database = Open();
+        SemanticContentManifest north = Snapshot(("a", "alpha")).Manifests.Single() with
+        {
+            Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["site"] = "north",
+                ["kind"] = "manual",
+            },
+        };
+        SemanticContentManifest south = Snapshot(("b", "bravo")).Manifests.Single() with
+        {
+            Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["site"] = "south",
+                ["kind"] = "manual",
+            },
+        };
+        await Writer(database).WriteAsync(new RagIngestionSnapshot([north, south]), Embed);
+        var reader = new RagGenerationSearch(database, "manuals", Profile);
+        var result = await reader.SearchWithGenerationAsync(
+            "manual",
+            new float[] { 1, 0, 0 },
+            Options,
+            metadataFilter: new Dictionary<string, string>(StringComparer.Ordinal) { ["site"] = "north" });
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal("a", hit.ContentId);
+        Assert.Equal("north", hit.Metadata!["site"]);
+
+        var unmatched = await reader.SearchWithGenerationAsync(
+            "manual",
+            new float[] { 1, 0, 0 },
+            Options,
+            metadataFilter: new Dictionary<string, string>(StringComparer.Ordinal) { ["site"] = "west" });
+        Assert.Empty(unmatched.Hits);
+    }
+
+    [Fact]
     public async Task SearchAsync_GenerationChangesDuringRerank_HoldsOldLeaseUntilCompletion()
     {
         using Tsdb database = Open();
@@ -176,7 +215,13 @@ public sealed class RagGenerationSearchTests : IDisposable
         var original = await reader.SearchAsync("alpha", vector, Options with { TopK = 7 });
         Assert.All(original, h => Assert.Null(h.ParentContext));
         var hit = Assert.Single(await reader.SearchAsync("alpha", vector, Context));
-        Assert.Equal(original[0], hit with { ParentContext = null });
+        SemanticSearchHit withoutContext = hit with { ParentContext = null };
+        Assert.Equal(original[0].Id, withoutContext.Id);
+        Assert.Equal(original[0].ContentId, withoutContext.ContentId);
+        Assert.Equal(original[0].Text, withoutContext.Text);
+        Assert.Equal(original[0].Score, withoutContext.Score);
+        Assert.Equal(original[0].ChunkId, withoutContext.ChunkId);
+        Assert.Empty(withoutContext.Metadata!);
         Assert.Equal("alpha", hit.Text);
         Assert.Equal("bravo\nalpha\nhidden\nlater", hit.ParentContext!.Text);
         Assert.Equal(1, hit.ParentContext.SectionNumber);

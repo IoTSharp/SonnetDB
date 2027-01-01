@@ -31,6 +31,7 @@ public sealed class McpContractTests
         services.AddSingleton<SonnetDbMcpSchemaCache>();
         services.AddSingleton<SonnetDbMcpExplainSqlService>();
         services.AddSingleton<DocsSearchService>();
+        services.AddSingleton<CopilotRagKnowledgeStore>();
         services.AddSingleton<SkillSearchService>();
         services.AddSingleton<SkillRegistry>();
         services.AddSingleton<SonnetMqStore>(_ => throw new InvalidOperationException("Schema-only fixture."));

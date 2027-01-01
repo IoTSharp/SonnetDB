@@ -89,6 +89,12 @@ public sealed partial record SemanticSearchCandidate(string Id, string ContentId
 {
     /// <summary>可选的页、段落或表格来源位置。</summary>
     public SemanticContentSourceLocation? SourceLocation { get; init; }
+
+    /// <summary>持久 RAG 分块在父内容中的逻辑标识。</summary>
+    public string? ChunkId { get; init; }
+
+    /// <summary>用于业务范围过滤的稳定 metadata 快照。</summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }
 
 /// <summary>一个已授权的独立召回通道。</summary>
@@ -108,6 +114,12 @@ public sealed partial record SemanticSearchHit(string Id, string ContentId, stri
 {
     /// <summary>可选的页、段落或表格来源位置。</summary>
     public SemanticContentSourceLocation? SourceLocation { get; init; }
+
+    /// <summary>持久 RAG 分块在父内容中的逻辑标识。</summary>
+    public string? ChunkId { get; init; }
+
+    /// <summary>用于业务范围过滤的稳定 metadata 快照。</summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 
     /// <summary>持久 RAG 在重排后附加的同节授权上下文。未启用或无法安全扩展时为空。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
