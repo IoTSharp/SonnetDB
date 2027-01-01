@@ -9361,3 +9361,9 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - PR #482 DotNetCore.CAP 更新仍由 Dependabot 自动 rebase，GitHub 页面继续显示 merge conflicts。检查项为 6/6 通过或跳过，当前没有手工修改 Dependabot 分支，保留该 PR 等待自动 rebase 完成。
 - VS Code 扩展的 `minimatch` override 从 `11.0.10` 更新到 `11.0.25`。锁文件同步更新 `minimatch`、`parse5` 到 `8.1.1`、`semver` 到 `7.8.6` 及其必要关联包。官方 npm registry 审计为 **0 vulnerabilities**，扩展测试 **59/59 PASS**。
 - 安全修复提交为 `e8ee4b78117ea8b9d7c33d2c3dbff35ac34a83cd`，已推送到 `origin/main`。GitHub Dependabot 页面回读为 **0 open alerts**。本轮没有部署、发布、数据库迁移或现场验收。
+
+## 2027-01-01（Asia/Shanghai）主线同步与 PR #482 合并回读
+
+- 本轮复核时本地 `main@80ad35113145700bc95a7d942d98a1af9ce70e1f` 工作树干净，实时远端 `origin/main` 已前进到 `01d27c70d2e97505e7cf1666e93c8b5027047937`。
+- 远端新增合并提交 `01d27c70`，合并 PR #482 `DotNetCore.CAP 10.1.0 -> 10.1.1`，实际变更为 `Directory.Packages.props` 的版本更新。PR #482 已不再处于冲突等待状态。
+- 本地已使用 `git merge --ff-only origin/main` 快进到 `01d27c70`，没有覆盖或重写远端提交。此次交接更新只记录同步事实，未执行部署、发布、数据库迁移或现场验收。
