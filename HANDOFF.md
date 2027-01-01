@@ -9354,3 +9354,10 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 新增 parser、非目标操作拒绝、同名跨 schema 主键约束删除及重开回读回归。SQL parser/schema 定向测试 **105/105 PASS**，主键与可恢复迁移定向测试 **48/48 PASS**。Core Release build **0 warning、0 error**，完整 solution restore **PASS**，完整 Release solution build **0 warning、0 error**，规定 format verify **PASS**，`git diff --check` **PASS**。format 仅保留既有 workspace loading warning。
 - `docs/sql-reference.md` 和 `CHANGELOG.md` 的 `[Unreleased]` 已记录该合同。Issue #487 未提交、未推送、未关闭，当前交付只包含源码、测试和文档改动。任务创建的 issue487 临时日志已清理，未留下本轮常驻进程或临时资源。
 - 下一步由用户决定是否按文件边界提交和推送。真实 SqlSugar provider、公开包、NativeAOT、完整测试矩阵、生产和现场验收仍需独立验证。
+
+## 2027-01-01（Asia/Shanghai）Dependabot PR 与安全告警收口
+
+- 已合并 PR #486 Axios 更新，合并提交为 `c2bee5d326e85dc57ca1dbd3744c5d4c4ff8c5c1`。已合并 PR #485 Quartz 更新，合并提交为 `e54c212c80591b91a038a843b7e46920736b6dcc`。已合并 PR #483 ModelContextProtocol 更新，合并提交为 `894535ac407f17c6716f0def6610ac7d21fd4e67`。
+- PR #482 DotNetCore.CAP 更新仍由 Dependabot 自动 rebase，GitHub 页面继续显示 merge conflicts。检查项为 6/6 通过或跳过，当前没有手工修改 Dependabot 分支，保留该 PR 等待自动 rebase 完成。
+- VS Code 扩展的 `minimatch` override 从 `11.0.10` 更新到 `11.0.25`。锁文件同步更新 `minimatch`、`parse5` 到 `8.1.1`、`semver` 到 `7.8.6` 及其必要关联包。官方 npm registry 审计为 **0 vulnerabilities**，扩展测试 **59/59 PASS**。
+- 安全修复提交为 `e8ee4b78117ea8b9d7c33d2c3dbff35ac34a83cd`，已推送到 `origin/main`。GitHub Dependabot 页面回读为 **0 open alerts**。本轮没有部署、发布、数据库迁移或现场验收。
