@@ -11,7 +11,11 @@ namespace SonnetDB.SemanticContent;
 /// <remarks>适用于预算内的嵌入式语料；不调用模型、不使用无预算的 ANN 或全量 SQL 物化路径。</remarks>
 public sealed record RagGenerationSearchResult(
     DatabaseGeneration Generation,
-    IReadOnlyList<SemanticSearchHit> Hits);
+    IReadOnlyList<SemanticSearchHit> Hits)
+{
+    /// <summary>同一 generation lease 共享的 metadata 与授权快照。</summary>
+    public RagSearchSnapshot Snapshot { get; init; } = null!;
+}
 
 public sealed class RagGenerationSearch
 {
@@ -52,10 +56,20 @@ public sealed class RagGenerationSearch
     public async ValueTask<IReadOnlyList<SemanticSearchHit>> SearchAsync(
         string query, ReadOnlyMemory<float> embedding, SemanticSearchFusionOptions? options = null,
         ISemanticSearchReranker? reranker = null, IReadOnlySet<string>? allowedDocumentIds = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, RagAuthorizationSnapshot? authorizationSnapshot = null,
+        RagMetadataFilter? typedMetadataFilter = null)
     {
         RagGenerationSearchResult result = await SearchWithGenerationAsync(
-            query, embedding, options, reranker, allowedDocumentIds, cancellationToken).ConfigureAwait(false);
+            query,
+            embedding,
+            options,
+            reranker,
+            allowedDocumentIds,
+            cancellationToken,
+            generationRevision: null,
+            metadataFilter: null,
+            authorizationSnapshot: authorizationSnapshot,
+            typedMetadataFilter: typedMetadataFilter).ConfigureAwait(false);
         return result.Hits;
     }
 
@@ -73,7 +87,9 @@ public sealed class RagGenerationSearch
         string query, ReadOnlyMemory<float> embedding, SemanticSearchFusionOptions? options = null,
         ISemanticSearchReranker? reranker = null, IReadOnlySet<string>? allowedDocumentIds = null,
         CancellationToken cancellationToken = default, long? generationRevision = null,
-        IReadOnlyDictionary<string, string>? metadataFilter = null)
+        IReadOnlyDictionary<string, string>? metadataFilter = null,
+        RagAuthorizationSnapshot? authorizationSnapshot = null,
+        RagMetadataFilter? typedMetadataFilter = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(query.Length, 8192);
@@ -87,9 +103,42 @@ public sealed class RagGenerationSearch
         token.ThrowIfCancellationRequested();
         float[] vector = embedding.ToArray();
         ValidateVector(vector, nameof(embedding));
+        RagMetadataFilter? normalizedMetadataFilter = RagMetadataContract.Normalize(typedMetadataFilter, metadataFilter);
+        RagAuthorizationSnapshot requestedAuthorization = authorizationSnapshot
+            ?? (allowedDocumentIds is null
+                ? RagAuthorizationSnapshot.ForUnrestrictedStream("legacy-database", _stream, "legacy-stream")
+                : RagAuthorizationSnapshot.ForDocumentIds(string.Empty, _stream, allowedDocumentIds, "document-allow-list"));
+        if (authorizationSnapshot is not null && allowedDocumentIds is not null
+            && authorizationSnapshot.Mode == RagAuthorizationSnapshotMode.ExplicitAllowList
+            && !authorizationSnapshot.AllowedDocumentIdSet.SetEquals(allowedDocumentIds))
+        {
+            throw new RagAuthorizationException(
+                RagAuthorizationExceptionCodes.InputConflict,
+                "授权快照与 allowedDocumentIds 的声明不一致。");
+        }
         using DatabaseGenerationQueryLease lease = generationRevision is { } revision
             ? _database.Generations.Acquire(_stream, revision)
             : _database.Generations.AcquireActive(_stream);
+        RagAuthorizationSnapshot boundAuthorization = requestedAuthorization.BindToGeneration(lease.Generation.Revision);
+        string? propagatedAuthorizationSnapshotId = authorizationSnapshot is null && allowedDocumentIds is null
+            ? null
+            : boundAuthorization.SnapshotId;
+        IReadOnlySet<string>? effectiveAllowedDocumentIds = boundAuthorization.Mode == RagAuthorizationSnapshotMode.ExplicitAllowList
+            ? boundAuthorization.AllowedDocumentIdSet
+            : null;
+        RagSearchExecutionMode executionMode = normalizedMetadataFilter is null
+            && boundAuthorization.Mode == RagAuthorizationSnapshotMode.UnrestrictedStream
+            ? RagSearchExecutionMode.Exact
+            : RagSearchExecutionMode.ExactFiltered;
+        RagSearchSnapshot searchSnapshot = new(
+            lease.Generation.GenerationId,
+            lease.Generation.Revision,
+            boundAuthorization,
+            normalizedMetadataFilter,
+            executionMode,
+            executionMode == RagSearchExecutionMode.ExactFiltered
+                ? RagSearchFallbackReason.AnnFilterUnsupportedExactFallback
+                : RagSearchFallbackReason.None);
         ValidatePublishedProfile(lease, options, token);
         token.ThrowIfCancellationRequested();
         string name = lease.GetRequiredResource(RagIngestionWriter.ChunksResourceRole, DatabaseGenerationResourceKind.DocumentCollection).Name;
@@ -127,7 +176,7 @@ public sealed class RagGenerationSearch
             scannedCharacters += row.Json.Length;
             if (scannedCharacters > options.MaxScannedJsonCharacters)
                 throw new InvalidOperationException("RAG 检索超过 JSON 扫描字符预算。");
-            if (allowedDocumentIds is not null && !allowedDocumentIds.Contains(row.Id))
+            if (effectiveAllowedDocumentIds is not null && !effectiveAllowedDocumentIds.Contains(row.Id))
                 continue;
             RagIngestionChunkDocument document = JsonSerializer.Deserialize(row.Json, RagIngestionWriterJsonContext.Default.RagIngestionChunkDocument)
                 ?? throw new InvalidDataException("RAG 分块文档为空。");
@@ -136,7 +185,7 @@ public sealed class RagGenerationSearch
             ValidateVector(document.Embedding, "storedEmbedding");
             if (string.IsNullOrWhiteSpace(document.ContentId) || string.IsNullOrWhiteSpace(document.ChunkId) || document.Text is null)
                 throw new InvalidDataException("RAG 分块身份或正文无效。");
-            if (metadataFilter is not null && !MetadataMatches(metadataFilter, document.Metadata))
+            if (!RagMetadataContract.Matches(document.SourceMetadata, document.Metadata, normalizedMetadataFilter))
                 continue;
             textCharacters += document.Text.Length + (long)document.ContentId.Length + row.Id.Length
                 + (document.Source?.Length ?? 0) + (document.Section?.Length ?? 0) + (document.SourceLocation?.Part?.Length ?? 0);
@@ -151,6 +200,8 @@ public sealed class RagGenerationSearch
                 SourceLocation = document.SourceLocation,
                 ChunkId = document.ChunkId,
                 Metadata = document.Metadata,
+                SourceMetadata = document.SourceMetadata,
+                AuthorizationSnapshotId = propagatedAuthorizationSnapshotId,
             };
             candidates.Add(row.Id, candidate);
             parents?.Add(candidate, document);
@@ -168,26 +219,10 @@ public sealed class RagGenerationSearch
         var hits = await SemanticSearchFusion.FuseAsync(query, [new(vectorHits), new(textHits)], options, reranker, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         IReadOnlyList<SemanticSearchHit> expanded = parents?.Expand(hits, options, token) ?? hits;
-        return new RagGenerationSearchResult(lease.Generation, expanded);
-    }
-
-    private static bool MetadataMatches(
-        IReadOnlyDictionary<string, string> filter,
-        IReadOnlyDictionary<string, string> metadata)
-    {
-        if (filter.Count > 64)
-            throw new ArgumentOutOfRangeException(nameof(filter), "metadataFilter 不能超过 64 项。");
-        foreach (var pair in filter)
+        return new RagGenerationSearchResult(lease.Generation, expanded)
         {
-            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 256 || pair.Value is null || pair.Value.Length > 4096)
-                throw new ArgumentException("metadataFilter 的键和值超出预算。", nameof(filter));
-            if (!metadata.TryGetValue(pair.Key, out string? actual)
-                || !string.Equals(actual, pair.Value, StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-        return true;
+            Snapshot = searchSnapshot,
+        };
     }
 
     private void ValidateVector(float[] values, string name)

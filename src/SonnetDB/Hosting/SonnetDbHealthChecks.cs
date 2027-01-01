@@ -52,10 +52,11 @@ internal sealed class CopilotChatProviderHealthCheck(
     protected override ProviderProbeTarget ResolveTarget(CopilotOptions copilot)
     {
         var current = Readiness.Evaluate();
+        CopilotReadiness.TryCreateProviderUri(copilot.Chat.Endpoint, copilot.Chat.BaseUrl, copilot.Chat.ApiPath, out Uri? endpoint);
         return new ProviderProbeTarget(
             current.ChatReady,
             current.Reason?.StartsWith("chat.", StringComparison.Ordinal) == true ? current.Reason : "chat.not_ready",
-            copilot.Chat.Endpoint,
+            endpoint?.AbsoluteUri,
             copilot.Chat.ApiKey,
             copilot.Chat.TimeoutSeconds);
     }
@@ -80,10 +81,11 @@ internal sealed class CopilotEmbeddingProviderHealthCheck(
             return ProviderProbeTarget.Local(current.EmbeddingReady, current.Reason);
         }
 
+        CopilotReadiness.TryCreateProviderUri(copilot.Embedding.Endpoint, copilot.Embedding.BaseUrl, copilot.Embedding.ApiPath, out Uri? endpoint);
         return new ProviderProbeTarget(
             current.EmbeddingReady,
             current.Reason?.StartsWith("embedding.", StringComparison.Ordinal) == true ? current.Reason : "embedding.not_ready",
-            copilot.Embedding.Endpoint,
+            endpoint?.AbsoluteUri,
             copilot.Embedding.ApiKey,
             copilot.Embedding.TimeoutSeconds);
     }

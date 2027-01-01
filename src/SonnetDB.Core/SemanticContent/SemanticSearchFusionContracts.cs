@@ -95,6 +95,12 @@ public sealed partial record SemanticSearchCandidate(string Id, string ContentId
 
     /// <summary>用于业务范围过滤的稳定 metadata 快照。</summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+
+    /// <summary>可选的 typed 来源业务元数据快照。</summary>
+    public RagSourceMetadata? SourceMetadata { get; init; }
+
+    /// <summary>同一 generation lease 使用的授权快照 ID。</summary>
+    public string? AuthorizationSnapshotId { get; init; }
 }
 
 /// <summary>一个已授权的独立召回通道。</summary>
@@ -121,6 +127,12 @@ public sealed partial record SemanticSearchHit(string Id, string ContentId, stri
     /// <summary>用于业务范围过滤的稳定 metadata 快照。</summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 
+    /// <summary>可选的 typed 来源业务元数据快照。</summary>
+    public RagSourceMetadata? SourceMetadata { get; init; }
+
+    /// <summary>同一 generation lease 使用的授权快照 ID。</summary>
+    public string? AuthorizationSnapshotId { get; init; }
+
     /// <summary>持久 RAG 在重排后附加的同节授权上下文。未启用或无法安全扩展时为空。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RagParentContext? ParentContext { get; init; }
@@ -130,13 +142,24 @@ public sealed partial record SemanticSearchHit(string Id, string ContentId, stri
 /// <param name="SectionNumber">父章节编号。</param>
 /// <param name="Text">按源顺序拼接的正文，含原命中，重叠部分仅保留一次。</param>
 /// <param name="Citations">构成上下文的所有分块引用，按源顺序排列。</param>
-public sealed record RagParentContext(int SectionNumber, string Text, IReadOnlyList<RagContextCitation> Citations);
+public sealed record RagParentContext(int SectionNumber, string Text, IReadOnlyList<RagContextCitation> Citations)
+{
+    /// <summary>扩展上下文使用的授权快照 ID。</summary>
+    public string? AuthorizationSnapshotId { get; init; }
+}
 
 /// <summary>父章节上下文中的单条授权来源。</summary>
 /// <param name="Id">分块的 Document ID，与命中和授权集合使用同一标识。</param>
 /// <param name="Section">分块的原始章节描述。</param>
 /// <param name="SourceLocation">分块的原始来源位置。</param>
-public sealed record RagContextCitation(string Id, string? Section, SemanticContentSourceLocation? SourceLocation);
+public sealed record RagContextCitation(string Id, string? Section, SemanticContentSourceLocation? SourceLocation)
+{
+    /// <summary>父上下文分块的 typed 来源业务元数据。</summary>
+    public RagSourceMetadata? SourceMetadata { get; init; }
+
+    /// <summary>父上下文分块所在查询使用的授权快照 ID。</summary>
+    public string? AuthorizationSnapshotId { get; init; }
+}
 
 /// <summary>重排器只能修改候选分数，不能替换内容。</summary>
 /// <param name="Id">传入重排窗口中的候选标识。</param>

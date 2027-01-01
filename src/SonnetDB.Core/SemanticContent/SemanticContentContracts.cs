@@ -517,6 +517,11 @@ public sealed record EmbeddingProfile
     public SemanticDataEgressPolicy DataEgressPolicy { get; init; }
         = SemanticDataEgressPolicy.LocalOnly;
 
+    /// <summary>
+    /// 可选的 provider 能力快照绑定。存在时，generation 必须继续使用同一 provider/model 合同。
+    /// </summary>
+    public ProviderCapabilityBinding? ProviderCapability { get; init; }
+
     /// <summary>ProfileId 别名，便于旧客户端逐步迁移。</summary>
     [JsonIgnore]
     public string ProfileId => Id;
@@ -658,6 +663,9 @@ public sealed record SemanticContentManifest
     /// <summary>用于业务范围过滤的稳定字符串 metadata 快照。</summary>
     public IReadOnlyDictionary<string, string> Metadata { get; init; }
         = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>可选的业务来源元数据快照。旧 generation 缺少该字段时保持 null。</summary>
+    public RagSourceMetadata? SourceMetadata { get; init; }
 
     /// <summary>生成正文快照的解析器身份。</summary>
     public string? ParserId { get; init; }

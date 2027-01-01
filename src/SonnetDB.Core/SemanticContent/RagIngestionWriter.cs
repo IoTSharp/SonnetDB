@@ -295,6 +295,7 @@ public sealed partial class RagIngestionWriter
                     ChunkId = chunk.Id,
                     ContentHash = chunk.ContentHash,
                     Metadata = manifest.Metadata,
+                    SourceMetadata = manifest.SourceMetadata,
                     ProfileId = _profile.Id,
                     Text = chunk.Text,
                     Source = manifest.Source,
@@ -413,6 +414,22 @@ public sealed partial class RagIngestionWriter
             ValidateUtf8(manifest.ParserId);
             ValidateUtf8(manifest.ParserVersion);
             ValidateUtf8(manifest.Source);
+            ValidateUtf8(manifest.SourceMetadata?.SourceSystem);
+            ValidateUtf8(manifest.SourceMetadata?.SourceType);
+            ValidateUtf8(manifest.SourceMetadata?.SourceObjectId);
+            ValidateUtf8(manifest.SourceMetadata?.SourceVersion);
+            ValidateUtf8(manifest.SourceMetadata?.Organization);
+            ValidateUtf8(manifest.SourceMetadata?.Station);
+            ValidateUtf8(manifest.SourceMetadata?.Lane);
+            ValidateUtf8(manifest.SourceMetadata?.Region);
+            ValidateUtf8(manifest.SourceMetadata?.BusinessDomain);
+            ValidateUtf8(manifest.SourceMetadata?.SystemType);
+            ValidateUtf8(manifest.SourceMetadata?.DeviceType);
+            ValidateUtf8(manifest.SourceMetadata?.Severity);
+            ValidateUtf8(manifest.SourceMetadata?.ContentHash);
+            ValidateUtf8(manifest.SourceMetadata?.ParserId);
+            ValidateUtf8(manifest.SourceMetadata?.ParserVersion);
+            ValidateUtf8(manifest.SourceMetadata?.LayoutVersion);
             ValidateUtf8(manifest.Text);
             ValidateUtf8(manifest.ObjectRef!.Bucket);
             ValidateUtf8(manifest.ObjectRef.Key);

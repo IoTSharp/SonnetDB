@@ -14,6 +14,7 @@ internal static partial class SonnetDbEndpoints
         app.MapHealthEndpoints(serverOptions);
         app.MapSetupEndpoints();
         app.MapDatabaseEndpoints();
+        app.MapAnalysisJobEndpoints();
         app.MapGraphEndpoints();
         app.MapSqlEndpoints();
         app.MapDocumentEndpoints();

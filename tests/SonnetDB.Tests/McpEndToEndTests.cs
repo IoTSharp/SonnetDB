@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using SonnetDB.Analysis;
 using SonnetDB.Configuration;
 using SonnetDB.Contracts;
 using SonnetDB.Hosting;
@@ -486,6 +487,119 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
             .Select(static element => element.GetString())
             .ToArray();
         Assert.Equal(new[] { "cpu", "mem" }, measurements);
+    }
+
+    [Fact]
+    public async Task FacadeTools_ReturnTypedNotSupportedAuthorizationAndFilterErrors()
+    {
+        await using var client = await CreateMcpClientAsync();
+
+        var notSupported = await client.CallToolAsync(
+            "search_knowledge_keyword",
+            new Dictionary<string, object?> { ["query"] = "pump" });
+        Assert.True(notSupported.IsError.GetValueOrDefault());
+        Assert.Equal("not_supported", notSupported.StructuredContent!.Value.GetProperty("code").GetString());
+        Assert.Equal(_dbName, notSupported.StructuredContent!.Value.GetProperty("database").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(notSupported.StructuredContent!.Value.GetProperty("traceId").GetString()));
+
+        var emptyAuthorization = await client.CallToolAsync(
+            "get_knowledge_chunk",
+            new Dictionary<string, object?>
+            {
+                ["contentId"] = "content",
+                ["chunkId"] = "chunk",
+                ["allowedDocumentIds"] = Array.Empty<string>(),
+            });
+        Assert.True(emptyAuthorization.IsError.GetValueOrDefault());
+        Assert.Equal(SonnetDbMcpErrorCodes.AuthorizationEmpty,
+            emptyAuthorization.StructuredContent!.Value.GetProperty("code").GetString());
+
+        var crossDatabase = await client.CallToolAsync(
+            "search_knowledge",
+            new Dictionary<string, object?>
+            {
+                ["query"] = "pump",
+                ["database"] = "another_database",
+            });
+        Assert.True(crossDatabase.IsError.GetValueOrDefault());
+        Assert.Equal(SonnetDbMcpErrorCodes.AuthorizationDenied,
+            crossDatabase.StructuredContent!.Value.GetProperty("code").GetString());
+
+        var badFilter = await client.CallToolAsync(
+            "search_knowledge",
+            new Dictionary<string, object?>
+            {
+                ["query"] = "pump",
+                ["metadata"] = new Dictionary<string, object?> { [new string('x', 257)] = "value" },
+            });
+        Assert.True(badFilter.IsError.GetValueOrDefault());
+        var badFilterError = JsonDocument.Parse(Assert.IsType<TextContentBlock>(badFilter.Content[1]).Text);
+        Assert.Equal(SonnetDbMcpErrorCodes.InvalidArgument,
+            badFilterError.RootElement.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task AnalysisFacade_PublishesReadsListsAndCancelsWithPermissionBoundary()
+    {
+        await using var admin = await CreateMcpClientAsync(_adminToken);
+        await using var reader = await CreateMcpClientAsync();
+        var arguments = new Dictionary<string, object?>
+        {
+            ["idempotencyKey"] = "mcp-analysis-492-1",
+            ["analysisType"] = AnalysisJobTypes.WorkOrder,
+            ["businessObjectType"] = "ticket",
+            ["businessObjectId"] = "ticket-1",
+            ["inputSnapshotHash"] = "hash-1",
+            ["provider"] = "mock",
+            ["model"] = "mock-model",
+            ["promptVersion"] = "prompt-v1",
+        };
+
+        var forbidden = await reader.CallToolAsync("publish_analysis_job", arguments);
+        Assert.True(forbidden.IsError.GetValueOrDefault());
+        Assert.Equal(SonnetDbMcpErrorCodes.Forbidden,
+            forbidden.StructuredContent!.Value.GetProperty("code").GetString());
+
+        var published = await admin.CallToolAsync("publish_analysis_job", arguments);
+        Assert.False(published.IsError.GetValueOrDefault());
+        var job = published.StructuredContent!.Value;
+        Guid jobId = Guid.Parse(job.GetProperty("jobId").GetString()!);
+        Assert.Equal(AnalysisJobStatuses.Queued, job.GetProperty("status").GetString());
+        Assert.Equal(0, job.GetProperty("allowedDocumentCount").GetInt32());
+        Assert.False(job.TryGetProperty("inputJson", out _));
+        Assert.False(string.IsNullOrWhiteSpace(job.GetProperty("traceId").GetString()));
+
+        var details = await admin.CallToolAsync(
+            "get_analysis_job",
+            new Dictionary<string, object?> { ["jobId"] = jobId });
+        Assert.False(details.IsError.GetValueOrDefault());
+        Assert.Equal(0, details.StructuredContent!.Value.GetProperty("modelRunCount").GetInt32());
+
+        var runs = await admin.CallToolAsync(
+            "list_analysis_runs",
+            new Dictionary<string, object?> { ["jobId"] = jobId });
+        Assert.False(runs.IsError.GetValueOrDefault());
+        Assert.Empty(runs.StructuredContent!.Value.GetProperty("runs").EnumerateArray());
+
+        var listed = await admin.CallToolAsync(
+            "list_analysis_jobs",
+            new Dictionary<string, object?> { ["limit"] = 10 });
+        Assert.False(listed.IsError.GetValueOrDefault());
+        Assert.Contains(
+            listed.StructuredContent!.Value.GetProperty("jobs").EnumerateArray(),
+            item => item.GetProperty("jobId").GetString() == jobId.ToString("D"));
+
+        var cancelled = await admin.CallToolAsync(
+            "cancel_analysis_job",
+            new Dictionary<string, object?> { ["jobId"] = jobId });
+        Assert.False(cancelled.IsError.GetValueOrDefault());
+        Assert.Equal(AnalysisJobStatuses.Cancelled, cancelled.StructuredContent!.Value.GetProperty("status").GetString());
+
+        var missingResult = await admin.CallToolAsync(
+            "get_analysis_result",
+            new Dictionary<string, object?> { ["jobId"] = jobId });
+        Assert.True(missingResult.IsError.GetValueOrDefault());
+        Assert.Equal("analysis_job_not_found", missingResult.StructuredContent!.Value.GetProperty("code").GetString());
     }
 
     private HttpClient CreateHttpClient(string? token = null)

@@ -74,6 +74,7 @@ internal sealed record RagIngestionChunkDocument
     public string? ContentHash { get; init; }
     public IReadOnlyDictionary<string, string> Metadata { get; init; }
         = new Dictionary<string, string>(StringComparer.Ordinal);
+    public RagSourceMetadata? SourceMetadata { get; init; }
     public string ProfileId { get; init; } = string.Empty;
     public string Text { get; init; } = string.Empty;
     public string? Source { get; init; }

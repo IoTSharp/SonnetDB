@@ -295,6 +295,7 @@ public static class RagIngestionPlanner
                right.EmbeddingProfileId,
                StringComparison.Ordinal)
            && EquivalentMetadata(left.Metadata, right.Metadata, cancellationToken)
+           && RagMetadataContract.AreEquivalent(left.SourceMetadata, right.SourceMetadata)
            && string.Equals(left.Text, right.Text, StringComparison.Ordinal)
            && EquivalentItems(left.Chunks, right.Chunks, cancellationToken)
            && EquivalentItems(left.Segments, right.Segments, cancellationToken)

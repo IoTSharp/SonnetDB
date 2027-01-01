@@ -1,3 +1,6 @@
+using SonnetDB.SemanticContent;
+using SonnetDB.Vector.Primitives;
+
 namespace SonnetDB.Configuration;
 
 /// <summary>
@@ -105,19 +108,72 @@ public sealed class CopilotEmbeddingOptions
     public int InterOpThreads { get; set; }
 
     /// <summary>
-    /// OpenAI-compatible 服务端点。
+    /// OpenAI-compatible 服务端点。旧配置继续使用该字段。
     /// </summary>
     public string? Endpoint { get; set; }
 
     /// <summary>
-    /// OpenAI-compatible API Key。
+    /// OpenAI-compatible 基地址。配置后优先于旧的 <see cref="Endpoint"/>。
+    /// </summary>
+    public string? BaseUrl { get; set; }
+
+    /// <summary>
+    /// API 路径前缀，例如 <c>v1</c>。已包含该前缀的旧 Endpoint 不会重复追加。
+    /// </summary>
+    public string? ApiPath { get; set; }
+
+    /// <summary>模型发现路径，相对于 base URL。</summary>
+    public string ModelsPath { get; set; } = "models";
+
+    /// <summary>embedding 路径，相对于 base URL。</summary>
+    public string EmbeddingsPath { get; set; } = "embeddings";
+
+    /// <summary>
+    /// OpenAI-compatible API Key。普通配置快照和审计不会保存其值。
     /// </summary>
     public string? ApiKey { get; set; }
 
-    /// <summary>
-    /// embedding 模型名。
-    /// </summary>
+    /// <summary>embedding 模型名。为空时允许通过 /models 选择默认模型。</summary>
     public string? Model { get; set; }
+
+    /// <summary>模型或服务端 revision。为空时保持未知。</summary>
+    public string? ModelRevision { get; set; }
+
+    /// <summary>期望的 embedding 维度，0 表示由响应发现。</summary>
+    public int Dimensions { get; set; }
+
+    /// <summary>输出向量归一化合同。</summary>
+    public EmbeddingNormalization Normalization { get; set; } = EmbeddingNormalization.None;
+
+    /// <summary>向量距离度量。</summary>
+    public KnnMetric Metric { get; set; } = KnnMetric.Cosine;
+
+    /// <summary>RAG embedding profile 的合同版本。</summary>
+    public string ProfileVersion { get; set; } = "openai-compatible-v1";
+
+    /// <summary>内容外发策略，旧 openai 配置默认为显式配置 provider。</summary>
+    public SemanticDataEgressMode DataEgressMode { get; set; } = SemanticDataEgressMode.ConfiguredProvider;
+
+    /// <summary>可选的精确外发目标，通常填写规范化后的 base URL。</summary>
+    public string? DataEgressTarget { get; set; }
+
+    /// <summary>是否在 provider 调用前后写入脱敏审计。</summary>
+    public bool AuditRequired { get; set; } = true;
+
+    /// <summary>单次请求体最大字节数。</summary>
+    public int MaxRequestBytes { get; set; } = 1_048_576;
+
+    /// <summary>单次响应体最大字节数。</summary>
+    public int MaxResponseBytes { get; set; } = 4 * 1024 * 1024;
+
+    /// <summary>provider 最大并发请求数。</summary>
+    public int MaxConcurrency { get; set; } = 8;
+
+    /// <summary>自动重试次数。默认 0，避免未知提交结果被盲目重放。</summary>
+    public int MaxRetries { get; set; }
+
+    /// <summary>重试间隔，仅供显式安全重试策略使用。</summary>
+    public int RetryDelayMilliseconds { get; set; } = 200;
 
     /// <summary>
     /// 请求超时（秒）。默认 <c>60</c>。
@@ -380,29 +436,61 @@ public sealed class CopilotChatOptions
     /// </summary>
     public string Provider { get; set; } = "openai";
 
-    /// <summary>
-    /// OpenAI-compatible 服务端点。
-    /// </summary>
+    /// <summary>OpenAI-compatible 服务端点，旧配置继续使用该字段。</summary>
     public string? Endpoint { get; set; }
 
-    /// <summary>
-    /// OpenAI-compatible API Key。
-    /// </summary>
+    /// <summary>OpenAI-compatible 基地址，配置后优先于 Endpoint。</summary>
+    public string? BaseUrl { get; set; }
+
+    /// <summary>API 路径前缀，例如 <c>v1</c>。</summary>
+    public string? ApiPath { get; set; }
+
+    /// <summary>模型发现路径，相对于 base URL。</summary>
+    public string ModelsPath { get; set; } = "models";
+
+    /// <summary>chat completion 路径，相对于 base URL。</summary>
+    public string CompletionsPath { get; set; } = "chat/completions";
+
+    /// <summary>OpenAI-compatible API Key。普通配置快照和审计不会保存其值。</summary>
     public string? ApiKey { get; set; }
 
-    /// <summary>
-    /// chat 模型名。
-    /// </summary>
+    /// <summary>chat 模型名。为空时允许通过 /models 选择默认模型。</summary>
     public string? Model { get; set; }
 
-    /// <summary>
-    /// （M8）可供前端 CopilotDock 下拉选择的模型列表。仅用于 UI 预填，实际能否调用取决于上游服务。
-    /// </summary>
+    /// <summary>模型或服务端 revision。为空时保持未知。</summary>
+    public string? ModelRevision { get; set; }
+
+    /// <summary>RAG/analysis profile 的合同版本。</summary>
+    public string ProfileVersion { get; set; } = "openai-compatible-v1";
+
+    /// <summary>内容外发策略，旧 openai 配置默认为显式配置 provider。</summary>
+    public SemanticDataEgressMode DataEgressMode { get; set; } = SemanticDataEgressMode.ConfiguredProvider;
+
+    /// <summary>可选的精确外发目标，通常填写规范化后的 base URL。</summary>
+    public string? DataEgressTarget { get; set; }
+
+    /// <summary>是否在 provider 调用前后写入脱敏审计。</summary>
+    public bool AuditRequired { get; set; } = true;
+
+    /// <summary>单次请求体最大字节数。</summary>
+    public int MaxRequestBytes { get; set; } = 1_048_576;
+
+    /// <summary>单次响应体最大字节数。</summary>
+    public int MaxResponseBytes { get; set; } = 4 * 1024 * 1024;
+
+    /// <summary>provider 最大并发请求数。</summary>
+    public int MaxConcurrency { get; set; } = 8;
+
+    /// <summary>自动重试次数。默认 0，避免未知提交结果被盲目重放。</summary>
+    public int MaxRetries { get; set; }
+
+    /// <summary>重试间隔，仅供显式安全重试策略使用。</summary>
+    public int RetryDelayMilliseconds { get; set; } = 200;
+
+    /// <summary>（M8）可供前端 CopilotDock 下拉选择的模型列表。仅用于 UI 预填，实际能否调用取决于上游服务。</summary>
     public List<string> AvailableModels { get; set; } = new();
 
-    /// <summary>
-    /// 请求超时（秒）。默认 <c>60</c>。
-    /// </summary>
+    /// <summary>请求超时（秒）。默认 <c>60</c>。</summary>
     public int TimeoutSeconds { get; set; } = 60;
 }
 

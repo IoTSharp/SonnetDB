@@ -77,10 +77,17 @@ internal sealed class RagParentContextIndex
             if (overlap < 0) text.Append('\n');
             var chunk = current.Chunk;
             text.Append(chunk.Text.AsSpan(Math.Max(0, overlap)));
-            citations[i] = new(chunk.Id, chunk.Section, chunk.SourceLocation);
+            citations[i] = new(chunk.Id, chunk.Section, chunk.SourceLocation)
+            {
+                SourceMetadata = chunk.SourceMetadata,
+                AuthorizationSnapshotId = chunk.AuthorizationSnapshotId,
+            };
             previous = current;
         }
-        return new(center.SectionNumber, text.ToString(), Array.AsReadOnly(citations));
+        return new(center.SectionNumber, text.ToString(), Array.AsReadOnly(citations))
+        {
+            AuthorizationSnapshotId = center.Chunk.AuthorizationSnapshotId,
+        };
 
         Entry? At(int index) => _byPosition.GetValueOrDefault((center.Chunk.ContentId, index));
 

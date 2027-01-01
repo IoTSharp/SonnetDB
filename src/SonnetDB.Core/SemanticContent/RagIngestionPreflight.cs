@@ -84,6 +84,7 @@ internal static class RagIngestionPreflight
         IReadOnlyDictionary<string, string> metadata = manifest.Metadata
             ?? throw new ArgumentException($"{path}.Metadata 不能为 null。", parameterName);
         Dictionary<string, string> frozenMetadata = FreezeMetadata(metadata, path + ".Metadata", parameterName);
+        RagSourceMetadata? frozenSourceMetadata = RagMetadataContract.Freeze(manifest.SourceMetadata, manifest);
 
         int chunkCount = chunkSource.Count;
         cancellationToken.ThrowIfCancellationRequested();
@@ -137,6 +138,7 @@ internal static class RagIngestionPreflight
             Segments = segments,
             Embeddings = embeddings,
             Metadata = frozenMetadata,
+            SourceMetadata = frozenSourceMetadata,
         };
         cancellationToken.ThrowIfCancellationRequested();
         SemanticContentValidator.ValidateOrThrow(

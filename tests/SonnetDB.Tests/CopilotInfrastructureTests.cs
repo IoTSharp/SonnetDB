@@ -521,15 +521,17 @@ public sealed class CopilotInfrastructureTests : IAsyncLifetime
             },
             new StubHttpClientFactory(new StaticResponseHandler(HttpStatusCode.Unauthorized, "chat failed")));
 
-        var embeddingError = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var embeddingError = await Assert.ThrowsAsync<ProviderRequestException>(async () =>
             await embeddingProvider.EmbedAsync("hello"));
-        var chatError = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var chatError = await Assert.ThrowsAsync<ProviderRequestException>(async () =>
             await chatProvider.CompleteAsync([new AiMessage("user", "hello")]));
 
-        Assert.Contains("returned 400", embeddingError.Message);
-        Assert.Contains("embedding failed", embeddingError.Message);
-        Assert.Contains("returned 401", chatError.Message);
-        Assert.Contains("chat failed", chatError.Message);
+        Assert.Equal(ProviderErrorCode.ProviderUnavailable, embeddingError.ErrorCode);
+        Assert.Equal(ProviderSubmissionState.Failed, embeddingError.SubmissionState);
+        Assert.Equal(ProviderErrorCode.Unauthorized, chatError.ErrorCode);
+        Assert.Equal(ProviderSubmissionState.Failed, chatError.SubmissionState);
+        Assert.DoesNotContain("embedding failed", embeddingError.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("chat failed", chatError.Message, StringComparison.Ordinal);
     }
 
     [Fact]

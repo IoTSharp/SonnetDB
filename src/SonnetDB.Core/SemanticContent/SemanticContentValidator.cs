@@ -49,6 +49,12 @@ public static class SemanticContentValidator
             Add(failures, "sizeBytes", "minimum", "sizeBytes 不能为负数。");
 
         ValidateState(manifest.IndexState, failures, "indexState");
+        foreach (SemanticContentValidationFailure failure in RagMetadataContract.Validate(
+            manifest.SourceMetadata,
+            manifest))
+        {
+            Add(failures, failure.Path, failure.Rule, failure.Message);
+        }
         ValidateChunks(manifest.Chunks, failures, cancellationToken);
         ValidateSegments(manifest.Segments, failures, cancellationToken);
         ValidateBindings(manifest, profiles, failures, cancellationToken);

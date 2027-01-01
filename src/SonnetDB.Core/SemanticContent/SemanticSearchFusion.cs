@@ -98,6 +98,8 @@ public static class SemanticSearchFusion
                 SourceLocation = candidate.SourceLocation,
                 ChunkId = candidate.ChunkId,
                 Metadata = candidate.Metadata,
+                SourceMetadata = candidate.SourceMetadata,
+                AuthorizationSnapshotId = candidate.AuthorizationSnapshotId,
             };
         }).OrderByDescending(static hit => hit.Score).ThenBy(static hit => hit.Id, StringComparer.Ordinal);
         if (options.DeduplicateByContent)

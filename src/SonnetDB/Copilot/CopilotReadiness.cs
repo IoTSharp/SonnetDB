@@ -166,7 +166,7 @@ public sealed class CopilotReadiness
 
         if (string.Equals(options.Provider, "openai", StringComparison.OrdinalIgnoreCase))
         {
-            if (!TryValidateAbsoluteUri(options.Endpoint, out _))
+            if (!TryCreateProviderUri(options.Endpoint, options.BaseUrl, options.ApiPath, out _))
             {
                 reason = "embedding.endpoint_invalid";
                 return false;
@@ -200,7 +200,7 @@ public sealed class CopilotReadiness
             return false;
         }
 
-        if (!TryValidateAbsoluteUri(options.Endpoint, out _))
+        if (!TryCreateProviderUri(options.Endpoint, options.BaseUrl, options.ApiPath, out _))
         {
             reason = "chat.endpoint_invalid";
             return false;
@@ -228,6 +228,13 @@ public sealed class CopilotReadiness
             return false;
 
         return uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp;
+    }
+
+    internal static bool TryCreateProviderUri(string? endpoint, string? baseUrl, string? apiPath, out Uri? uri)
+    {
+        (Uri? resolved, string? _) = OpenAICompatibleProviderClient.CreateBaseUri(endpoint, baseUrl, apiPath);
+        uri = resolved;
+        return uri is not null;
     }
 
     private static bool TryGetFullPath(string? raw, out string path)

@@ -25,8 +25,28 @@ public sealed class CopilotRagProfileOptions
     /// <summary>外发与审计策略。</summary>
     public CopilotRagEgressOptions DataEgressPolicy { get; set; } = new();
 
-    internal EmbeddingProfile ToProfile() => new(Id, Provider, Model, Revision, Dimensions, Metric, Normalization,
-        SupportedModalities.ToArray(), new(DataEgressPolicy.Mode, DataEgressPolicy.Target, DataEgressPolicy.AuditRequired));
+    /// <summary>可选的 provider identity，和能力快照 hash 一起绑定到 generation。</summary>
+    public string? ProviderIdentity { get; set; }
+
+    /// <summary>可选的 provider capability/configuration snapshot SHA-256。</summary>
+    public string? CapabilitySnapshotHash { get; set; }
+
+    internal EmbeddingProfile ToProfile()
+    {
+        var profile = new EmbeddingProfile(Id, Provider, Model, Revision, Dimensions, Metric, Normalization,
+            SupportedModalities.ToArray(), new(DataEgressPolicy.Mode, DataEgressPolicy.Target, DataEgressPolicy.AuditRequired));
+        return string.IsNullOrWhiteSpace(CapabilitySnapshotHash)
+            ? profile
+            : profile with
+            {
+                ProviderCapability = new ProviderCapabilityBinding(
+                    ProviderIdentity ?? Provider,
+                    CapabilitySnapshotHash.Trim(),
+                    Model,
+                    Revision,
+                    Dimensions),
+            };
+    }
 }
 
 /// <summary>RAG 配置绑定使用的显式外发策略。</summary>

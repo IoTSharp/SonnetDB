@@ -118,6 +118,14 @@ internal sealed partial class SonnetDbMcpTools
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidSql, ex.Message);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -170,6 +178,14 @@ internal sealed partial class SonnetDbMcpTools
 
             return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpMeasurementListResult);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -208,6 +224,14 @@ internal sealed partial class SonnetDbMcpTools
             var tsdb = contextAccessor.GetDatabase();
             var payload = schemaCache.GetMeasurementSchema(databaseName, name, tsdb);
             return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpMeasurementSchemaResult);
+        }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
         }
         catch (ArgumentException ex)
         {
@@ -287,6 +311,14 @@ internal sealed partial class SonnetDbMcpTools
 
             return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpSampleRowsResult);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -341,6 +373,14 @@ internal sealed partial class SonnetDbMcpTools
         catch (SqlParseException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidSql, ex.Message);
+        }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
         }
         catch (ArgumentException ex)
         {
@@ -428,6 +468,14 @@ internal sealed partial class SonnetDbMcpTools
                 SonnetDbMcpErrorCodes.RequestCancelled,
                 "docs_search 已取消。",
                 retryable: true);
+        }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
         }
         catch (ArgumentException ex)
         {
@@ -532,6 +580,14 @@ internal sealed partial class SonnetDbMcpTools
                 "search_knowledge 已取消。",
                 retryable: true);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -628,6 +684,14 @@ internal sealed partial class SonnetDbMcpTools
                 SonnetDbMcpErrorCodes.RequestCancelled,
                 "get_knowledge_chunk 已取消。",
                 retryable: true);
+        }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
         }
         catch (ArgumentException ex)
         {
@@ -755,6 +819,14 @@ internal sealed partial class SonnetDbMcpTools
                 "get_knowledge_evidence 已取消。",
                 retryable: true);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -858,6 +930,14 @@ internal sealed partial class SonnetDbMcpTools
                 "get_knowledge_document 已取消。",
                 retryable: true);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -921,6 +1001,14 @@ internal sealed partial class SonnetDbMcpTools
                 "skill_search 已取消。",
                 retryable: true);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -976,6 +1064,14 @@ internal sealed partial class SonnetDbMcpTools
                 skill.Source);
             return SonnetDbMcpResults.Success(payload, ServerJsonContext.Default.McpSkillLoadResult);
         }
+        catch (McpKnowledgeAuthorizationException ex)
+        {
+            return SonnetDbMcpResults.StructuredError(
+                ex.Code,
+                ex.Message,
+                new McpToolErrorResult(ex.Code, ex.Message, false),
+                ServerJsonContext.Default.McpToolErrorResult);
+        }
         catch (ArgumentException ex)
         {
             return SonnetDbMcpResults.Error(SonnetDbMcpErrorCodes.InvalidArgument, ex.Message);
@@ -991,7 +1087,9 @@ internal sealed partial class SonnetDbMcpTools
         if (!string.IsNullOrWhiteSpace(requested)
             && !string.Equals(requested, current, StringComparison.Ordinal))
         {
-            throw new ArgumentException("database 必须与当前 MCP endpoint 绑定的数据库一致。", nameof(requested));
+            throw new McpKnowledgeAuthorizationException(
+                SonnetDbMcpErrorCodes.AuthorizationDenied,
+                "请求的 database 不属于当前 MCP endpoint 授权范围。");
         }
     }
 
@@ -1008,6 +1106,10 @@ internal sealed partial class SonnetDbMcpTools
     {
         if (requested is null)
             return null;
+        if (requested.Length == 0)
+            throw new McpKnowledgeAuthorizationException(
+                SonnetDbMcpErrorCodes.AuthorizationEmpty,
+                "allowedDocumentIds 为空，当前请求没有可回读的授权文档。");
         if (requested.Length > 10_000)
             throw new ArgumentOutOfRangeException(nameof(requested), "allowedDocumentIds 不能超过 10000 项。");
 

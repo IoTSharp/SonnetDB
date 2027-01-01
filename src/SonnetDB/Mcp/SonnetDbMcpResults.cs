@@ -32,6 +32,9 @@ internal static class SonnetDbMcpErrorCodes
     public const string KnowledgeDocumentNotFound = "knowledge_document_not_found";
     public const string KnowledgeEvidenceUnavailable = "knowledge_evidence_unavailable";
     public const string RequestCancelled = "request_cancelled";
+    public const string Forbidden = "forbidden";
+    public const string AuthorizationEmpty = "authorization_empty";
+    public const string AuthorizationDenied = "authorization_denied";
     public const string OperationFailed = "operation_failed";
 }
 
@@ -152,7 +155,14 @@ internal sealed record McpKnowledgeSearchResult(
     string? GenerationId,
     long? GenerationRevision,
     string? ProfileId,
-    IReadOnlyList<McpKnowledgeSearchHit> Hits) : McpContractResult;
+    IReadOnlyList<McpKnowledgeSearchHit> Hits) : McpContractResult
+{
+    public string AuthorizationSnapshotId { get; init; } = "auth-implicit-database";
+    public string FilterId { get; init; } = "filter-none";
+    public string BudgetId { get; init; } = "mcp-facade-v1-15s-256k";
+    public string TraceId { get; init; } = "mcp-unknown-trace";
+    public string SearchMode { get; init; } = "hybrid";
+}
 
 /// <summary>
 /// MCP tool <c>get_knowledge_chunk</c> 的同 generation 证据回读结果。
@@ -173,7 +183,13 @@ internal sealed record McpKnowledgeChunkResult(
     int Ordinal,
     long? StartOffset,
     long? EndOffset,
-    SemanticContentSourceLocation? SourceLocation) : McpContractResult;
+    SemanticContentSourceLocation? SourceLocation) : McpContractResult
+{
+    public string AuthorizationSnapshotId { get; init; } = "auth-implicit-database";
+    public string FilterId { get; init; } = "filter-none";
+    public string BudgetId { get; init; } = "mcp-facade-v1-15s-256k";
+    public string TraceId { get; init; } = "mcp-unknown-trace";
+}
 
 /// <summary>
 /// MCP tool <c>get_knowledge_evidence</c> 的已核对文本范围。
@@ -193,7 +209,13 @@ internal sealed record McpKnowledgeEvidenceResult(
     string QuotedText,
     string? Source,
     string? Section,
-    SemanticContentSourceLocation? SourceLocation) : McpContractResult;
+    SemanticContentSourceLocation? SourceLocation) : McpContractResult
+{
+    public string AuthorizationSnapshotId { get; init; } = "auth-implicit-database";
+    public string FilterId { get; init; } = "filter-none";
+    public string BudgetId { get; init; } = "mcp-facade-v1-15s-256k";
+    public string TraceId { get; init; } = "mcp-unknown-trace";
+}
 
 /// <summary>
 /// MCP tool <c>get_knowledge_document</c> 的单条分块引用。
@@ -223,7 +245,13 @@ internal sealed record McpKnowledgeDocumentResult(
     string MimeType,
     long SizeBytes,
     IReadOnlyDictionary<string, string> Metadata,
-    IReadOnlyList<McpKnowledgeDocumentChunk> Chunks) : McpContractResult;
+    IReadOnlyList<McpKnowledgeDocumentChunk> Chunks) : McpContractResult
+{
+    public string AuthorizationSnapshotId { get; init; } = "auth-implicit-database";
+    public string FilterId { get; init; } = "filter-none";
+    public string BudgetId { get; init; } = "mcp-facade-v1-15s-256k";
+    public string TraceId { get; init; } = "mcp-unknown-trace";
+}
 
 /// <summary>
 /// MCP tool <c>skill_search</c> 的单条命中（PR #65）。
@@ -441,6 +469,28 @@ internal static class SonnetDbMcpResults
                     Text = JsonSerializer.Serialize(payload, ServerJsonContext.Default.McpToolErrorResult),
                 },
             ],
+            IsError = true,
+        };
+    }
+
+    /// <summary>生成带 source-generated structured content 的稳定 MCP 错误。</summary>
+    public static CallToolResult StructuredError<T>(string code, string message, T payload, JsonTypeInfo<T> typeInfo, bool retryable = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+
+        var json = JsonSerializer.Serialize(payload, typeInfo);
+        using var document = JsonDocument.Parse(json);
+        return new CallToolResult
+        {
+            Content =
+            [
+                new TextContentBlock { Text = message },
+                new TextContentBlock { Text = json },
+            ],
+            StructuredContent = document.RootElement.Clone(),
             IsError = true,
         };
     }

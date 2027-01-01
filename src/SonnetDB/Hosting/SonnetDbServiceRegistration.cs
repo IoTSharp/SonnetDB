@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using SonnetDB;
 using SonnetDB.Auth;
 using SonnetDB.Coap;
 using SonnetDB.Configuration;
@@ -77,6 +78,10 @@ internal static class SonnetDbServiceRegistration
         builder.Services.AddSingleton<SlowQueryDiagnostics>();
         builder.Services.AddSingleton<DiagnosticDumpService>();
         builder.Services.AddSingleton<SystemAboutService>();
+        builder.Services.AddSingleton<AnalysisJobService>();
+        builder.Services.AddSingleton<IAnalysisJobRunner, NotSupportedAnalysisJobRunner>();
+        builder.Services.AddSingleton<AnalysisJobDispatcher>();
+        builder.Services.AddHostedService<AnalysisJobWorker>();
         builder.Services.AddSingleton<SonnetDbMcpContextAccessor>();
         builder.Services.AddSingleton<SonnetDbMcpSchemaCache>();
         builder.Services.AddSingleton<SonnetDbMcpExplainSqlService>();
@@ -186,6 +191,7 @@ internal static class SonnetDbServiceRegistration
         });
         builder.Services.AddSingleton<CopilotReadiness>();
         builder.Services.AddSingleton<CopilotInFlightTracker>();
+        builder.Services.AddSingleton<IProviderEgressAuditSink, InMemoryProviderEgressAuditSink>();
         builder.Services.AddHttpClient();
         builder.Services.AddHttpClient("copilot-rag-embedding")
             .ConfigurePrimaryHttpMessageHandler(static () => new HttpClientHandler { AllowAutoRedirect = false });
@@ -210,11 +216,27 @@ internal static class SonnetDbServiceRegistration
                 "copilot_embedding_provider_reachable",
                 failureStatus: HealthStatus.Degraded,
                 tags: ["ready", "provider"]);
+        builder.Services.AddSingleton<OpenAICompatibleEmbeddingProvider>(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<ServerOptions>>().Value.Copilot.Embedding;
+            return new OpenAICompatibleEmbeddingProvider(
+                options,
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetRequiredService<IProviderEgressAuditSink>());
+        });
+        builder.Services.AddSingleton<OpenAICompatibleChatProvider>(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<ServerOptions>>().Value.Copilot.Chat;
+            return new OpenAICompatibleChatProvider(
+                options,
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetRequiredService<IProviderEgressAuditSink>());
+        });
         builder.Services.AddSingleton<IEmbeddingProvider>(sp =>
         {
             var options = sp.GetRequiredService<IOptions<ServerOptions>>().Value.Copilot.Embedding;
             if (string.Equals(options.Provider, "openai", StringComparison.OrdinalIgnoreCase))
-                return new OpenAICompatibleEmbeddingProvider(options, sp.GetRequiredService<IHttpClientFactory>());
+                return sp.GetRequiredService<OpenAICompatibleEmbeddingProvider>();
             if (string.Equals(options.Provider, "local", StringComparison.OrdinalIgnoreCase))
                 // LocalOnnxEmbeddingProvider 自己保留 profile/path/runtime fallback 状态，
                 // 因此即使资源缺失也必须实例化它，才能在 readiness/status 中如实暴露原因。
@@ -228,7 +250,7 @@ internal static class SonnetDbServiceRegistration
         {
             var options = sp.GetRequiredService<IOptions<ServerOptions>>().Value.Copilot.Chat;
             if (string.Equals(options.Provider, "openai", StringComparison.OrdinalIgnoreCase))
-                return new OpenAICompatibleChatProvider(options, sp.GetRequiredService<IHttpClientFactory>());
+                return sp.GetRequiredService<OpenAICompatibleChatProvider>();
 
             throw new InvalidOperationException($"Unsupported copilot chat provider '{options.Provider}'.");
         });

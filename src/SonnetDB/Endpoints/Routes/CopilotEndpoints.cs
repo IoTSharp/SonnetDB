@@ -28,6 +28,25 @@ internal static partial class SonnetDbEndpoints
 
         CopilotStateEndpointHandler.Map(app, app.Services.GetRequiredService<CopilotStateStore>());
 
+        app.MapGet("/v1/copilot/providers/status", (RequestDelegate)(async ctx =>
+        {
+            if (!DatabaseAccessEvaluator.IsServerAdmin(ctx))
+            {
+                await WriteSimpleErrorAsync(ctx, StatusCodes.Status403Forbidden, "forbidden",
+                    "/v1/copilot/providers/status 仅 admin 可调用。").ConfigureAwait(false);
+                return;
+            }
+
+            var chat = await app.Services.GetRequiredService<OpenAICompatibleChatProvider>()
+                .GetCapabilityStatusAsync(ctx.RequestAborted).ConfigureAwait(false);
+            var embedding = await app.Services.GetRequiredService<OpenAICompatibleEmbeddingProvider>()
+                .GetCapabilityStatusAsync(ctx.RequestAborted).ConfigureAwait(false);
+            var audit = app.Services.GetRequiredService<IProviderEgressAuditSink>().Read(50);
+            var response = new CopilotProviderStatusResponse(chat, embedding, audit);
+            await Results.Json(response, ServerJsonContext.Default.CopilotProviderStatusResponse)
+                .ExecuteAsync(ctx).ConfigureAwait(false);
+        }));
+
         AiEndpointHandler.Map(
             app,
             aiConfigStore,
