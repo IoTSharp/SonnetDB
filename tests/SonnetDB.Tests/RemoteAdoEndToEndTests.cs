@@ -117,7 +117,7 @@ public sealed class RemoteAdoEndToEndTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task RemoteScript_MissingPreciseParameterRejectsBeforeWritingPrefix()
+    public async Task RemoteScript_MissingPreciseParameterUsesGlobalFallbackAndStopsMissingPosition()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var connection = OpenRemote();
@@ -126,12 +126,12 @@ public sealed class RemoteAdoEndToEndTests : IAsyncLifetime
         await command.ExecuteNonQueryAsync(deadline.Token);
         command.CommandText = "INSERT INTO script_missing(id) VALUES(1); INSERT INTO script_missing(id, stamp) VALUES(2, @missing)";
         command.Parameters.AddWithValue("@known", DateTime.UnixEpoch);
+        await command.ExecuteNonQueryAsync(deadline.Token);
+        command.CommandText = "INSERT INTO script_missing(id, stamp) VALUES(3, ?); INSERT INTO script_missing(id, stamp) VALUES(4, ?)";
         await Assert.ThrowsAsync<InvalidOperationException>(() => command.ExecuteNonQueryAsync(deadline.Token));
-        command.CommandText = "INSERT INTO script_missing(id, stamp) VALUES(1, ?); INSERT INTO script_missing(id, stamp) VALUES(2, ?)";
-        Assert.Throws<InvalidOperationException>(() => command.ExecuteNonQuery());
         command.Parameters.Clear();
         command.CommandText = "SELECT count(*) FROM script_missing";
-        Assert.Equal(0L, await command.ExecuteScalarAsync(deadline.Token));
+        Assert.Equal(2L, await command.ExecuteScalarAsync(deadline.Token));
     }
 
     [Theory]

@@ -93,9 +93,15 @@ using var r = q.ExecuteReader();
 - 提交响应不可用时，ADO 首先回读同一会话。只有服务端仍报告 `active`，且请求未被取消时，才允许对同一会话重试一次。存储恢复中或 Server 重启后，会话状态可能是 `unknown` 或不可查询。此时保留业务操作标识，在新连接中读回业务行及审计记录，再决定如何处理。进程内的事务终态有保留期限。
 - 轻事务可在同一数据库内提交多个关系表的 `INSERT` / `UPDATE` / `DELETE` 和[支持的关系 DDL](sql-reference.md#关系表轻事务)。measurement / document 写入、嵌套事务和跨数据库事务仍超出此范围。
 
-远程 `SndbCommand` 的 `CommandText` 包含多条以分号分隔的 SQL 时，会按顺序发送到 `/v1/db/{db}/sql/batch`，结果由同一个 `DbDataReader` 通过 `NextResult` 消费。客户端脚本最多包含 128 条语句。脚本可以包含 `BEGIN`、`SAVEPOINT`、`ROLLBACK TO`、`RELEASE` 和 `COMMIT`，但不能再绑定 `SndbTransaction`，否则会与客户端事务状态重复。脚本发送后发生连接断开、超时或结果流损坏时，事务结果为 `UNKNOWN`，客户端不会自动重发，调用方应按业务键或事务状态对账。
+`SndbCommand.CommandText` 可以包含多条以分号分隔的 SQL。嵌入式和远程连接使用相同的顶层分割规则，远程模式按一次 `/v1/db/{db}/sql/batch` 请求发送。脚本最多包含 128 条语句，SQL 文本最多 1,048,576 个 UTF-8 字节。字符串、双引号标识符、行注释、块注释和触发器体内的分号都会保留在所属语句中。
 
-执行 EF Core 默认迁移脚本时，用同一个打开的 `SndbConnection` 串行调用 `ExecuteNonQuery` 或 `ExecuteNonQueryAsync`，每个命令提交一条脚本语句。单独执行 `START TRANSACTION` 后，后续命令自动加入当前连接的 SQL 事务，直到执行 `COMMIT` 或 `ROLLBACK`。如有命令失败，停止执行脚本并回滚当前事务，或关闭连接。脚本事务期间请留空 `Command.Transaction`，同一连接在一个时间点只能有一个事务。已提交的事务块和块外语句会保留。
+命令开始前会完成整批语法预检并冻结参数。命名参数先按名称匹配，缺名时按整个脚本的占位符出现序号回退。`?` 也按整个脚本的出现序号绑定。重复命名参数继续使用同名值，后续修改命令参数不会改变已经开始的脚本。
+
+`NextResult` 按语句顺序切换结果。DDL 和 DML 结果没有行，当前组的 `RecordsAffected` 报告影响行数。`ExecuteNonQuery` 会消费所有结果并返回最后一组的影响行数，最后一组为 SELECT 时返回 `-1`。`ExecuteScalar` 返回第一组首值并继续消费后续结果。`CommandBehavior.SingleResult` 只执行并暴露第一条语句。
+
+脚本可以包含 `BEGIN`、`START TRANSACTION`、`SAVEPOINT`、`ROLLBACK TO`、`RELEASE`、`COMMIT` 和 `ROLLBACK`。包含这些控制语句的脚本不能绑定 `SndbTransaction`。脚本没有事务控制语句时，多条 SQL 可以绑定到同一个 `SndbTransaction`。无显式脚本事务时，失败会停止后续语句，已经成功的前置语句会保留。脚本发送后发生连接断开、超时或结果流损坏时，提交结果为 `UNKNOWN`，客户端不会自动重发，调用方应按业务键或事务状态对账。
+
+执行 EF Core 默认迁移脚本时，可以继续用同一个打开的 `SndbConnection` 串行调用 `ExecuteNonQuery` 或 `ExecuteNonQueryAsync`。如果迁移器发送事务控制脚本，请把控制语句保留在同一个 `CommandText` 中并留空 `Command.Transaction`。普通多语句 DDL/DML 也会按顺序执行，失败后停止后缀语句。
 
 ## 远程模式示例
 

@@ -7,8 +7,8 @@ namespace SonnetDB.Data.Internal;
 /// <summary>按 SQL 词法边界预检只读多结果查询，并冻结延迟执行使用的参数。</summary>
 internal static class SqlSelectBatch
 {
-    internal const int MaximumStatements = 128;
-    internal const int MaximumSqlLength = 1024 * 1024;
+    internal const int MaximumStatements = SqlScriptLimits.MaximumStatements;
+    internal const int MaximumSqlLength = SqlScriptLimits.MaximumSqlBytes;
 
     public static IReadOnlyList<string>? TryCreate(
         string sql,
@@ -33,8 +33,8 @@ internal static class SqlSelectBatch
             cancellationToken.ThrowIfCancellationRequested();
             next = lexer.NextToken();
             if (separatorSeen && next.Kind is not (TokenKind.Semicolon or TokenKind.EndOfFile)
-                && sql.Length > MaximumSqlLength)
-                throw new NotSupportedException($"多结果查询 SQL 不能超过 {MaximumSqlLength} 个字符。");
+                && Encoding.UTF8.GetByteCount(sql) > MaximumSqlLength)
+                throw new NotSupportedException($"多结果查询 SQL 不能超过 {MaximumSqlLength} 个 UTF-8 字节。");
             separatorSeen |= next.Kind == TokenKind.Semicolon;
             tokens.Add(next);
         } while (next.Kind != TokenKind.EndOfFile);

@@ -2,6 +2,7 @@
 using System.Data.Common;
 using SonnetDB.Data.Embedded;
 using SonnetDB.Data.Internal;
+using SonnetDB.Data.Remote;
 using SonnetDB.Exceptions;
 using SonnetDB.Sql;
 
@@ -423,20 +424,50 @@ public sealed class SndbCommand : DbCommand
                 .ConfigureAwait(false);
         }
 
-        // #213：不再在此处做字符串字面量替换。原始 SQL + 参数下沉给具体连接实现：
-        // 嵌入式走 Core AST 值绑定（防注入 + 复用解析缓存）；远程仍在其 impl 内按需绑定。
-        var batch = SqlSelectBatch.TryCreate(
-            _commandText, _parameters, impl is EmbeddedConnectionImpl,
-            cancellationToken, out var frozenParameters);
-        if (batch is not null)
+        // #213：不再在此处做字符串字面量替换。单语句 SQL 下沉给具体连接实现，
+        // 多语句 SQL 先按共同脚本合同完整预检并冻结参数，再由嵌入式或远程实现执行。
+        SqlCommandBatch? script = null;
+        if (_commandType == CommandType.Text && _commandText.Contains(';'))
+            script = SqlCommandBatch.TryCreate(_commandText, _parameters, cancellationToken);
+        if (script is not null)
         {
-            var first = await impl.ExecuteAsync(batch[0], frozenParameters!, behavior, transactionState, cancellationToken)
-                .ConfigureAwait(false);
-            if ((behavior & CommandBehavior.SingleResult) != 0)
-                return first;
-            return new BatchExecutionResult(first, batch.Count,
-                (index, token) => impl.ExecuteAsync(batch[index], frozenParameters!, behavior, transactionState, token));
+            if (transactionState is not null && script.ContainsTransactionControl)
+            {
+                throw new InvalidOperationException(
+                    "包含 BEGIN、COMMIT、ROLLBACK 或保存点的多语句 CommandText 不能与 SndbTransaction 同时使用。");
+            }
+
+            if (impl is EmbeddedConnectionImpl embedded)
+            {
+                return await embedded.ExecuteScriptAsync(
+                        script.Statements, script.Parameters, behavior, transactionState, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (impl is RemoteConnectionImpl)
+            {
+                return await impl.ExecuteAsync(
+                        script.CommandText, script.Parameters, behavior, transactionState, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            // 测试替身和其它旧连接实现仍保留只读多结果的兼容路径。
+            var selectBatch = SqlSelectBatch.TryCreate(
+                _commandText, _parameters, allowNamedParameterOrdinalFallback: true,
+                cancellationToken, out var frozenParameters);
+            if (selectBatch is not null)
+            {
+                var first = await impl.ExecuteAsync(
+                        selectBatch[0], frozenParameters!, behavior, transactionState, cancellationToken)
+                    .ConfigureAwait(false);
+                if ((behavior & CommandBehavior.SingleResult) != 0)
+                    return first;
+                return new BatchExecutionResult(first, selectBatch.Count,
+                    (index, token) => impl.ExecuteAsync(
+                        selectBatch[index], frozenParameters!, behavior, transactionState, token));
+            }
         }
+
         RejectUnsupportedLockingRead(_commandText);
         return await impl.ExecuteAsync(_commandText, _parameters, behavior, transactionState, cancellationToken)
             .ConfigureAwait(false);

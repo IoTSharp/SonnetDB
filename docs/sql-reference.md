@@ -675,7 +675,9 @@ COMMIT;
 
 SQL 保存点由嵌入式 Core、在事务内的 ADO.NET `SndbCommand` 和远程 SQL 会话执行。ADO.NET 显式事务通过 `SndbTransaction` 提交和回滚，逐条执行的文本事务通过 `START TRANSACTION`、`COMMIT` 和完整 `ROLLBACK` 控制。远程无会话事务会把保存点语句按原顺序加入提交批次，提交前的预览结果对保存点语句报告零影响行，最终语义由服务端批次执行；网络响应未知时不得自动重放。保存点不跨连接、连接关闭、事务提交或回滚，也不构成跨进程协调协议。
 
-远程 ADO.NET 的单个 `SndbCommand.CommandText` 可以包含以分号分隔的多条 SQL。客户端会把可解析脚本发送到 `/v1/db/{db}/sql/batch`，并通过 `DbDataReader.NextResult` 顺序消费每条语句的结果。脚本可以包含 `BEGIN`、保存点、`ROLLBACK TO`、`RELEASE` 和 `COMMIT`，不能同时绑定 `SndbTransaction`。脚本结果流在首条 `BEGIN` 或 DML 返回非负影响数时仍必须完整消费，否则后续提交可能尚未执行就被连接关闭。脚本发送后取消、连接断开或响应损坏时，提交状态为 `UNKNOWN`，客户端不自动重发。
+ADO.NET 的单个 `SndbCommand.CommandText` 可以包含以分号分隔的多条 SQL。嵌入式和远程连接使用同一套顶层脚本边界。远程模式将脚本发送到 `/v1/db/{db}/sql/batch`，并通过 `DbDataReader.NextResult` 顺序消费每条语句的结果。脚本最多包含 128 条语句，SQL 文本最多 1,048,576 个 UTF-8 字节。参数在命令启动时冻结，命名参数缺名时按全脚本出现序号回退，位置参数也按全脚本出现序号绑定。
+
+脚本可以包含 `BEGIN`、`START TRANSACTION`、保存点、`ROLLBACK TO`、`RELEASE`、`COMMIT` 和 `ROLLBACK`。包含这些控制语句时不能同时绑定 `SndbTransaction`。没有脚本控制语句时，多条语句可以绑定同一个 `SndbTransaction`。默认按顺序执行，失败后停止后续语句，显式事务会回滚。取消、连接断开或响应损坏时，已发送脚本的提交状态为 `UNKNOWN`，客户端不自动重发。
 - 已入队事件保留定义、原 caller 和调用祖先链。随后启停、重命名、排序或删除定义只影响后续 DML；依赖表 schema 被替换、删除或重建时，提交以 `routine_dependency` 拒绝过期依赖。
 - body 只允许基础关系表 INSERT/UPDATE/DELETE 及受支持的纯 SQL 查询和内置函数；提交中间接执行的普通触发器也接受此校验。禁止 UDF、被用户覆盖的内置函数、应用表值回调、CALL、DDL、独立 SELECT、视图、文件/JSON_FILE/GRAPH_TABLE 及其他数据模型入口。
 

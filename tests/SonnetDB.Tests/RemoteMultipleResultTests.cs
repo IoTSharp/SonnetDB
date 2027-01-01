@@ -49,7 +49,9 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
             {
                 string path = context.Request.Path.Value ?? string.Empty;
                 _requests.Enqueue((path, context.Request.Protocol));
-                if (_delayQueries && (path == "/v1/frame" || path.EndsWith("/sql", StringComparison.Ordinal)))
+                if (_delayQueries && (path == "/v1/frame"
+                    || path.EndsWith("/sql", StringComparison.Ordinal)
+                    || path.EndsWith("/sql/batch", StringComparison.Ordinal)))
                 {
                     _queryStarted.TrySetResult();
                     using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _deadline.Token);
@@ -139,7 +141,7 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
         Assert.Equal(1L, reader.GetInt64(0));
         Assert.False(useAsync ? await reader.NextResultAsync(_deadline.Token) : reader.NextResult());
         Assert.False(reader.HasRows);
-        AssertQueryProtocol(protocol, count: 3);
+        AssertQueryProtocol(protocol, count: 1);
     }
 
     [Theory]
@@ -162,7 +164,7 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
         Assert.True(await reader.ReadAsync(_deadline.Token));
         Assert.Equal("a;'quote -- ; @id", reader.GetString(0));
         Assert.False(await reader.NextResultAsync(_deadline.Token));
-        AssertQueryProtocol(protocol, count: 2);
+        AssertQueryProtocol(protocol, count: 1);
     }
 
     [Theory]
@@ -170,7 +172,7 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
     [InlineData("rest", true)]
     [InlineData("frame-http2", false)]
     [InlineData("frame-http2", true)]
-    public async Task NextResult_UnmatchedNamedParameter_PreservesStrictRemoteBinding(string protocol, bool useAsync)
+    public async Task NextResult_UnmatchedNamedParameter_UsesGlobalFallbackOrdinal(string protocol, bool useAsync)
     {
         using var connection = await OpenAsync(protocol);
         using var command = connection.CreateCommand();
@@ -181,11 +183,10 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
         using var reader = useAsync ? await command.ExecuteReaderAsync(_deadline.Token) : command.ExecuteReader();
         Assert.True(useAsync ? await reader.ReadAsync(_deadline.Token) : reader.Read());
         Assert.Equal(1L, reader.GetInt64(0));
-        var exception = useAsync
-            ? await Assert.ThrowsAsync<InvalidOperationException>(() => reader.NextResultAsync(_deadline.Token))
-            : Assert.Throws<InvalidOperationException>(() => reader.NextResult());
-        Assert.Contains("@missing", exception.Message, StringComparison.Ordinal);
-        Assert.False(await reader.NextResultAsync(_deadline.Token));
+        Assert.True(useAsync ? await reader.NextResultAsync(_deadline.Token) : reader.NextResult());
+        Assert.True(useAsync ? await reader.ReadAsync(_deadline.Token) : reader.Read());
+        Assert.Equal(2L, reader.GetInt64(0));
+        Assert.False(useAsync ? await reader.NextResultAsync(_deadline.Token) : reader.NextResult());
         AssertQueryProtocol(protocol, count: 1);
     }
 
@@ -207,7 +208,7 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
         Assert.True(await reader.ReadAsync(_deadline.Token));
         Assert.Equal("second", reader.GetString(0));
         Assert.False(await reader.NextResultAsync(_deadline.Token));
-        AssertQueryProtocol(protocol, count: 2);
+        AssertQueryProtocol(protocol, count: 1);
     }
 
     [Theory]
@@ -230,7 +231,7 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
         Assert.Equal("second", data.Tables[1].Rows[0]["name"]);
         Assert.Equal(-1, data.Tables[0].Columns["name"]!.MaxLength);
         Assert.Equal(-1, data.Tables[1].Columns["name"]!.MaxLength);
-        AssertQueryProtocol(protocol, count: 2);
+        AssertQueryProtocol(protocol, count: 1);
     }
 
     [Theory]
@@ -289,21 +290,19 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
         using var command = connection.CreateCommand();
         command.CommandTimeout = cancellationKind == "timeout" ? 1 : 0;
         command.CommandText = "SELECT id FROM items; SELECT name FROM items";
-        using var reader = await command.ExecuteReaderAsync(_deadline.Token);
         using var caller = new CancellationTokenSource();
         _delayQueries = true;
-        var move = reader.NextResultAsync(caller.Token);
+        var execute = command.ExecuteReaderAsync(caller.Token);
         await _queryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
         if (cancellationKind == "caller") caller.Cancel();
         if (cancellationKind == "command") command.Cancel();
-        Exception? error = await Record.ExceptionAsync(() => move).WaitAsync(TimeSpan.FromSeconds(5));
+        Exception? error = await Record.ExceptionAsync(() => execute).WaitAsync(TimeSpan.FromSeconds(5));
         if (cancellationKind == "timeout") Assert.IsType<TimeoutException>(error);
         else
         {
             var canceled = Assert.IsAssignableFrom<OperationCanceledException>(error);
             if (cancellationKind == "caller") Assert.Equal(caller.Token, canceled.CancellationToken);
         }
-        reader.Close();
         _delayQueries = false;
         command.CommandText = "SELECT name FROM items WHERE id=1";
         Assert.Equal("first", await command.ExecuteScalarAsync(_deadline.Token));
@@ -341,7 +340,7 @@ public sealed class RemoteMultipleResultTests : IAsyncLifetime
 
     private void AssertQueryProtocol(string protocol, int count)
     {
-        string path = protocol == "rest" ? "/v1/db/" + DatabaseName + "/sql" : "/v1/frame";
+        string path = "/v1/db/" + DatabaseName + "/sql/batch";
         var queries = _requests.Where(request => request.Path == path).ToArray();
         Assert.Equal(count, queries.Length);
         Assert.All(queries, request => Assert.Equal(protocol == "rest" ? "HTTP/1.1" : "HTTP/2", request.Protocol));

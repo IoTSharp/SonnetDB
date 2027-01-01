@@ -12,6 +12,7 @@ using SonnetDB.Configuration;
 using SonnetDB.Contracts;
 using SonnetDB.Hosting;
 using SonnetDB.Json;
+using SonnetDB.Sql;
 using Xunit;
 
 namespace SonnetDB.Tests;
@@ -137,6 +138,31 @@ public sealed class ServerEndToEndTests : IAsyncLifetime
         var resp = await client.PostAsync("/v1/db",
             JsonContent.Create(new CreateDatabaseRequest("denied"), ServerJsonContext.Default.CreateDatabaseRequest));
         Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task SqlBatch_UsesSharedStatementLimit()
+    {
+        using var admin = CreateClient(_adminToken);
+        const string database = "batch_limit";
+        var create = await admin.PostAsync("/v1/db",
+            JsonContent.Create(new CreateDatabaseRequest(database), ServerJsonContext.Default.CreateDatabaseRequest));
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+
+        var statements = Enumerable.Range(0, SqlScriptLimits.MaximumStatements + 1)
+            .Select(static _ => new SqlRequest("SELECT 1"))
+            .ToArray();
+        var response = await admin.PostAsync(
+            $"/v1/db/{database}/sql/batch",
+            JsonContent.Create(
+                new SqlBatchRequest(statements),
+                ServerJsonContext.Default.SqlBatchRequest));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains(SqlScriptLimits.MaximumStatements.ToString(),
+            await response.Content.ReadAsStringAsync());
+        var drop = await admin.DeleteAsync($"/v1/db/{database}");
+        Assert.Equal(HttpStatusCode.OK, drop.StatusCode);
     }
 
     [Fact]

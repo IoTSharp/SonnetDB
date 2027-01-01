@@ -13,7 +13,7 @@ internal sealed class BatchExecutionResult(
     private bool _currentDisposed;
     private bool _completed;
 
-    public int RecordsAffected => -1;
+    public int RecordsAffected => _current.RecordsAffected;
     public bool Truncated => _current.Truncated;
     public IReadOnlyList<string> Columns => _current.Columns;
     public bool DisposeOnReadFailure => _current.DisposeOnReadFailure;

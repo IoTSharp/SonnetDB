@@ -259,6 +259,12 @@ public sealed class SqlParser
             return ParseSavepoint();
         if (IsIdentifier("release"))
             return ParseReleaseSavepoint();
+        if (IsIdentifier("start"))
+        {
+            Advance();
+            ExpectIdentifier("transaction", "START 后面期望 TRANSACTION");
+            return new BeginTransactionStatement();
+        }
 
         return Current.Kind switch
         {

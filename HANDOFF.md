@@ -9367,3 +9367,11 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 本轮复核时本地 `main@80ad35113145700bc95a7d942d98a1af9ce70e1f` 工作树干净，实时远端 `origin/main` 已前进到 `01d27c70d2e97505e7cf1666e93c8b5027047937`。
 - 远端新增合并提交 `01d27c70`，合并 PR #482 `DotNetCore.CAP 10.1.0 -> 10.1.1`，实际变更为 `Directory.Packages.props` 的版本更新。PR #482 已不再处于冲突等待状态。
 - 本地已使用 `git merge --ff-only origin/main` 快进到 `01d27c70`，没有覆盖或重写远端提交。此次交接更新只记录同步事实，未执行部署、发布、数据库迁移或现场验收。
+
+## 2027-01-02（Asia/Shanghai）Issue #496 ADO.NET 多语句 CommandText 合同实现
+
+- 当前共享工作树为 `main@221059e6645c293e35a56f8d57fe13b744f7fe77`。本轮保留并行 #495 的 Core、测试和文档改动，未覆盖、回滚、提交或推送它们。Issue #496 的拥有文件为 `SqlScriptLimits`、`SqlCommandBatch`、嵌入式/远程 `SndbCommand` 执行路径、SQL Server batch handler、结果读取器、ADO/Server 回归和相关文档。
+- 实现统一了嵌入式与远程多语句边界。脚本使用 `SqlParser.ParseScriptWithRanges`，支持 DDL、DML、SELECT、`BEGIN`、`START TRANSACTION`、保存点、`COMMIT` 和 `ROLLBACK`。参数在命令启动时冻结，命名参数先按名称匹配，缺名按全脚本出现序号回退，位置参数按全脚本出现序号绑定。脚本控制语句与 `SndbTransaction` 冲突时返回稳定 `InvalidOperationException`，没有控制语句的多语句命令可绑定同一个 `SndbTransaction`。
+- ADO 与 Server 共用 128 条顶层语句和 1,048,576 个 UTF-8 字节上限。远程普通脚本通过 `/v1/db/{db}/sql/batch`，事务绑定的无控制脚本按结果组延迟执行。嵌入式路径完整预检后按相同结果合同执行，`RecordsAffected` 对当前结果组保持真实值。取消、超时、断开和损坏响应没有自动重放。
+- 验证收据：`dotnet restore SonnetDB.slnx` **PASS**；完整 `dotnet build SonnetDB.slnx --no-restore -c Release` **PASS**，0 error，保留既有 `MSB3277` 依赖版本冲突 1 warning；规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` **PASS**，保留 workspace loading warning；嵌入式多结果与 Issue #496 定向回归 **47/47 PASS**；远程 REST/Frame ADO 回归 **104/104 PASS**；Server 共享批次限制 **1/1 PASS**。
+- 运行期间创建的 Issue #496 临时日志已清理。未执行完整 solution test、正式 NuGet/Server 镜像验证、NativeAOT 发布、EF Core 真实迁移消费者、生产部署、强杀/掉电、长稳、容量、现场或人工验收。本轮没有外部写入，也没有更新 GitHub Issue。

@@ -218,6 +218,136 @@ internal sealed class EmbeddedConnectionImpl : IConnectionImpl
         return Task.FromResult(ExecuteCore(sql, parameters, behavior, transactionState, cancellationToken));
     }
 
+    /// <summary>执行已经完整预检的嵌入式多语句命令，并保留每条语句的结果集。</summary>
+    internal Task<IExecutionResult> ExecuteScriptAsync(
+        IReadOnlyList<string> statements,
+        SndbParameterCollection parameters,
+        CommandBehavior behavior,
+        object? transactionState,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(statements);
+        ArgumentNullException.ThrowIfNull(parameters);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_tsdb is null || _state != ConnectionState.Open)
+            throw new InvalidOperationException("连接未打开。");
+
+        SqlParameters sqlParameters = ToSqlParameters(parameters);
+        var boundStatements = new SqlStatement[statements.Count];
+        for (int index = 0; index < statements.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            boundStatements[index] = SqlParameterBinder.Bind(
+                SqlParser.Parse(statements[index]),
+                sqlParameters);
+        }
+
+        SqlTransactionContext? initialTransaction = GetTransactionContext(transactionState);
+        if (!boundStatements.Any(IsTransactionControl))
+        {
+            IExecutionResult first = ConvertScriptResult(ExecuteBoundStatement(
+                boundStatements[0], initialTransaction, behavior, cancellationToken));
+            return Task.FromResult<IExecutionResult>(new BatchExecutionResult(
+                first,
+                boundStatements.Length,
+                (index, token) => Task.FromResult(ConvertScriptResult(ExecuteBoundStatement(
+                    boundStatements[index], initialTransaction, behavior, token)))));
+        }
+
+        var results = new List<IExecutionResult>(boundStatements.Length);
+        SqlTransactionContext? transaction = initialTransaction;
+        try
+        {
+            foreach (SqlStatement statement in boundStatements)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                object? raw = ExecuteBoundStatement(
+                    statement, transaction, behavior, cancellationToken, returnRawResult: true);
+                if (raw is SqlTransactionContext started)
+                    transaction = started;
+                else if (statement is CommitTransactionStatement or RollbackTransactionStatement)
+                    transaction = null;
+                results.Add(ConvertScriptResult(raw));
+            }
+
+            if (transaction is not null && !transaction.IsCompleted)
+                throw new InvalidOperationException("SQL 脚本结束时仍有未提交的轻事务。");
+
+            return Task.FromResult<IExecutionResult>(new MaterializedBatchExecutionResult(results));
+        }
+        catch
+        {
+            foreach (IExecutionResult result in results)
+                result.Dispose();
+            if (transaction is { IsCompleted: false })
+            {
+                SqlExecutor.ExecuteStatement(
+                    _tsdb,
+                    databaseName: null,
+                    new RollbackTransactionStatement(),
+                    controlPlane: null,
+                    transaction,
+                    new SqlExecutionOptions { SessionContext = _session });
+            }
+            throw;
+        }
+    }
+
+    private object? ExecuteBoundStatement(
+        SqlStatement statement,
+        SqlTransactionContext? transaction,
+        CommandBehavior behavior,
+        CancellationToken cancellationToken,
+        bool returnRawResult = false)
+    {
+        object? result = SqlExecutor.ExecuteStatement(
+            _tsdb!,
+            databaseName: null,
+            statement,
+            controlPlane: null,
+            transaction,
+            new SqlExecutionOptions
+            {
+                CancellationToken = cancellationToken,
+                SessionContext = _session,
+                CaptureProcedureResults = true,
+                StreamResults = transaction is null
+                    && (behavior & CommandBehavior.SequentialAccess) != 0,
+            });
+        return result;
+    }
+
+    private static bool IsTransactionControl(SqlStatement statement)
+        => statement is BeginTransactionStatement
+            or CommitTransactionStatement
+            or RollbackTransactionStatement
+            or SavepointStatement
+            or RollbackToSavepointStatement
+            or ReleaseSavepointStatement;
+
+    private IExecutionResult ConvertScriptResult(object? result)
+        => result switch
+        {
+            ProcedureExecutionResult procedure => new ProcedureExecutionResultAdapter(
+                procedure.Results,
+                procedure.OutputParameters,
+                procedure.ReturnValue,
+                procedure.RecordsAffected,
+                ProcedureCallSnapshot.ForLegacyCall()),
+            SqlStreamingSelectResult stream => TrackStreamingResult(stream, _session),
+            SelectExecutionResult select => MaterializedExecutionResult.FromSelect(select),
+            InsertExecutionResult { Returning: { } returning } insert =>
+                MaterializedExecutionResult.FromSelect(returning, insert.RowsInserted),
+            InsertExecutionResult insert => MaterializedExecutionResult.NonQuery(insert.RowsInserted),
+            DeleteExecutionResult { Returning: { } returning } delete =>
+                MaterializedExecutionResult.FromSelect(returning, delete.TombstonesAdded),
+            DeleteExecutionResult delete => MaterializedExecutionResult.NonQuery(delete.TombstonesAdded),
+            RowsAffectedExecutionResult { Returning: { } returning } affected =>
+                MaterializedExecutionResult.FromSelect(returning, affected.RowsAffected),
+            RowsAffectedExecutionResult affected => MaterializedExecutionResult.NonQuery(affected.RowsAffected),
+            _ => MaterializedExecutionResult.NonQuery(0),
+        };
+
     public Task<IExecutionResult> ExecuteProcedureAsync(ProcedureCallSnapshot call, object? transactionState,
         CancellationToken cancellationToken)
     {

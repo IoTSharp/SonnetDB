@@ -126,7 +126,42 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         if (script is not null)
         {
             if (transaction is not null)
-                throw new InvalidOperationException("多语句事务脚本不能与 SndbTransaction 混用；请移除脚本中的 BEGIN/COMMIT/ROLLBACK，或把每条语句绑定到同一个 SndbTransaction。");
+            {
+                if (analysis.ContainsTransactionControl)
+                {
+                    throw new InvalidOperationException(
+                        "包含 BEGIN、COMMIT、ROLLBACK 或保存点的多语句 CommandText 不能与 SndbTransaction 同时使用。");
+                }
+
+                var first = Execute(
+                    script.Statements[0].Sql,
+                    parameters,
+                    behavior,
+                    transactionState);
+                if ((behavior & CommandBehavior.SingleResult) != 0)
+                    return first;
+                return new BatchExecutionResult(
+                    first,
+                    script.Statements.Count,
+                    (index, token) =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return Task.FromResult(Execute(
+                            script.Statements[index].Sql,
+                            parameters,
+                            behavior,
+                            transactionState));
+                    });
+            }
+
+            if ((behavior & CommandBehavior.SingleResult) != 0)
+            {
+                return Execute(
+                    script.Statements[0].Sql,
+                    parameters,
+                    behavior,
+                    transactionState);
+            }
 
             return ExecuteBatchSqlRequestAsync(script, CancellationToken.None).GetAwaiter().GetResult();
         }
@@ -217,7 +252,43 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         if (script is not null)
         {
             if (transaction is not null)
-                throw new InvalidOperationException("多语句事务脚本不能与 SndbTransaction 混用；请移除脚本中的 BEGIN/COMMIT/ROLLBACK，或把每条语句绑定到同一个 SndbTransaction。");
+            {
+                if (analysis.ContainsTransactionControl)
+                {
+                    throw new InvalidOperationException(
+                        "包含 BEGIN、COMMIT、ROLLBACK 或保存点的多语句 CommandText 不能与 SndbTransaction 同时使用。");
+                }
+
+                var first = await ExecuteAsync(
+                        script.Statements[0].Sql,
+                        parameters,
+                        behavior,
+                        transactionState,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if ((behavior & CommandBehavior.SingleResult) != 0)
+                    return first;
+                return new BatchExecutionResult(
+                    first,
+                    script.Statements.Count,
+                    (index, token) => ExecuteAsync(
+                        script.Statements[index].Sql,
+                        parameters,
+                        behavior,
+                        transactionState,
+                        token));
+            }
+
+            if ((behavior & CommandBehavior.SingleResult) != 0)
+            {
+                return await ExecuteAsync(
+                        script.Statements[0].Sql,
+                        parameters,
+                        behavior,
+                        transactionState: null,
+                        cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             return await ExecuteBatchSqlRequestAsync(script, cancellationToken).ConfigureAwait(false);
         }
@@ -411,16 +482,25 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         }
         catch (SqlParseException)
         {
-            return new(null, false);
+            return new(null, false, false);
         }
 
         bool requiresConnectionSession = parsed.Any(static statement => statement is
             CreateTableStatement { IsTemporary: true }
             or CreateTableAsStatement { IsTemporary: true });
+        bool containsTransactionControl = parsed.Any(IsTransactionControl);
         if (parsed.Count <= 1)
-            return new(null, requiresConnectionSession);
-        if (parsed.Count > 128)
-            throw new InvalidOperationException("远程多语句 SQL 脚本最多包含 128 条语句。");
+            return new(null, requiresConnectionSession, containsTransactionControl);
+        if (parsed.Count > SqlScriptLimits.MaximumStatements)
+        {
+            throw new InvalidOperationException(
+                $"远程多语句 SQL 脚本最多包含 {SqlScriptLimits.MaximumStatements} 条语句。");
+        }
+        if (Encoding.UTF8.GetByteCount(sql) > SqlScriptLimits.MaximumSqlBytes)
+        {
+            throw new InvalidOperationException(
+                $"远程多语句 SQL 脚本不能超过 {SqlScriptLimits.MaximumSqlBytes} 个 UTF-8 字节。");
+        }
 
         var body = new SqlBatchRequestBody { Statements = new(parsed.Count) };
         for (int i = 0; i < ranges.Count; i++)
@@ -433,8 +513,16 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
         }
         if (typedParameters is not null)
             BindScriptParameters(body, ranges, tokens, typedParameters, cancellationToken);
-        return new(body, requiresConnectionSession);
+        return new(body, requiresConnectionSession, containsTransactionControl);
     }
+
+    private static bool IsTransactionControl(SqlStatement statement)
+        => statement is BeginTransactionStatement
+            or CommitTransactionStatement
+            or RollbackTransactionStatement
+            or SavepointStatement
+            or RollbackToSavepointStatement
+            or ReleaseSavepointStatement;
 
     // v7 载荷绑定的是单条 SQL 原文。位置参数跨语句依次消费，命名参数在每条语句内只编码一次。
     private static void BindScriptParameters(SqlBatchRequestBody body, IReadOnlyList<Range> ranges,
@@ -487,7 +575,8 @@ internal sealed partial class RemoteConnectionImpl : IConnectionImpl
 
     private readonly record struct SqlScriptAnalysis(
         SqlBatchRequestBody? Batch,
-        bool RequiresConnectionSession);
+        bool RequiresConnectionSession,
+        bool ContainsTransactionControl);
 
     private static bool IsUnsupportedSqlResultVersion(IReadOnlyList<FrameMessage>? frames)
         => frames is { Count: 1 } && frames[0].Header.IsError

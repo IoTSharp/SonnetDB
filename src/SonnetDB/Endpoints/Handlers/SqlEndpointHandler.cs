@@ -83,11 +83,28 @@ internal static class SqlEndpointHandler
         double queueWaitMs,
         SqlSessionContext? sessionContext = null)
     {
-        if (request.Statements.Count is > 0 and <= 1024)
+        if (request.Statements.Count is <= 0 or > SqlScriptLimits.MaximumStatements)
         {
-            context.Response.Headers["X-SonnetDB-Sql-Result-Count"] =
-                request.Statements.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await WriteErrorAsync(
+                context,
+                "bad_request",
+                $"SQL batch 最多包含 {SqlScriptLimits.MaximumStatements} 条语句。").ConfigureAwait(false);
+            return;
         }
+
+        long scriptBytes = request.Statements.Sum(static statement =>
+            (long)Encoding.UTF8.GetByteCount(statement.Sql));
+        if (scriptBytes > SqlScriptLimits.MaximumSqlBytes)
+        {
+            await WriteErrorAsync(
+                context,
+                "bad_request",
+                $"SQL batch 不能超过 {SqlScriptLimits.MaximumSqlBytes} 个 UTF-8 字节。").ConfigureAwait(false);
+            return;
+        }
+
+        context.Response.Headers["X-SonnetDB-Sql-Result-Count"] =
+            request.Statements.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         await ExecuteAsync(
             context,
             tsdb,

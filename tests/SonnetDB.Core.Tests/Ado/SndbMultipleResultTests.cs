@@ -382,9 +382,9 @@ public sealed class SndbMultipleResultTests : IDisposable
         using var connection = Inject(implementation);
         using var command = connection.CreateCommand();
         command.CommandText = string.Join(';', Enumerable.Repeat("SELECT 1", SqlSelectBatch.MaximumStatements + 1));
-        Assert.Throws<NotSupportedException>(() => command.ExecuteReader());
+        Assert.Throws<InvalidOperationException>(() => command.ExecuteReader());
         command.CommandText = "SELECT '" + new string('a', SqlSelectBatch.MaximumSqlLength) + "'; SELECT 2";
-        Assert.Throws<NotSupportedException>(() => command.ExecuteReader());
+        Assert.Throws<InvalidOperationException>(() => command.ExecuteReader());
         Assert.Equal(0, implementation.ExecutionCount);
         command.CommandText = string.Join(';', Enumerable.Repeat("SELECT 1", SqlSelectBatch.MaximumStatements));
         using var reader = command.ExecuteReader();
