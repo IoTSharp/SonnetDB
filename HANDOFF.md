@@ -9317,3 +9317,13 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - Core `SqlParserTests` 95/95 PASS，Issue #494 CHECK 行为回归 2/2 PASS，独立 EF harness 验证 EnsureCreated、整批回滚、原生 SQL 写入拒绝和迁移 SQL 生成器，均 PASS。干净隔离检出中的 Core format verify 和 `git diff --check` PASS。
 - 官方 EF 测试项目仍受缺失的 CoAP/MQTT 扩展项目引用阻断。该错误来自 Server 扩展依赖，未把它归因于 Issue #494。
 - 本轮已执行 commit、push 和 Issue #494 写回。提交 `6a882bfb59ba3382a97b782697bbc431f6fabf43` 已推送到 `origin/main`，远端独立回读相同 SHA。评论 `8276239504` 已创建并读回，Issue 已回读为 `state=closed`、`state_reason=completed`、状态字段 `Done`。
+
+## 2027-01-01（Asia/Shanghai）Issue #493 关系视图 INSERT SELECT 实现与交付
+
+- 当前共享工作树仍为 `main@cfc28b1eba83676751e817da5099efb1a1504005`。本轮开始时普通文件工作树干净，随后发现中断前并行 RAG/Provider/SQL 改动已存在于共享树，本轮没有覆盖、回滚或整理这些文件。Issue #493 的 GitHub API 回读标题为“支持关系视图作为 INSERT ... SELECT 的源查询”，要求保留数据库内 JOIN、WHERE、子查询、参数、`ON CONFLICT` 和事务原子性。
+- `src/SonnetDB.Core/Sql/Execution/SqlExecutor.cs` 的 `MaterializeInsertQuery` 在 INSERT SELECT 物化前显式调用 `ViewExpander.Expand`，把逻辑视图源转换为已展开的关系查询后再进入现有 SELECT 物化和目标表写入路径。`docs/sql-reference.md` 同步补充关系视图作为 INSERT SELECT 源的合同。该改动只触及 INSERT SELECT 入口，没有改变普通 SELECT、目标 mutation 或事务提交协议。
+- 新增 Core 回归 `SqlInsertSelectTests.InsertSelect_FromView_ExpandsJoinWhereAndParameterizedConflict`，覆盖关系视图内部 JOIN、外层 WHERE、参数、排序、`ON CONFLICT DO NOTHING` 和 RETURNING。新增 `InsertSelect_FromView_InTransactionRollsBackTargetMutation`，覆盖视图源和轻事务回滚。新增 Server ADO 矩阵 `RemoteAdoEndToEndTests.InsertSelect_FromView_EmbeddedAndRemote_KeepDatabaseSideSemantics`，同时覆盖嵌入式和真实 Kestrel 远程连接。
+- 独立交付工作树为 `.codex-temp/issue493-validation-20270101/`。Core `SqlInsertSelectTests` 为 **16/16 PASS**，Server 远程 ADO 视图矩阵为 **2/2 PASS**，实现构建和 Server 远程测试构建均为 **0 警告、0 错误**，规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` 为 **PASS**，`git diff --check` 为 **PASS**。
+- 额外在独立 `v5.4.0` 标签 `df15aba5` 工作树 `.codex-temp/issue493-v540-20270101/` 重放新增 Core 用例，**2/2 PASS**。因此当前标签上无法重现 Issue 文本中的拒绝错误，公开标签与问题描述之间存在时间或环境差异。仍保留显式入口补强和回归覆盖，没有把旧错误写成已在标签上复现。
+- Issue #493 代码、测试和文档已准备提交。本轮尚未执行 commit、push、GitHub issue 评论或关闭，等待交付阶段完成远端 SHA、评论和 issue 状态回读。
+- 主共享工作树仍含中断前并行改动，涉及 RAG、Provider、`RelationalSelectExecutor`、`TableSqlExecutor`、parser 和多个未跟踪分析任务文件。它们不在本轮 Issue #493 交付提交中，必须由原任务继续处理。

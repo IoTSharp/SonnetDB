@@ -3275,6 +3275,8 @@ public static partial class SqlExecutor
     private static InsertStatement MaterializeInsertQuery(Tsdb tsdb, InsertStatement statement)
     {
         if (statement.Query is not { } query) return statement;
+        if (tsdb.Views.Catalog.Count != 0)
+            query = ViewExpander.Expand(tsdb.Views.Catalog, query);
         if (statement.Rows.Count != 0 || statement.IsDefaultValues)
             throw new InvalidOperationException("INSERT SELECT 不能同时指定 VALUES。");
         var options = RoutineExecutionContext.Current?.Options ?? SqlExecutionOptions.Default;

@@ -802,6 +802,7 @@ WHERE guid IN (
 
 - `INSERT` 按主键插入；主键已存在时返回错误，不会静默覆盖。
 - `INSERT ... RETURNING` 在同一语句中返回成功插入后的列值；`RETURNING *` 按表 schema 顺序返回全部列。未知列会在写入前报错，不留下部分数据。
+- `INSERT INTO relation (...) SELECT ... FROM relation_view` 在数据库内展开逻辑视图后执行源查询和目标写入。视图内部的关系 JOIN、过滤条件以及语句外层的 WHERE、子查询、参数、排序、`ON CONFLICT` 和 `RETURNING` 都沿用关系表 INSERT SELECT 合同，显式轻事务仍保持整条目标写入可回滚。该入口不把视图结果先读入客户端内存。
 - `INSERT ... VALUES ... ON CONFLICT (主键或唯一索引列) DO UPDATE SET column = excluded.column [WHERE predicate] [RETURNING ...]` 对冲突目标行执行原子更新。`excluded` 指当前候选行，未限定列名指冲突前目标行；可在 `WHERE` 同时引用两者。谓词为 FALSE 或 NULL 时不更新、不返回该行，且不计入受影响行数。多行语句按输入顺序返回成功插入或更新的行；同一语句重复更新同一目标行会整句拒绝。`ROWVERSION` 更新由引擎递增，候选行的默认值与自动生成列在冲突检查前确定。
 - `DO UPDATE` 的冲突目标按声明顺序完整匹配主键，且键列为普通整数、字符串、布尔或二进制类型时，可在单一快照批量点查。重复键只读一次，仍按输入顺序求值。显式事务先叠加同一事务已缓冲的变更。执行指标 `primary_key_in` 对应本次主键批量读取。唯一索引目标、浮点键、自动生成主键及带触发器等复杂情况继续走原冲突查询。此优化不改变表结构或持久化格式。
 - `INSERT ... VALUES ... ON CONFLICT (主键或唯一索引列) DO SELECT [FOR UPDATE] [WHERE predicate] RETURNING ...` 用于原子 get-or-create。无冲突时插入并返回新行，冲突时返回已有行，不产生更新 mutation，也不递增已有行的 `ROWVERSION`；多行按候选输入顺序返回，影响数包含插入和选中的冲突行。`WHERE` 可同时引用冲突前目标列和 `excluded.column`，FALSE 或 NULL 时不返回、不计数。`FOR UPDATE` 会锁定冲突行并在显式轻事务结束时释放；当前只支持该锁强度。`DO SELECT` 必须显式指定主键或唯一索引冲突目标和 `RETURNING`，关系表以外模型不支持。无服务端会话的远程 ADO 轻事务会 fail-closed，避免用预览结果重放造成重复写入。

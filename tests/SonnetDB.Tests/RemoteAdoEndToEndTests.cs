@@ -1067,6 +1067,48 @@ public sealed class RemoteAdoEndToEndTests : IAsyncLifetime
     [Theory]
     [InlineData("embedded")]
     [InlineData("remote")]
+    public void InsertSelect_FromView_EmbeddedAndRemote_KeepDatabaseSideSemantics(string mode)
+    {
+        using var connection = OpenAdoSchemaMatrixConnection(mode);
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE lane_sites (id INT, enabled BOOL, PRIMARY KEY (id))";
+        command.ExecuteNonQuery();
+        command.CommandText = "CREATE TABLE lane_directory (lane INT, site_id INT, PRIMARY KEY (lane))";
+        command.ExecuteNonQuery();
+        command.CommandText = "CREATE TABLE lane_overlay_state (lane INT, due_at INT, PRIMARY KEY (lane))";
+        command.ExecuteNonQuery();
+        command.CommandText = "INSERT INTO lane_sites (id, enabled) VALUES (10, TRUE), (20, FALSE)";
+        command.ExecuteNonQuery();
+        command.CommandText = "INSERT INTO lane_directory (lane, site_id) VALUES (1, 10), (2, 20), (3, 10)";
+        command.ExecuteNonQuery();
+        command.CommandText = "INSERT INTO lane_overlay_state (lane, due_at) VALUES (1, 90)";
+        command.ExecuteNonQuery();
+        command.CommandText = "CREATE VIEW lane_overlay_directory AS SELECT d.lane FROM lane_directory d "
+            + "INNER JOIN lane_sites s ON d.site_id = s.id WHERE s.enabled = TRUE";
+        command.ExecuteNonQuery();
+
+        command.Parameters.AddWithValue("@due_at", 100L);
+        command.CommandText = "INSERT INTO lane_overlay_state (lane, due_at) "
+            + "SELECT d.lane, @due_at FROM lane_overlay_directory d "
+            + "WHERE NOT EXISTS (SELECT 1 FROM lane_overlay_state s WHERE s.lane = d.lane) "
+            + "ORDER BY d.lane ON CONFLICT DO NOTHING";
+        Assert.Equal(1, command.ExecuteNonQuery());
+
+        command.Parameters.Clear();
+        command.CommandText = "SELECT lane, due_at FROM lane_overlay_state ORDER BY lane";
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        Assert.Equal(1L, reader.GetInt64(0));
+        Assert.Equal(90L, reader.GetInt64(1));
+        Assert.True(reader.Read());
+        Assert.Equal(3L, reader.GetInt64(0));
+        Assert.Equal(100L, reader.GetInt64(1));
+        Assert.False(reader.Read());
+    }
+
+    [Theory]
+    [InlineData("embedded")]
+    [InlineData("remote")]
     public async Task InsertSelect_SameTableAsync_UsesPreInsertSourceSnapshot(string mode)
     {
         await using var connection = OpenAdoSchemaMatrixConnection(mode);

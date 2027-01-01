@@ -276,6 +276,56 @@ public sealed class SqlInsertSelectTests : IDisposable
         Assert.Empty(Assert.IsType<SelectExecutionResult>(Execute(db, "SELECT * FROM target_rows")).Rows);
     }
 
+    [Fact]
+    public void InsertSelect_FromView_ExpandsJoinWhereAndParameterizedConflict()
+    {
+        using var db = Open();
+        Execute(db, "CREATE TABLE lane_sites (id INT, enabled BOOL, PRIMARY KEY (id))");
+        Execute(db, "CREATE TABLE lane_directory (lane INT, site_id INT, PRIMARY KEY (lane))");
+        Execute(db, "CREATE TABLE lane_overlay_state (lane INT, due_at INT, PRIMARY KEY (lane))");
+        Execute(db, "INSERT INTO lane_sites (id, enabled) VALUES (10, TRUE), (20, FALSE)");
+        Execute(db, "INSERT INTO lane_directory (lane, site_id) VALUES (1, 10), (2, 20), (3, 10)");
+        Execute(db, "INSERT INTO lane_overlay_state (lane, due_at) VALUES (1, 90)");
+        Execute(db, "CREATE VIEW active_lane_directory AS SELECT d.lane, d.site_id "
+            + "FROM lane_directory d INNER JOIN lane_sites s ON d.site_id = s.id "
+            + "WHERE s.enabled = TRUE");
+
+        var statement = SqlParameterBinder.Bind(
+            SqlParser.Parse("INSERT INTO lane_overlay_state (lane, due_at) "
+                + "SELECT lane, 100 FROM active_lane_directory WHERE lane >= @minimum "
+                + "ORDER BY lane ON CONFLICT (lane) DO NOTHING RETURNING lane, due_at"),
+            new SqlParameters().AddNamed("minimum", 1));
+        var inserted = Assert.IsType<InsertExecutionResult>(SqlExecutor.ExecuteStatement(
+            db, null, statement, null, null, SqlExecutionOptions.Default));
+
+        Assert.Equal(1, inserted.RowsInserted);
+        Assert.Equal(new object?[] { 3L, 100L }, Assert.Single(inserted.Returning!.Rows));
+        var rows = Assert.IsType<SelectExecutionResult>(Execute(
+            db, "SELECT lane, due_at FROM lane_overlay_state ORDER BY lane"));
+        Assert.Equal(new object?[] { 1L, 90L }, rows.Rows[0]);
+        Assert.Equal(new object?[] { 3L, 100L }, rows.Rows[1]);
+    }
+
+    [Fact]
+    public void InsertSelect_FromView_InTransactionRollsBackTargetMutation()
+    {
+        using var db = Open();
+        Execute(db, "CREATE TABLE source_rows (id INT, value INT, PRIMARY KEY (id))");
+        Execute(db, "CREATE TABLE target_rows (id INT, value INT, PRIMARY KEY (id))");
+        Execute(db, "INSERT INTO source_rows (id, value) VALUES (1, 42)");
+        Execute(db, "CREATE VIEW source_view AS SELECT id, value FROM source_rows WHERE value > 0");
+        var transaction = Assert.IsType<SqlTransactionContext>(Execute(db, "BEGIN"));
+
+        var inserted = Assert.IsType<InsertExecutionResult>(Execute(
+            db,
+            "INSERT INTO target_rows (id, value) SELECT id, value FROM source_view RETURNING id, value",
+            transaction));
+
+        Assert.Equal(new object?[] { 1L, 42L }, Assert.Single(inserted.Returning!.Rows));
+        Execute(db, "ROLLBACK", transaction);
+        Assert.Empty(Assert.IsType<SelectExecutionResult>(Execute(db, "SELECT * FROM target_rows")).Rows);
+    }
+
     private Tsdb Open() => Tsdb.Open(new TsdbOptions { RootDirectory = _root });
 
     private static object? Execute(
