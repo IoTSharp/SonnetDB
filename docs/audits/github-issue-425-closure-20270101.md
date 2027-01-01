@@ -23,7 +23,7 @@ SonnetDB 作为单节点数据库不承诺 IoTSharp 的配置发布、回滚、r
 
 | 检查 | 结果 |
 | --- | --- |
-| 本地分支和远端 `origin/main` | **PASS**。本地与远端均为 `01d27c70d2e97505e7cf1666e93c8b5027047937`。工作树原有 `HANDOFF.md` 并行改动已保留。 |
+| 本地分支和远端 `origin/main` | **PASS**。本地与远端均为 `5cfce91cc5106039a69840de10fc1ac9e4bdfd4f`。本次提交从并行工作快进后的 `6cef52a0` 基线继续，工作树原有 `HANDOFF.md` 并行改动已保留。 |
 | #425 核心提交 | **PASS**。`29cac2c20b2358d83c2dceef4cd663051ae21974` 已在当前主线，并且是 v5.4.0 标签的祖先。 |
 | v5.4.0 发布标签 | **PASS**。标签指向发布提交 `df15aba5aecd2a0da54c4764ac9022c83d347b6a`，包含 #425 核心实现。 |
 | 当前主线 Server 定向回归 | **PASS**。`dotnet test tests/SonnetDB.Tests/SonnetDB.Tests.csproj --no-restore --configuration Release -m:1 -nr:false`，按 #425 过滤后 29/29 通过，0 失败，0 跳过。 |
