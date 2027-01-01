@@ -9298,3 +9298,14 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - chunk、document 和 evidence 回读增加可选 `allowedDocumentIds`。集合在进入存储读取前校验，显式空集合拒绝所有回读，越权 chunk 返回空，整篇 document 只有在所有组成 chunk 均获允许时才返回。`search_knowledge` 原有的召回前过滤保持不变。
 - MCP schema 回归覆盖三个工具的新输入字段。Copilot RAG migration 回归补充允许 ID、拒绝 ID 和 document 全量授权场景。Server MCP/RAG 定向回归 60/60 PASS，RagManagementEndpointTests 21/21 PASS，Server Release test build 0 warning/0 error。
 - 该集合仍然是调用方提供的过滤声明，当前没有独立业务权限服务、权限快照存储或业务 RBAC 绑定。EvidenceSpan 的 AccessScope 继续为空，避免把 endpoint 权限误写成业务授权证明。
+
+## 2027-01-01（Asia/Shanghai）MCP/RAG GitHub 交付与 Issue 写回
+
+- 当前本地 `main` 和 `origin/main` 均为 `f468e5cfe4b19c249850c43f45dcd0dd3bd6187b`。代码提交 `b721419c9bc493cbe17953b4cd3157458a231297`、`570a122a9609a936628f6b82c5c69c3b332f8930` 和 `f468e5cfe4b19c249850c43f45dcd0dd3bd6187b` 已通过代理推送到 GitHub `main`，`git rev-parse HEAD` 与 `git ls-remote origin refs/heads/main` 独立读回相同 SHA。
+- GitHub 网络操作按本机约定固定使用 `http://127.0.0.1:7890`。`gh auth status` 在代理通路正常时返回当前没有活动的 gh 登录状态，这被记录为认证状态观察，没有解释成网络失败或 keyring 失效。Git push 通过现有 Git Credential Manager 和代理成功。推送返回 GitHub 默认分支有 4 个 Dependabot 漏洞的提示，本轮没有扩大到独立安全事项。
+- 最终验证收据包括 Core RagEvidenceContractsTests 3/3、Server MCP/RAG 定向回归 60/60、RagManagementEndpointTests 21/21、Server test build 0 warning/0 error。`dotnet restore SonnetDB.slnx`、规定的 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` 和 `git diff --check` 通过，format 仅保留既有 workspace loading warning。完整 solution test、NativeAOT publish、真实 Agent Host schema discovery、真实模型质量、容量、生产和现场验收仍未执行。
+- Issue #481 已回复并读回 `state=closed`、`state_reason=completed`、状态字段 `Done`，结案评论为 https://github.com/IoTSharp/SonnetDB/issues/481#issuecomment-8270923361。
+- Issue #492 保持开放的 `Backlog`，进展评论为 https://github.com/IoTSharp/SonnetDB/issues/492#issuecomment-8270962650。Issue #491 保持开放的 `Backlog`，进展评论为 https://github.com/IoTSharp/SonnetDB/issues/491#issuecomment-8270980298。Issue #490 保持开放的 `Backlog`，进展评论为 https://github.com/IoTSharp/SonnetDB/issues/490#issuecomment-8270987088。Issue #489 保持开放的 `Backlog`，进展评论为 https://github.com/IoTSharp/SonnetDB/issues/489#issuecomment-8270994570。
+- 四条开放 Issue 的回复均明确列出已完成的 generation-scoped RAG、metadata snapshot、typed chunk/document/evidence 回读、allowedDocumentIds 准入、Core EvidenceSpan 合同测试和当前提交，并保留分析任务、provider capability snapshot、独立授权快照、ANN exact fallback、真实 Agent Host 和生产验收等缺口。没有把部分实现回复成完成，也没有关闭未满足范围的 Issue。
+- 本轮没有部署、发布、重启、数据库迁移或现场写入。Cordonix 报告的任务进程已清理，历史任务专用 `.codex-temp/mcp-rag-*.log` 因运行环境拒绝删除仍按 `BLOCKED` 保留，未扩大清理范围。
+- 下一顺序是补独立授权和来源范围快照，把 ClaimEvidence 接入可恢复 analysis job，再补 provider capability/profile 审计和真实 Agent Host 回读。每项仍需独立区分源码、测试、发布、部署和现场验收证据。
