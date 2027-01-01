@@ -225,6 +225,27 @@ public class SqlParserTests
     }
 
     [Fact]
+    public void Parse_QualifiedAlterTableDropConstraint_PreservesSchema()
+    {
+        var stmt = Assert.IsType<AlterTableDropConstraintStatement>(SqlParser.Parse(
+            "ALTER TABLE \"sales\".\"Device\" DROP CONSTRAINT \"pk_Device\""));
+
+        Assert.Equal("Device", stmt.TableName);
+        Assert.Equal("sales", stmt.QualifiedName?.SchemaName);
+        Assert.Equal("Device", stmt.QualifiedName?.Name);
+        Assert.True(stmt.QualifiedName?.HasExplicitSchema);
+        Assert.True(stmt.QualifiedName?.SchemaIsQuoted);
+        Assert.True(stmt.QualifiedName?.NameIsQuoted);
+    }
+
+    [Fact]
+    public void Parse_QualifiedAlterTableOtherOperation_IsRejected()
+    {
+        Assert.Throws<SqlParseException>(() => SqlParser.Parse(
+            "ALTER TABLE \"sales\".\"Device\" DROP COLUMN \"Id\""));
+    }
+
+    [Fact]
     public void Parse_AlterTableAddForeignKey_ReturnsAst()
     {
         var named = Assert.IsType<AlterTableAddForeignKeyStatement>(SqlParser.Parse(

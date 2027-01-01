@@ -28,7 +28,7 @@ public sealed partial class TableManager
             && (current.SchemaName != TableObjectName.DefaultSchemaName
                 || current.ForeignKeys.Any(key => key.PrincipalSchemaName != TableObjectName.DefaultSchemaName)
                 || previousSchemas.Select(static schema => schema.Name).Distinct(StringComparer.Ordinal).Count() != previousSchemas.Count
-                || previousSchemas.Any(schema => schema.ForeignKeys.Any(key => key.PrincipalTable == current.Name
+                || previousSchemas.Any(schema => schema.ForeignKeys.Any(key => key.PrincipalObjectName == current.ObjectName
                     && (schema.SchemaName != TableObjectName.DefaultSchemaName
                         || key.PrincipalSchemaName != TableObjectName.DefaultSchemaName)))))
         {
@@ -38,23 +38,24 @@ public sealed partial class TableManager
         }
         var children = PrepareSchemaMigrationChildren(current, updated, previousSchemas, preservesPrimaryKey);
         SchemaMigrationChild? selfReference = children.Find(child =>
-            string.Equals(child.Original.Name, current.Name, StringComparison.Ordinal));
+            child.Original.ObjectName == current.ObjectName);
         TableSchema principalTarget = selfReference?.Updated ?? updated;
         if (selfReference is not null) children.Remove(selfReference);
-        var updatedByName = children.ToDictionary(static child => child.Updated.Name,
-            static child => child.Updated, StringComparer.Ordinal);
-        updatedByName.Add(principalTarget.Name, principalTarget);
+        var updatedByName = children.ToDictionary(static child => child.Updated.ObjectName,
+            static child => child.Updated, TableObjectName.ExactComparer);
+        updatedByName.Add(principalTarget.ObjectName, principalTarget);
         if (updatedByName.Count > TableSchemaMigrationJournal.MaxTables)
             throw SchemaMigrationUnsupported(current.Name, "迁移涉及的关系表超过 32 张上限。");
         TableSchema[] candidateSchemas = previousSchemas.Select(schema =>
-            updatedByName.GetValueOrDefault(schema.Name, schema)).ToArray();
+            updatedByName.GetValueOrDefault(schema.ObjectName, schema)).ToArray();
         Action publishCatalog = _catalog.PrepareReplacement(candidateSchemas);
-        var lockNames = new HashSet<string>(updatedByName.Keys, StringComparer.Ordinal);
+        var lockNames = new HashSet<TableObjectName>(updatedByName.Keys, TableObjectName.ExactComparer);
         foreach (TableSchema schema in updatedByName.Values)
         {
-            if (!string.Equals(schema.Name, current.Name, StringComparison.Ordinal))
+            if (schema.ObjectName != current.ObjectName)
                 _schemaMutationGuard?.Invoke(schema.Name, "ALTER TABLE PRIMARY KEY");
-            foreach (var foreignKey in schema.ForeignKeys) lockNames.Add(foreignKey.PrincipalTable);
+            foreach (var foreignKey in schema.ForeignKeys)
+                lockNames.Add(foreignKey.PrincipalObjectName);
             ValidateSchemaMigrationDefaults(schema);
         }
         if (lockNames.Count > TableSchemaMigrationJournal.MaxTables)
@@ -67,7 +68,9 @@ public sealed partial class TableManager
         bool preparingOneShot = false;
         try
         {
-            foreach (string name in lockNames.Order(StringComparer.Ordinal))
+            foreach (TableObjectName name in lockNames
+                .OrderBy(static value => value.SchemaName, StringComparer.Ordinal)
+                .ThenBy(static value => value.Name, StringComparer.Ordinal))
             {
                 TableSchema schema = _catalog.TryGet(name)
                     ?? throw new InvalidDataException($"主键迁移引用了不存在的 table '{name}'。");
@@ -85,7 +88,8 @@ public sealed partial class TableManager
                 return;
             }
             preparingOneShot = true;
-            var plans = new Dictionary<string, (TableStore Store, TableStore.SchemaMigrationPlan Plan)>(StringComparer.Ordinal);
+            var plans = new Dictionary<TableObjectName, (TableStore Store, TableStore.SchemaMigrationPlan Plan)>(
+                TableObjectName.ExactComparer);
             TableStore principalStore = _stores[current.ObjectName];
             TableStore.SchemaMigrationPlan principalPlan = principalStore.PrepareSchemaMigration(updated, transform,
                 (schema, values) =>
@@ -119,7 +123,7 @@ public sealed partial class TableManager
                         validate?.Invoke(schema, values);
                     }, TableRowIdentity.Create, budget);
             }
-            plans.Add(current.Name, (principalStore, principalPlan));
+            plans.Add(current.ObjectName, (principalStore, principalPlan));
             foreach (var child in children)
             {
                 TableStore store = _stores[child.Original.ObjectName];
@@ -127,7 +131,7 @@ public sealed partial class TableManager
                     (_, row) => TransformSchemaMigrationChildRow(current, updated, child, row,
                         key => principalByOriginalKey.GetValueOrDefault(key)),
                     ValidateSchemaMigrationRow, TableRowIdentity.Create, budget);
-                plans.Add(child.Original.Name, (store, plan));
+                plans.Add(child.Original.ObjectName, (store, plan));
             }
             ValidateSchemaMigrationForeignKeys(plans, updatedByName);
             var catalogInfo = new FileInfo(SchemaPath);
@@ -186,9 +190,9 @@ public sealed partial class TableManager
         foreach (var child in schemas)
         {
             TableForeignKey[] references = child.ForeignKeys.Where(foreignKey =>
-                string.Equals(foreignKey.PrincipalTable, current.Name, StringComparison.Ordinal)).ToArray();
+                foreignKey.PrincipalObjectName == current.ObjectName).ToArray();
             if (references.Length == 0) continue;
-            bool isSelfReference = string.Equals(child.Name, current.Name, StringComparison.Ordinal);
+            bool isSelfReference = child.ObjectName == current.ObjectName;
             if (updated.PrimaryKey.Count == 0 || current.PrimaryKey.Count != updated.PrimaryKey.Count)
                 throw SchemaMigrationUnsupported(current.Name, "存在入站外键时，新旧主键必须保留相同列数。");
             var mappedColumns = new HashSet<string>(StringComparer.Ordinal);
@@ -208,7 +212,7 @@ public sealed partial class TableManager
                         throw SchemaMigrationUnsupported(child.Name, "自引用外键源列不能与旧或新主键列重叠。");
                     if (column.IsAutoIncrement || column.IsRowVersion)
                         throw SchemaMigrationUnsupported(child.Name, "主键迁移不能改写子表的生成列。");
-                    if (column.IsPrimaryKey && HasInboundForeignKeyLocked(child.Name))
+                    if (column.IsPrimaryKey && HasInboundForeignKeyLocked(child.ObjectName))
                         throw SchemaMigrationUnsupported(child.Name, "主键迁移暂不支持继续级联到被引用的子表主键。");
                 }
             }
@@ -229,7 +233,10 @@ public sealed partial class TableManager
                         childUpdated = childUpdated.WithColumnLength(source.Name, target.StringLength);
                 }
                 childUpdated = childUpdated.WithForeignKey(new TableForeignKeyDefinition(reference.Name,
-                    reference.Columns, current.Name, updated.PrimaryKey, reference.OnDelete));
+                    reference.Columns, current.Name, updated.PrimaryKey, reference.OnDelete)
+                {
+                    PrincipalSchemaName = current.SchemaName,
+                });
             }
             children.Add(new SchemaMigrationChild(child, childUpdated, references));
         }
@@ -287,12 +294,12 @@ public sealed partial class TableManager
     }
 
     private void ValidateSchemaMigrationForeignKeys(
-        IReadOnlyDictionary<string, (TableStore Store, TableStore.SchemaMigrationPlan Plan)> plans,
-        IReadOnlyDictionary<string, TableSchema> updatedByName)
+        IReadOnlyDictionary<TableObjectName, (TableStore Store, TableStore.SchemaMigrationPlan Plan)> plans,
+        IReadOnlyDictionary<TableObjectName, TableSchema> updatedByName)
     {
         var primaryKeys = plans.ToDictionary(static pair => pair.Key,
             static pair => pair.Value.Plan.Rows.Select(static row => row.UpdatedRow.PrimaryKey.ToArray())
-                .ToHashSet(KvKeyComparer.Instance), StringComparer.Ordinal);
+                .ToHashSet(KvKeyComparer.Instance), TableObjectName.ExactComparer);
         foreach (var entry in plans.Values)
         {
             TableSchema schema = entry.Plan.UpdatedSchema;
@@ -301,13 +308,13 @@ public sealed partial class TableManager
                 SqlExecutor.ThrowIfCancellationRequested();
                 foreach (var foreignKey in schema.ForeignKeys)
                 {
-                    TableSchema principal = updatedByName.TryGetValue(foreignKey.PrincipalTable, out var changed)
-                        ? changed : _catalog.TryGet(foreignKey.PrincipalTable)!;
+                    TableSchema principal = updatedByName.TryGetValue(foreignKey.PrincipalObjectName, out var changed)
+                        ? changed : _catalog.TryGet(foreignKey.PrincipalObjectName)!;
                     if (!foreignKey.PrincipalColumns.SequenceEqual(principal.PrimaryKey, StringComparer.Ordinal))
                         throw SchemaMigrationUnsupported(schema.Name, "迁移后的外键必须引用完整的目标主键。");
                     IReadOnlyList<object?>? values = ExtractForeignKeyValues(schema, migrationRow.UpdatedRow, foreignKey);
                     if (values is null) continue;
-                    bool exists = primaryKeys.TryGetValue(principal.Name, out var preparedKeys)
+                    bool exists = primaryKeys.TryGetValue(principal.ObjectName, out var preparedKeys)
                         ? preparedKeys.Contains(TableKeyCodec.EncodePrimaryKeyValues(principal, values))
                         : _stores[principal.ObjectName].GetByPrimaryKey(values) is not null;
                     if (!exists)
@@ -342,7 +349,7 @@ public sealed partial class TableManager
 
     private void CommitSchemaMigration(IReadOnlyList<TableSchema> previousSchemas,
         IReadOnlyList<TableSchema> candidateSchemas, byte[] originalCatalog,
-        IReadOnlyDictionary<string, (TableStore Store, TableStore.SchemaMigrationPlan Plan)> plans,
+        IReadOnlyDictionary<TableObjectName, (TableStore Store, TableStore.SchemaMigrationPlan Plan)> plans,
         IReadOnlyList<TableSchemaMigrationUndo> undoTables, Action publishCatalog)
     {
         SqlExecutor.ThrowIfCancellationRequested();

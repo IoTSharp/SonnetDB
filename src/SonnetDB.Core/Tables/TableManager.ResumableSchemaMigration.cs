@@ -64,7 +64,7 @@ public sealed partial class TableManager
         TableSchema current, TableSchema updated, TableSchema principalTarget,
         IReadOnlyList<SchemaMigrationChild> children, SchemaMigrationChild? selfReference,
         bool preservesPrimaryKey, IReadOnlyList<TableSchema> previousSchemas, IReadOnlyList<TableSchema> candidateSchemas,
-        IReadOnlyCollection<string> lockNames, Func<TableSchema, TableRow, IReadOnlyList<object?>> transform,
+        IReadOnlyCollection<TableObjectName> lockNames, Func<TableSchema, TableRow, IReadOnlyList<object?>> transform,
         Action<TableSchema, IReadOnlyList<object?>>? validate,
         Func<TableRow, long, IReadOnlyList<object?>>? backfill, object? backfillValue, Action publishCatalog)
     {
@@ -113,8 +113,8 @@ public sealed partial class TableManager
                 sourceCatalog.Length, catalogBytes, TableSchemaMigrationJournal.MaxCatalogBytes);
 
         SqlExecutor.ThrowIfCancellationRequested();
-        foreach (string name in lockNames)
-            _stores[_catalog.TryGet(name)!.ObjectName].SyncMigrationSource(cancellation);
+        foreach (TableObjectName name in lockNames)
+            _stores[name].SyncMigrationSource(cancellation);
         ResumableMigrationState? state = TableResumableSchemaMigrationJournal.Read(directory);
         if (state is { Committing: true })
             throw InvalidateSchemaMigration(new InvalidDataException("分批迁移已进入持久切换。"),
@@ -144,9 +144,11 @@ public sealed partial class TableManager
             identity.AppendData(TableRowCodec.Encode(updated, values));
         }
         Span<byte> revision = stackalloc byte[2 * sizeof(long)];
-        foreach (string name in lockNames.Order(StringComparer.Ordinal))
+        foreach (TableObjectName name in lockNames
+            .OrderBy(static value => value.SchemaName, StringComparer.Ordinal)
+            .ThenBy(static value => value.Name, StringComparer.Ordinal))
         {
-            TableStore locked = _stores[_catalog.TryGet(name)!.ObjectName];
+            TableStore locked = _stores[name];
             BinaryPrimitives.WriteInt64LittleEndian(revision, locked.Generation);
             BinaryPrimitives.WriteInt64LittleEndian(revision[sizeof(long)..], locked.MigrationSequence);
             identity.AppendData(revision);

@@ -374,17 +374,26 @@ public sealed partial class TableManager : IDisposable
     /// <param name="constraintName">外键约束名。</param>
     /// <returns>外键存在并删除时返回 true。</returns>
     public bool DropForeignKey(string tableName, string constraintName)
+        => DropForeignKey(new TableObjectName(tableName), constraintName);
+
+    /// <summary>按完整关系表身份删除关系表外键约束。</summary>
+    /// <param name="tableName">schema 与表名组成的关系表身份。</param>
+    /// <param name="constraintName">外键约束名。</param>
+    /// <returns>外键存在并删除时返回 true。</returns>
+    public bool DropForeignKey(TableObjectName tableName, string constraintName)
     {
         return TableLockOperation.Run(RowLocks, () =>
         {
             TableLockOperation.Require(RowLocks, [TableRowLockManager.Resource.DatabaseExclusive], retain: false);
 
-            ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(tableName.SchemaName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(tableName.Name);
             ArgumentException.ThrowIfNullOrWhiteSpace(constraintName);
             lock (_schemaSync)
                 lock (_sync)
                 {
-                    _schemaMutationGuard?.Invoke(tableName, "ALTER TABLE");
+                    if (tableName.IsDefaultSchema)
+                        _schemaMutationGuard?.Invoke(tableName.Name, "ALTER TABLE");
                     ThrowIfDisposed();
                     var current = _catalog.TryGet(tableName)
                         ?? throw new InvalidOperationException($"table '{tableName}' 不存在。");
@@ -466,17 +475,26 @@ public sealed partial class TableManager : IDisposable
     /// <param name="constraintName">检查约束名。</param>
     /// <returns>约束存在并删除时返回 <c>true</c>。</returns>
     public bool DropCheckConstraint(string tableName, string constraintName)
+        => DropCheckConstraint(new TableObjectName(tableName), constraintName);
+
+    /// <summary>按完整关系表身份删除关系表检查约束。</summary>
+    /// <param name="tableName">schema 与表名组成的关系表身份。</param>
+    /// <param name="constraintName">检查约束名。</param>
+    /// <returns>检查约束存在并删除时返回 true。</returns>
+    public bool DropCheckConstraint(TableObjectName tableName, string constraintName)
     {
         return TableLockOperation.Run(RowLocks, () =>
         {
             TableLockOperation.Require(RowLocks, [TableRowLockManager.Resource.DatabaseExclusive], retain: false);
 
-            ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(tableName.SchemaName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(tableName.Name);
             ArgumentException.ThrowIfNullOrWhiteSpace(constraintName);
             lock (_schemaSync)
                 lock (_sync)
                 {
-                    _schemaMutationGuard?.Invoke(tableName, "ALTER TABLE");
+                    if (tableName.IsDefaultSchema)
+                        _schemaMutationGuard?.Invoke(tableName.Name, "ALTER TABLE");
                     ThrowIfDisposed();
                     var current = _catalog.TryGet(tableName)
                         ?? throw new InvalidOperationException($"table '{tableName}' 不存在。");
@@ -2536,8 +2554,11 @@ public sealed partial class TableManager : IDisposable
     }
 
     private bool HasInboundForeignKeyLocked(string tableName)
+        => HasInboundForeignKeyLocked(new TableObjectName(tableName));
+
+    private bool HasInboundForeignKeyLocked(TableObjectName tableName)
         => _catalog.Snapshot().Any(schema => schema.ForeignKeys.Any(foreignKey =>
-            string.Equals(foreignKey.PrincipalTable, tableName, StringComparison.Ordinal)));
+            foreignKey.PrincipalObjectName == tableName));
 
     private void EnsureTableIsNotReferencedByForeignKeyLocked(
         TableObjectName tableName, string operation, bool ignoreSelfReferences = false)

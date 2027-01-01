@@ -5945,7 +5945,11 @@ public sealed class SqlParser
     private SqlStatement ParseAlterTableBody()
     {
         Expect(TokenKind.KeywordTable);
-        var tableName = ExpectIdentifierName(out bool tableNameIsQuoted);
+        SqlQualifiedObjectName tableObjectName = ExpectRelationalObjectName();
+        var tableName = tableObjectName.Name;
+        bool tableNameIsQuoted = tableObjectName.NameIsQuoted;
+        if (tableObjectName.HasExplicitSchema && Current.Kind != TokenKind.KeywordDrop)
+            throw Error("schema-qualified ALTER TABLE 当前仅支持 DROP CONSTRAINT");
         if (IsIdentifier("auto_increment"))
         {
             Advance();
@@ -6018,6 +6022,8 @@ public sealed class SqlParser
         if (Current.Kind == TokenKind.KeywordDrop)
         {
             Advance();
+            if (tableObjectName.HasExplicitSchema && !IsIdentifier("constraint"))
+                throw Error("schema-qualified ALTER TABLE 当前仅支持 DROP CONSTRAINT");
             if (Current.Kind == TokenKind.KeywordColumn)
             {
                 Advance();
@@ -6036,6 +6042,7 @@ public sealed class SqlParser
                 var constraintName = ExpectIdentifierName(out bool constraintNameIsQuoted);
                 return new AlterTableDropConstraintStatement(tableName, constraintName)
                 {
+                    QualifiedName = tableObjectName,
                     TableNameIsQuoted = tableNameIsQuoted,
                     ConstraintNameIsQuoted = constraintNameIsQuoted,
                 };

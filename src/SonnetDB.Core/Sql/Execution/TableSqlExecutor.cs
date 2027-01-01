@@ -522,7 +522,8 @@ internal static partial class TableSqlExecutor
 
         SqlExecutor.EnsureNoViewDependents(tsdb, statement.TableName, "ALTER TABLE");
 
-        bool removed = tsdb.Tables.DropConstraint(statement.TableName, statement.ConstraintName);
+        TableObjectName objectName = RelationName(statement.QualifiedName, statement.TableName);
+        bool removed = tsdb.Tables.DropConstraint(objectName, statement.ConstraintName);
         return new RowsAffectedExecutionResult(statement.TableName, removed ? 1 : 0, "alter_table_drop_constraint");
     }
 

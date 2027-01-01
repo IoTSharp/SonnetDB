@@ -309,9 +309,11 @@ internal static class SqlNameBinder
     private static AlterTableDropConstraintStatement BindDropConstraint(
         Tsdb tsdb, AlterTableDropConstraintStatement statement)
     {
-        var schema = ResolveTable(tsdb, statement.TableName, statement.TableNameIsQuoted);
+        SqlQualifiedObjectName requested = RelationName(
+            statement.QualifiedName, statement.TableName, statement.TableNameIsQuoted);
+        var schema = ResolveTable(tsdb, requested);
         if (schema is null)
-            return statement;
+            return statement with { QualifiedName = requested };
         var matches = schema.ForeignKeys.Select(static key => key.Name)
             .Concat(schema.CheckConstraints.Select(static check => check.Name))
             .Concat(schema.PrimaryKeyConstraintName is { } primaryName ? [primaryName] : [])
@@ -322,6 +324,7 @@ internal static class SqlNameBinder
         return statement with
         {
             TableName = schema.Name,
+            QualifiedName = BoundName(schema),
             ConstraintName = matches.Length == 1 ? matches[0] : statement.ConstraintName,
         };
     }

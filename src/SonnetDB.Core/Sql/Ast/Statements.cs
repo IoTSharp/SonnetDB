@@ -725,6 +725,9 @@ public sealed record AlterTableDropColumnStatement(string TableName, string Colu
 /// </summary>
 public sealed record AlterTableDropConstraintStatement(string TableName, string ConstraintName) : SqlStatement
 {
+    /// <summary>保留逐段引号状态的目标关系表身份。</summary>
+    public SqlQualifiedObjectName? QualifiedName { get; init; }
+
     /// <summary>目标表名是否使用双引号。</summary>
     public bool TableNameIsQuoted { get; init; }
 

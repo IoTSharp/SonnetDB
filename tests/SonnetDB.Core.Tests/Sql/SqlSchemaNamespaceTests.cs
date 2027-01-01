@@ -70,6 +70,42 @@ public sealed class SqlSchemaNamespaceTests
     }
 
     [Fact]
+    public void AlterTable_DropConstraint_UsesQualifiedSchemaWithoutReroutingSameNamedTable()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "sndb-sql-schema-drop-"
+            + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using (Tsdb db = Tsdb.Open(new TsdbOptions { RootDirectory = root }))
+            {
+                SqlExecutor.Execute(db,
+                    "CREATE TABLE items (id INT, CONSTRAINT pk_main_items PRIMARY KEY(id))");
+                SqlExecutor.Execute(db,
+                    "CREATE TABLE sales.items (id INT, CONSTRAINT pk_sales_items PRIMARY KEY(id))");
+
+                SqlExecutor.Execute(db,
+                    "ALTER TABLE \"sales\".\"items\" DROP CONSTRAINT \"pk_sales_items\"");
+
+                Assert.Equal("pk_main_items",
+                    db.Tables.Catalog.Resolve("main", false, "items", false)?.PrimaryKeyConstraintName);
+                Assert.Null(
+                    db.Tables.Catalog.Resolve("sales", false, "items", false)?.PrimaryKeyConstraintName);
+            }
+
+            using Tsdb reopened = Tsdb.Open(new TsdbOptions { RootDirectory = root });
+            Assert.Equal("pk_main_items",
+                reopened.Tables.Catalog.Resolve("main", false, "items", false)?.PrimaryKeyConstraintName);
+            Assert.Null(
+                reopened.Tables.Catalog.Resolve("sales", false, "items", false)?.PrimaryKeyConstraintName);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Parse_IndexForeignKeyTriggerAndCtas_PreserveQualifiedIdentity()
     {
         var index = Assert.IsType<CreateTableIndexStatement>(SqlParser.Parse(

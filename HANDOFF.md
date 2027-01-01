@@ -9327,3 +9327,12 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 额外在独立 `v5.4.0` 标签 `df15aba5` 工作树 `.codex-temp/issue493-v540-20270101/` 重放新增 Core 用例，**2/2 PASS**。因此当前标签上无法重现 Issue 文本中的拒绝错误，公开标签与问题描述之间存在时间或环境差异。仍保留显式入口补强和回归覆盖，没有把旧错误写成已在标签上复现。
 - Issue #493 交付提交 `ed67bb68d3f75865bd85cd6a8ecf93406b6a0d84` 已推送到 `origin/main`，远端独立回读相同 SHA。GitHub 评论 `8276503826` 已创建并读回，Issue #493 已回读为 `state=closed`、`state_reason=completed`、状态字段 `Done`。
 - 主共享工作树仍含中断前并行改动，涉及 RAG、Provider、`RelationalSelectExecutor`、`TableSqlExecutor`、parser 和多个未跟踪分析任务文件。它们不在本轮 Issue #493 交付提交中，必须由原任务继续处理。
+
+## 2027-01-01（Asia/Shanghai）Issue #487 schema-qualified ALTER TABLE DROP CONSTRAINT 实现与验证
+
+- 当前共享工作树为 `main@7887406f`，本轮开始时保留已有 Issue #493 的 SQL、文档和测试改动。本轮没有 reset、clean、stash、提交、推送、发布、部署、重启、数据库迁移或 GitHub issue 写回。
+- Issue #487 已实现 `ALTER TABLE schema.table DROP CONSTRAINT constraint`。AST 保存 `SqlQualifiedObjectName`，parser 接受两段关系表名称并保留逐段引号状态，name binder 和 executor 按完整 `TableObjectName` 路由。schema-qualified 的其它 ALTER TABLE 形式继续明确拒绝。
+- 约束删除、外键/检查约束 API、主键迁移的一次性和可恢复路径均改用 schema 与表名组成的身份。迁移锁集合、计划字典、入站外键发现、恢复请求指纹和重建外键的 principal schema 都避免短表名跨 schema 碰撞。
+- 新增 parser、非目标操作拒绝、同名跨 schema 主键约束删除及重开回读回归。SQL parser/schema 定向测试 **105/105 PASS**，主键与可恢复迁移定向测试 **48/48 PASS**。Core Release build **0 warning、0 error**，完整 solution restore **PASS**，完整 Release solution build **0 warning、0 error**，规定 format verify **PASS**，`git diff --check` **PASS**。format 仅保留既有 workspace loading warning。
+- `docs/sql-reference.md` 和 `CHANGELOG.md` 的 `[Unreleased]` 已记录该合同。Issue #487 未提交、未推送、未关闭，当前交付只包含源码、测试和文档改动。任务创建的 issue487 临时日志已清理，未留下本轮常驻进程或临时资源。
+- 下一步由用户决定是否按文件边界提交和推送。真实 SqlSugar provider、公开包、NativeAOT、完整测试矩阵、生产和现场验收仍需独立验证。

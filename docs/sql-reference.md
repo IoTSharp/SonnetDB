@@ -353,7 +353,10 @@ ALTER TABLE devices ALTER COLUMN region DROP DEFAULT;
 ALTER TABLE devices RENAME COLUMN region TO site;
 ALTER TABLE devices DROP COLUMN site;
 ALTER TABLE devices RENAME TO managed_devices;
+ALTER TABLE "sales"."items" DROP CONSTRAINT "pk_sales_items";
 ```
+
+`ALTER TABLE schema.table DROP CONSTRAINT constraint` 会按 schema 与表名的完整身份绑定目标关系表，约束删除和主键迁移沿用同一身份。相同表名存在于多个 schema 时，约束操作仍只影响语句指定的对象。schema-qualified 的其它 `ALTER TABLE` 形式继续按当前 SQL 合同拒绝，避免把操作路由到默认 schema。
 
 `ALTER COLUMN` 的完整语法为：
 

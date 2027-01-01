@@ -7,24 +7,33 @@ public sealed partial class TableManager
     /// <param name="constraintName">已绑定的约束名，精确匹配。</param>
     /// <returns>存在并删除约束时为 true。</returns>
     public bool DropConstraint(string tableName, string constraintName)
+        => DropConstraint(new TableObjectName(tableName), constraintName);
+
+    /// <summary>按完整关系表身份删除关系表约束。</summary>
+    /// <param name="tableName">schema 与表名组成的关系表身份。</param>
+    /// <param name="constraintName">已绑定的约束名，精确匹配。</param>
+    /// <returns>存在并删除约束时为 true。</returns>
+    public bool DropConstraint(TableObjectName tableName, string constraintName)
     {
         return TableLockOperation.Run(RowLocks, () =>
         {
             TableLockOperation.Require(RowLocks, [TableRowLockManager.Resource.DatabaseExclusive], retain: false);
 
-            ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(tableName.SchemaName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(tableName.Name);
             ArgumentException.ThrowIfNullOrWhiteSpace(constraintName);
             lock (_schemaSync)
                 lock (_sync)
                 {
                     ThrowIfDisposed();
-                    _schemaMutationGuard?.Invoke(tableName, "ALTER TABLE");
+                    if (tableName.IsDefaultSchema)
+                        _schemaMutationGuard?.Invoke(tableName.Name, "ALTER TABLE");
                     var current = Catalog.TryGet(tableName)
                         ?? throw new InvalidOperationException($"table '{tableName}' 不存在。");
                     if (string.Equals(current.PrimaryKeyConstraintName, constraintName, StringComparison.Ordinal))
                     {
                         if (Catalog.Snapshot().Any(schema => schema.ForeignKeys.Any(key =>
-                            string.Equals(key.PrincipalTable, tableName, StringComparison.Ordinal))))
+                            key.PrincipalObjectName == tableName)))
                             throw new InvalidOperationException($"主键 '{constraintName}' 仍被外键引用。");
                         ApplyPrimaryKeySchemaMigrationLocked(current, current.WithPrimaryKey([]), static (_, row) => row.Values);
                         return true;
