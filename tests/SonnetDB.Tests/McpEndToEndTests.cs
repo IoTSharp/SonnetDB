@@ -153,17 +153,17 @@ public sealed partial class McpEndToEndTests : IAsyncLifetime
             ["query"],
             ["contractVersion", "scope", "database", "stream", "query", "requested", "generationId", "generationRevision", "profileId", "hits"]);
         AssertToolSchema(tools["get_knowledge_chunk"],
-            ["contentId", "chunkId", "database", "stream", "generationRevision"],
+            ["contentId", "chunkId", "database", "stream", "generationRevision", "allowedDocumentIds"],
             ["contentId", "chunkId"],
             ["contractVersion", "database", "stream", "generationId", "generationRevision", "profileId",
                 "contentId", "chunkId", "contentHash", "metadata", "text", "source", "section", "ordinal"]);
         AssertToolSchema(tools["get_knowledge_document"],
-            ["contentId", "database", "stream", "generationRevision", "maxChunks"],
+            ["contentId", "database", "stream", "generationRevision", "maxChunks", "allowedDocumentIds"],
             ["contentId"],
             ["contractVersion", "database", "stream", "generationId", "generationRevision", "profileId",
                 "contentId", "contentHash", "source", "mimeType", "sizeBytes", "metadata", "chunks"]);
         AssertToolSchema(tools["get_knowledge_evidence"],
-            ["contentId", "chunkId", "startOffset", "endOffset", "database", "stream", "generationRevision"],
+            ["contentId", "chunkId", "startOffset", "endOffset", "database", "stream", "generationRevision", "allowedDocumentIds"],
             ["contentId", "chunkId", "startOffset", "endOffset"],
             ["contractVersion", "database", "stream", "generationId", "generationRevision", "profileId",
                 "contentId", "documentId", "chunkId", "contentHash", "metadata", "evidence", "quotedText",

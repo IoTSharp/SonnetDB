@@ -112,6 +112,25 @@ public sealed class CopilotRagMigrationTests : IDisposable
         Assert.Equal(chunk.Text.Length, chunk.EndOffset - chunk.StartOffset);
         Assert.Equal(64, chunk.ContentHash.Length);
 
+        Assert.Null(await store.GetKnowledgeChunkAsync(
+            DocsIngestor.CopilotDatabaseName,
+            database,
+            result.Stream,
+            hit.ContentId!,
+            hit.ChunkId!,
+            result.GenerationRevision,
+            _deadline.Token,
+            allowedDocumentIds: new HashSet<string>(StringComparer.Ordinal) { "denied" }));
+        Assert.NotNull(await store.GetKnowledgeChunkAsync(
+            DocsIngestor.CopilotDatabaseName,
+            database,
+            result.Stream,
+            hit.ContentId!,
+            hit.ChunkId!,
+            result.GenerationRevision,
+            _deadline.Token,
+            allowedDocumentIds: new HashSet<string>(StringComparer.Ordinal) { hit.DocumentId! }));
+
         RagKnowledgeDocumentResult? document = await store.GetKnowledgeDocumentAsync(
             DocsIngestor.CopilotDatabaseName,
             database,
@@ -119,7 +138,8 @@ public sealed class CopilotRagMigrationTests : IDisposable
             hit.ContentId!,
             result.GenerationRevision,
             maxChunks: 100,
-            cancellationToken: _deadline.Token);
+            cancellationToken: _deadline.Token,
+            allowedDocumentIds: new HashSet<string>(StringComparer.Ordinal) { hit.DocumentId! });
         Assert.NotNull(document);
         Assert.Equal(hit.ContentId, document!.ContentId);
         Assert.Equal(result.GenerationId, document.GenerationId);

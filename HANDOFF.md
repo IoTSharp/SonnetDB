@@ -9292,3 +9292,9 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - 本轮尚未完成 ClaimEvidence 与分析任务的持久化绑定、独立权限快照、metadata array/range 语义、#490 provider capability/profile 审计、真实 Agent Host 调用、NativeAOT、完整 solution test、真实模型质量、容量、生产和现场验收。当前未执行 push、发布、部署、重启或 GitHub issue 变更。
 - 一次将 Core/Server 两个 build 放入同一 Cordonix batch 的观察窗口在 30 秒处超时，任务子进程已清理。随后分别执行单项目有界 build，均以 PASS 收口。任务专用 `.codex-temp/mcp-rag-*.log` 仍按既有 `BLOCKED` 状态保留。
 - 下一顺序是补独立权限/来源范围快照，再把 ClaimEvidence 接入可恢复 analysis job，随后接 #490 provider capability snapshot 与外发审计。
+
+## 2027-01-01（Asia/Shanghai）MCP/RAG 回读授权集合继续实现
+
+- chunk、document 和 evidence 回读增加可选 `allowedDocumentIds`。集合在进入存储读取前校验，显式空集合拒绝所有回读，越权 chunk 返回空，整篇 document 只有在所有组成 chunk 均获允许时才返回。`search_knowledge` 原有的召回前过滤保持不变。
+- MCP schema 回归覆盖三个工具的新输入字段。Copilot RAG migration 回归补充允许 ID、拒绝 ID 和 document 全量授权场景。Server MCP/RAG 定向回归 60/60 PASS，RagManagementEndpointTests 21/21 PASS，Server Release test build 0 warning/0 error。
+- 该集合仍然是调用方提供的过滤声明，当前没有独立业务权限服务、权限快照存储或业务 RBAC 绑定。EvidenceSpan 的 AccessScope 继续为空，避免把 endpoint 权限误写成业务授权证明。

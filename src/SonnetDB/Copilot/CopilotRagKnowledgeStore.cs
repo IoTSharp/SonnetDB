@@ -166,7 +166,8 @@ internal sealed class CopilotRagKnowledgeStore(
         string contentId,
         string chunkId,
         long? generationRevision,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlySet<string>? allowedDocumentIds = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         ArgumentNullException.ThrowIfNull(database);
@@ -177,6 +178,7 @@ internal sealed class CopilotRagKnowledgeStore(
             throw new ArgumentOutOfRangeException(nameof(contentId));
         if (generationRevision is <= 0)
             throw new ArgumentOutOfRangeException(nameof(generationRevision));
+        ValidateAllowedDocumentIds(allowedDocumentIds);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(1));
@@ -199,6 +201,8 @@ internal sealed class CopilotRagKnowledgeStore(
             DatabaseGenerationResourceKind.DocumentCollection).Name;
         var collection = database.Documents.Open(collectionName);
         string documentId = RagIngestionWriter.GetChunkDocumentId(contentId, chunkId);
+        if (allowedDocumentIds is not null && !allowedDocumentIds.Contains(documentId))
+            return null;
         var row = collection.Get(documentId);
         if (row is null)
             return null;
@@ -246,7 +250,8 @@ internal sealed class CopilotRagKnowledgeStore(
         string contentId,
         long? generationRevision,
         int maxChunks,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlySet<string>? allowedDocumentIds = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         ArgumentNullException.ThrowIfNull(database);
@@ -258,6 +263,7 @@ internal sealed class CopilotRagKnowledgeStore(
             throw new ArgumentOutOfRangeException(nameof(generationRevision));
         if (maxChunks is < 1 or > 100)
             throw new ArgumentOutOfRangeException(nameof(maxChunks));
+        ValidateAllowedDocumentIds(allowedDocumentIds);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(1));
@@ -293,6 +299,8 @@ internal sealed class CopilotRagKnowledgeStore(
         {
             token.ThrowIfCancellationRequested();
             string documentId = RagIngestionWriter.GetChunkDocumentId(contentId, chunk.Id);
+            if (allowedDocumentIds is not null && !allowedDocumentIds.Contains(documentId))
+                return null;
             var row = collection.Get(documentId)
                 ?? throw new InvalidDataException("RAG 文档包含缺失的 chunk 文档。");
             RagIngestionChunkDocument document = JsonSerializer.Deserialize(
@@ -301,6 +309,8 @@ internal sealed class CopilotRagKnowledgeStore(
                 ?? throw new InvalidDataException("RAG chunk 文档无效。");
             if (document.ContentId != contentId || document.ChunkId != chunk.Id || document.ProfileId != profile.Id)
                 throw new InvalidDataException("RAG 文档 chunk 身份或 profile 不一致。");
+            if (!string.Equals(document.Text, chunk.Text, StringComparison.Ordinal))
+                throw new InvalidDataException("RAG 文档 chunk 正文与已发布 generation 快照不一致。");
             chunks.Add(new(
                 documentId,
                 document.ChunkId,
@@ -467,6 +477,19 @@ internal sealed class CopilotRagKnowledgeStore(
         catch (DatabaseGenerationException exception) when (exception.Code == DatabaseGenerationErrorCodes.NoActiveGeneration)
         {
             return new(0, 0, null);
+        }
+    }
+
+    private static void ValidateAllowedDocumentIds(IReadOnlySet<string>? allowedDocumentIds)
+    {
+        if (allowedDocumentIds is null)
+            return;
+        if (allowedDocumentIds.Count > 10_000)
+            throw new ArgumentOutOfRangeException(nameof(allowedDocumentIds), "allowedDocumentIds 不能超过 10000 项。");
+        foreach (string documentId in allowedDocumentIds)
+        {
+            if (string.IsNullOrWhiteSpace(documentId) || documentId.Length > 4096)
+                throw new ArgumentException("allowedDocumentIds 必须包含非空且不超过 4096 个字符的 ID。", nameof(allowedDocumentIds));
         }
     }
 

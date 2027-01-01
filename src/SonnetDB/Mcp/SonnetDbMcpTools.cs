@@ -575,7 +575,9 @@ internal sealed partial class SonnetDbMcpTools
         [Description("可选 RAG stream，省略时使用当前配置的默认 stream。")]
         string? stream = null,
         [Description("可选 generation revision，省略时读取 active generation。")]
-        long? generationRevision = null)
+        long? generationRevision = null,
+        [Description("可选已授权 chunk document ID 集合。显式传空集合时拒绝所有分块回读。")]
+        string[]? allowedDocumentIds = null)
     {
         try
         {
@@ -584,6 +586,7 @@ internal sealed partial class SonnetDbMcpTools
             string databaseName = contextAccessor.GetDatabaseName();
             ValidateKnowledgeDatabase(database, databaseName);
             string targetStream = NormalizeKnowledgeStream(stream, ragStore.DefaultStream);
+            IReadOnlySet<string>? allowed = NormalizeKnowledgeDocumentIds(allowedDocumentIds);
             RagKnowledgeChunkResult? chunk = await ragStore.GetKnowledgeChunkAsync(
                 databaseName,
                 contextAccessor.GetDatabase(),
@@ -591,7 +594,8 @@ internal sealed partial class SonnetDbMcpTools
                 contentId,
                 chunkId,
                 generationRevision,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                allowed).ConfigureAwait(false);
             if (chunk is null)
             {
                 return SonnetDbMcpResults.Error(
@@ -672,7 +676,9 @@ internal sealed partial class SonnetDbMcpTools
         [Description("可选 RAG stream，省略时使用当前配置的默认 stream。")]
         string? stream = null,
         [Description("可选 generation revision，省略时读取 active generation。")]
-        long? generationRevision = null)
+        long? generationRevision = null,
+        [Description("可选已授权 chunk document ID 集合。显式传空集合时拒绝证据回读。")]
+        string[]? allowedDocumentIds = null)
     {
         try
         {
@@ -683,6 +689,7 @@ internal sealed partial class SonnetDbMcpTools
             string databaseName = contextAccessor.GetDatabaseName();
             ValidateKnowledgeDatabase(database, databaseName);
             string targetStream = NormalizeKnowledgeStream(stream, ragStore.DefaultStream);
+            IReadOnlySet<string>? allowed = NormalizeKnowledgeDocumentIds(allowedDocumentIds);
             RagKnowledgeChunkResult? chunk = await ragStore.GetKnowledgeChunkAsync(
                 databaseName,
                 contextAccessor.GetDatabase(),
@@ -690,7 +697,8 @@ internal sealed partial class SonnetDbMcpTools
                 contentId,
                 chunkId,
                 generationRevision,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                allowed).ConfigureAwait(false);
             if (chunk is null)
             {
                 return SonnetDbMcpResults.Error(
@@ -790,7 +798,9 @@ internal sealed partial class SonnetDbMcpTools
         [Description("可选 generation revision，省略时读取 active generation。")]
         long? generationRevision = null,
         [Description("最多回读的 chunk 数量，范围 1..100，省略时为 100。")]
-        int? maxChunks = null)
+        int? maxChunks = null,
+        [Description("可选已授权 chunk document ID 集合。显式传空集合时拒绝整篇文档回读。")]
+        string[]? allowedDocumentIds = null)
     {
         try
         {
@@ -798,6 +808,7 @@ internal sealed partial class SonnetDbMcpTools
             string databaseName = contextAccessor.GetDatabaseName();
             ValidateKnowledgeDatabase(database, databaseName);
             string targetStream = NormalizeKnowledgeStream(stream, ragStore.DefaultStream);
+            IReadOnlySet<string>? allowed = NormalizeKnowledgeDocumentIds(allowedDocumentIds);
             int requestedChunks = maxChunks ?? 100;
             if (requestedChunks is < 1 or > 100)
                 throw new ArgumentOutOfRangeException(nameof(maxChunks));
@@ -808,7 +819,8 @@ internal sealed partial class SonnetDbMcpTools
                 contentId,
                 generationRevision,
                 requestedChunks,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                allowed).ConfigureAwait(false);
             if (document is null)
             {
                 return SonnetDbMcpResults.Error(
@@ -994,7 +1006,7 @@ internal sealed partial class SonnetDbMcpTools
 
     private static IReadOnlySet<string>? NormalizeKnowledgeDocumentIds(string[]? requested)
     {
-        if (requested is null || requested.Length == 0)
+        if (requested is null)
             return null;
         if (requested.Length > 10_000)
             throw new ArgumentOutOfRangeException(nameof(requested), "allowedDocumentIds 不能超过 10000 项。");
