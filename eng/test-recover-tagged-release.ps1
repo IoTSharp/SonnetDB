@@ -32,8 +32,8 @@ if ($scriptSource -match '\brun watch\b' -or $scriptSource -notmatch 'function W
     $scriptSource -notmatch '\$maxPolls' -or $scriptSource -notmatch '\$DiscoveryTimeoutMinutes') {
     throw 'Recovery workflow waits must use bounded status polling instead of an unbounded gh run watch.'
 }
-if ($scriptSource -notmatch 'Assert-ReleaseReadiness\s*\r?\n\s*# Publish owns GitHub Release creation') {
-    throw 'Release readiness must run before the tagged workflow recovery sequence.'
+if ($scriptSource -notmatch 'Assert-ReleaseReadiness\s*\r?\n\s*#[^\n]*\nStart-PublicationRecovery' -or $scriptSource -match '\brun rerun\b') {
+    throw 'Legacy evidence must pass readiness and dispatch only a review, without replaying the publishing jobs.'
 }
 if ($scriptSource -match '(?im)^\s*&?\s*git\s+(?:push|tag|update-ref)\b') {
     throw 'Recovery must not mutate the release tag.'
@@ -119,8 +119,8 @@ try {
     if (($plan.PreflightWorkflows -join ',') -cne 'publish.yml,connectors-release.yml,docker-publish.yml') {
         throw 'Preflight workflow inventory changed unexpectedly.'
     }
-    if (($plan.TaggedWorkflowOrder -join ',') -cne 'publish.yml,docker-publish.yml,connectors-release.yml') {
-        throw 'Tagged recovery order must publish primary assets before connectors.'
+    if ($plan.RecoveryWorkflow -cne 'resume-tag-publication.yml' -or $plan.ExternalWriteAuthorized) {
+        throw 'Plan must use the guarded recovery workflow without write authorization.'
     }
 
     . $scriptPath -Repository 'IoTSharp/SonnetDB' -Tag 'v4.0.0' | Out-Null

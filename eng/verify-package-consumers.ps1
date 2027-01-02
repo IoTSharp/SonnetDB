@@ -3,7 +3,9 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$')][string]$Version,
     [Parameter(Mandatory)][string]$PackageSource,
-    [Parameter(Mandatory)][string]$OutputRoot
+    [Parameter(Mandatory)][string]$OutputRoot,
+    # Public mode uses PackageSource only as the independent signed-byte reference.
+    [switch]$FromNuGetOrg
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,7 +18,7 @@ $null = New-Item -ItemType Directory -Path $OutputRoot
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('sonnetdb-package-consumers-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $fixtureRoot
 $checks = [Collections.Generic.List[object]]::new()
-$report = [ordered]@{ version = $Version; status = 'RUNNING'; fixtureRoot = $fixtureRoot; checks = $checks }
+$report = [ordered]@{ fromNuGetOrg = [bool]$FromNuGetOrg; version = $Version; status = 'RUNNING'; fixtureRoot = $fixtureRoot; checks = $checks }
 $utf8 = [Text.UTF8Encoding]::new($false)
 try {
     $consumerNames = @('core', 'client', 'testcontainers')
@@ -45,6 +47,15 @@ try {
 </Project>
 "@, $utf8)
         $escapedSource = [Security.SecurityElement]::Escape($PackageSource)
+        if ($FromNuGetOrg) {
+            [IO.File]::WriteAllText((Join-Path $directory 'NuGet.config'), @'
+<configuration>
+  <packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <fallbackPackageFolders><clear /></fallbackPackageFolders>
+</configuration>
+'@, $utf8)
+        }
+        else {
         [IO.File]::WriteAllText((Join-Path $directory 'NuGet.config'), @"
 <configuration>
   <packageSources><clear /><add key="candidate" value="$escapedSource" /><add key="dependencies" value="https://api.nuget.org/v3/index.json" /></packageSources>
@@ -55,6 +66,7 @@ try {
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
 </configuration>
 "@, $utf8)
+        }
         $source = if ($name -eq 'testcontainers') { @'
 using Testcontainers.SonnetDB;
 
@@ -164,7 +176,9 @@ Console.WriteLine("PASS packaged Core create/reopen and nullable unique EXISTS."
         $project = Join-Path $directory 'consumer.csproj'
         # 独占缓存跟随较短的仓库外夹具，避免 Windows 深层输出目录导致依赖 DLL 路径超长。
         $cache = Join-Path $directory 'packages'
-        & dotnet restore $project --configfile (Join-Path $directory 'NuGet.config') --packages $cache *> (Join-Path $OutputRoot "$name-restore.log")
+        $restoreOptions = @()
+        if ($FromNuGetOrg) { $restoreOptions += '--no-http-cache' }
+        & dotnet restore $project --configfile (Join-Path $directory 'NuGet.config') --packages $cache @restoreOptions *> (Join-Path $OutputRoot "$name-restore.log")
         if ($LASTEXITCODE -ne 0) { throw "$name consumer restore failed; see $OutputRoot." }
         $assets = Get-Content -LiteralPath (Join-Path $directory 'obj/project.assets.json') -Raw | ConvertFrom-Json -AsHashtable
         $requiredPackages = switch ($name) {
@@ -177,7 +191,7 @@ Console.WriteLine("PASS packaged Core create/reopen and nullable unique EXISTS."
                 throw "Missing installed candidate $packageId/$Version."
             }
             $package = Join-Path $PackageSource "$packageId.$Version.nupkg"
-            $installed = Join-Path $cache "$($packageId.ToLowerInvariant())/$Version/$($packageId.ToLowerInvariant()).$Version.nupkg"
+            $installed = Join-Path $cache ("$packageId/$Version/$packageId.$Version.nupkg".ToLowerInvariant())
             $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
             if ($hash -cne (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash) { throw 'Installed candidate bytes differ.' }
             $checks.Add([ordered]@{ consumer = $name; package = $packageId; sha256 = $hash; cache = $cache })

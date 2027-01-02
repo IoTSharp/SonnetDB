@@ -38,13 +38,19 @@ function Get-PublicationArchiveInventory {
     param(
         [Parameter(Mandatory)][string]$Path,
         [switch]$ExcludeNuGetSignature,
+        [switch]$TagPushBundle,
         [ValidateRange(1, 90)][int]$TimeoutSeconds = 30,
         [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None
     )
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    # Only the two digest-bound platform ZIPs use the large-file budget. The
+    # offline manifest and standalone nupkg limits remain unchanged.
+    $archiveLimit = if ($TagPushBundle) { 3GB } else { 256MB }
+    $entryLimit = if ($TagPushBundle) { 1GB } else { 256MB }
+    $expandedLimit = if ($TagPushBundle) { 3GB } else { 512MB }
     $file = Get-Item -LiteralPath $Path -Force
     if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-        $file.Length -le 0 -or $file.Length -gt 268435456) { throw 'Invalid archive file or size.' }
+        $file.Length -le 0 -or $file.Length -gt $archiveLimit) { throw 'Invalid archive file or size.' }
     $zip = [IO.Compression.ZipFile]::OpenRead($file.FullName)
     try {
         if ($zip.Entries.Count -gt 8192) { throw 'Publication archive entry limit exceeded.' }
@@ -58,9 +64,9 @@ function Get-PublicationArchiveInventory {
             if ($entry.FullName.EndsWith('/', [StringComparison]::Ordinal)) { continue }
             Assert-PublicationRelativePath $entry.FullName
             if (-not $seen.Add($entry.FullName)) { throw 'Duplicate or case-conflicting archive entry.' }
-            if ($entry.Length -lt 0 -or $entry.Length -gt 268435456) { throw 'Publication entry size limit exceeded.' }
+            if ($entry.Length -lt 0 -or $entry.Length -gt $entryLimit) { throw 'Publication entry size limit exceeded.' }
             $totalBytes += $entry.Length
-            if ($totalBytes -gt 536870912) { throw 'Publication expanded byte limit exceeded.' }
+            if ($totalBytes -gt $expandedLimit) { throw 'Publication expanded byte limit exceeded.' }
             if ($ExcludeNuGetSignature -and $entry.FullName -ceq '.signature.p7s') { continue }
             $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
             $stream = $entry.Open()
@@ -283,7 +289,8 @@ function Assert-TaggedPublicationArtifactSet {
         [Parameter(Mandatory)][object[]]$Artifacts,
         [Parameter(Mandatory)][object[]]$Downloads,
         [Parameter(Mandatory)][string]$ArtifactRoot,
-        [ValidateRange(1, 90)][int]$TimeoutSeconds = 60,
+        [switch]$TagPush,
+        [ValidateRange(1, 540)][int]$TimeoutSeconds = 60,
         [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None
     )
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -321,8 +328,11 @@ function Assert-TaggedPublicationArtifactSet {
                 $artifact.workflow_run.id -ne $expectedSource.runId -or $artifact.workflow_run.head_sha -cne $Manifest.commitSha -or
                 $artifact.digest -cne "sha256:$($expectedArtifact.sha256)") { throw 'Artifact origin, name, digest or retention conflict.' }
             $archivePath = Assert-PublicationContainedFile -Root $ArtifactRoot -Path $download[0].archivePath
-            $remainingSeconds = [Math]::Max(1, [Math]::Ceiling($TimeoutSeconds - $clock.Elapsed.TotalSeconds))
-            $inventory = Get-PublicationArchiveInventory -Path $archivePath -TimeoutSeconds $remainingSeconds -CancellationToken $CancellationToken
+            $remainingSeconds = [Math]::Min(90, [Math]::Max(1, [Math]::Ceiling($TimeoutSeconds - $clock.Elapsed.TotalSeconds)))
+            $version = $Manifest.tag.Substring(1)
+            $bundle = $TagPush -and $expectedSource.workflow -ceq 'publish.yml' -and
+                $expectedArtifact.name -cin @("release-$version-linux-x64", "release-$version-win-x64")
+            $inventory = Get-PublicationArchiveInventory -Path $archivePath -TagPushBundle:$bundle -TimeoutSeconds $remainingSeconds -CancellationToken $CancellationToken
             if ($inventory.fileSha256 -cne $expectedArtifact.sha256) { throw 'Downloaded artifact archive digest conflict.' }
             $expectedFiles = @($expectedArtifact.files)
             if ($expectedFiles.Count -lt 1 -or $expectedFiles.Count -gt 4096 -or $inventory.entries.Count -ne $expectedFiles.Count) { throw 'Unverified extra file or missing file in artifact archive.' }

@@ -13,6 +13,7 @@ param(
     [switch]$ReuseSuccessfulPreflight,
     [Alias('OfflineEvidencePath', 'PublicationEvidencePath')]
     [string]$RecoveryEvidencePath,
+    [ValidatePattern('\A[0-9a-f]{64}\z')][string]$ApprovedPlanSha256,
     [Alias('NoExternalWrites', 'DryRun')]
     [switch]$Offline
 )
@@ -244,7 +245,7 @@ function Get-WorkflowRuns {
     )
 
     $jsonLines = @(& $script:GitHubCliPath run list --repo $Repository --workflow $Workflow --event $Event --commit $CommitSha --limit 100 `
-        --json databaseId,headSha,status,conclusion,createdAt,url
+        --json databaseId,headSha,headBranch,displayTitle,status,conclusion,createdAt,url
     )
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to list $Event runs for '$Workflow'."
@@ -257,6 +258,8 @@ function Get-WorkflowRuns {
         if ($run -is [Array]) {
             throw "GitHub CLI returned a nested run collection for '$Workflow'."
         }
+        if ($Workflow -ceq 'resume-tag-publication.yml' -and
+            ($run.headBranch -cne 'main' -or $run.displayTitle -cne "Recover $Tag")) { continue }
         if ($run.headSha -ceq $CommitSha) {
             Write-Output $run
         }
@@ -302,6 +305,10 @@ function Invoke-RecoveryWriteFence {
         -Tag $Tag `
         -CommitSha $commitSha `
         -VerifyContent {
+            if ($ApprovedPlanSha256) {
+                $null = Read-TaggedPublicationManifest -Path $RecoveryEvidencePath -ExpectedSha256 $ApprovedPlanSha256
+                return $true
+            }
             $null = Assert-RecoveryOfflineEvidence `
                 -Path $RecoveryEvidencePath `
                 -ExpectedRepository $Repository `
@@ -331,15 +338,17 @@ function Start-Preflight {
     param(
         [Parameter(Mandatory)]
         [string]$Workflow,
-        [string[]]$Fields = @()
+        [string[]]$Fields = @(),
+        [string]$Ref = $Tag,
+        [string]$RunCommit = $commitSha
     )
 
     $knownIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($run in Get-WorkflowRuns -Workflow $Workflow -Event 'workflow_dispatch' -CommitSha $commitSha) {
+    foreach ($run in Get-WorkflowRuns -Workflow $Workflow -Event 'workflow_dispatch' -CommitSha $RunCommit) {
         $null = $knownIds.Add([string]$run.databaseId)
     }
 
-    $arguments = @('workflow', 'run', $Workflow, '--repo', $Repository, '--ref', $Tag)
+    $arguments = @('workflow', 'run', $Workflow, '--repo', $Repository, '--ref', $Ref)
     foreach ($field in $Fields) {
         $arguments += @('--field', $field)
     }
@@ -349,8 +358,9 @@ function Start-Preflight {
     }
 
     $deadline = [DateTimeOffset]::UtcNow.AddMinutes($DiscoveryTimeoutMinutes)
-    while ([DateTimeOffset]::UtcNow -lt $deadline) {
-        $newRuns = @(Get-WorkflowRuns -Workflow $Workflow -Event 'workflow_dispatch' -CommitSha $commitSha |
+    $maxPolls = $DiscoveryTimeoutMinutes * 12
+    for ($poll = 0; $poll -lt $maxPolls -and [DateTimeOffset]::UtcNow -lt $deadline; $poll++) {
+        $newRuns = @(Get-WorkflowRuns -Workflow $Workflow -Event 'workflow_dispatch' -CommitSha $RunCommit |
             Where-Object { -not $knownIds.Contains([string]$_.databaseId) } |
             Sort-Object @{ Expression = { Get-WorkflowRunCreatedAt -Run $_ }; Descending = $true })
         if ($newRuns.Count -eq 1) {
@@ -419,38 +429,6 @@ function Wait-ForSuccessfulRun {
     throw "$Description timed out after $DiscoveryTimeoutMinutes minute(s): $($Run.url)"
 }
 
-function Get-TaggedRunToResume {
-    param([Parameter(Mandatory)][string]$Workflow)
-
-    $runs = @(Get-WorkflowRuns -Workflow $Workflow -Event 'push' -CommitSha $commitSha |
-        Sort-Object @{ Expression = { Get-WorkflowRunCreatedAt -Run $_ }; Descending = $true })
-    if ($runs.Count -eq 0) {
-        throw "No tag-triggered '$Workflow' run exists for '$Tag' at '$commitSha'."
-    }
-
-    $run = $runs[0]
-    if ($run.status -ne 'completed') {
-        throw "The latest tag-triggered '$Workflow' run is still $($run.status): $($run.url)"
-    }
-    return $run
-}
-
-function Resume-TaggedRun {
-    param([Parameter(Mandatory)][string]$Workflow)
-
-    $run = Get-TaggedRunToResume -Workflow $Workflow
-    if ($run.conclusion -eq 'success') {
-        Write-Host "Tag-triggered '$Workflow' already succeeded: $($run.url)"
-        return
-    }
-
-    $null = Invoke-RecoveryWriteFence -Description "Rerun '$Workflow'" -Action {
-        & $script:GitHubCliPath run rerun $run.databaseId --repo $Repository
-        if ($LASTEXITCODE -ne 0) { throw "Unable to rerun '$Workflow': $($run.url)" }
-    }
-    Wait-ForSuccessfulRun -Run $run -Description "Tag-triggered '$Workflow' recovery"
-}
-
 function Assert-ReleaseReadiness {
     $reportPath = Join-Path $PSScriptRoot "../artifacts/tagged-release-recovery/$Tag-readiness.json"
     $previousToken = $env:GITHUB_TOKEN
@@ -480,88 +458,55 @@ function Assert-ReleaseReadiness {
     }
 }
 
-function Assert-PublishedRelease {
-    $releaseJson = & $script:GitHubCliPath release view $Tag --repo $Repository --json isDraft,assets,url
-    if ($LASTEXITCODE -ne 0) {
-        throw "GitHub Release '$Tag' was not created."
-    }
-    $release = $releaseJson | ConvertFrom-Json
-    if ($release.isDraft) {
-        throw "GitHub Release '$Tag' is still a draft: $($release.url)"
-    }
-
-    $expectedAssets = [Collections.Generic.List[string]]::new()
-    $releasePackageIds = @('SonnetDB.Core', 'SonnetDB', 'SonnetDB.EntityFrameworkCore', 'SonnetDB.Caching.EasyCaching',
-        'SonnetDB.Caching.Distributed', 'SonnetDB.Cli', 'Testcontainers.SonnetDB')
-    # CAP 从 4.1.0 开始交付；旧 tag 的恢复仍使用原七包合同。
-    if ([version]($Version.Split('-')[0]) -ge [version]'4.1.0') { $releasePackageIds += 'SonnetDB.CAP' }
-    if ([version]($Version.Split('-')[0]) -ge [version]'5.0.0') {
-        $releasePackageIds = @($releasePackageIds | Where-Object { $_ -cne 'Testcontainers.SonnetDB' })
-        $releasePackageIds += @('SonnetDB.Protocol', 'SonnetDB.Client', 'SonnetDB.Testcontainers')
-    }
-    if ([version]($Version.Split('-')[0]) -ge [version]'5.2.0') { $releasePackageIds += 'SonnetDB.Quartz' }
-    foreach ($package in $releasePackageIds) {
-        $expectedAssets.Add("$package.$Version.nupkg")
-    }
-    foreach ($name in @("sndb-sdk-$Version-linux-x64.tar.gz", "sonnetdb-full-$Version-linux-x64.tar.gz",
-            "sonnetdb-$Version-linux-x64.deb", "sonnetdb-$Version-linux-x64.rpm",
-            "sndb-sdk-$Version-win-x64.zip", "sonnetdb-full-$Version-win-x64.zip",
-            "sonnetdb-studio-$Version-win-x64.zip", "sonnetdb-$Version-win-x64.msi",
-            "sonnetdb-studio-$Version-win-x64.msi")) {
-        $expectedAssets.Add($name)
-        $expectedAssets.Add("$name.sha256")
-    }
-    foreach ($rid in @('linux-x64', 'win-x64')) {
-        foreach ($language in @('c', 'java', 'go', 'rust', 'python', 'purebasic')) {
-            $expectedAssets.Add("sonnetdb-connector-$language-$Version-$rid.zip")
-        }
-    }
-    foreach ($language in @('c', 'vb6')) {
-        $expectedAssets.Add("sonnetdb-connector-$language-$Version-win-x86.zip")
-    }
-
-    $assetNames = @($release.assets | ForEach-Object name)
-    $missing = @($expectedAssets | Where-Object { $_ -cnotin $assetNames })
-    if ($missing.Count -ne 0) {
-        throw "GitHub Release '$Tag' is missing required assets: $($missing -join ', ')"
-    }
-
-    foreach ($package in $releasePackageIds) {
-        $nugetPackage = $package.ToLowerInvariant()
-        $url = "https://api.nuget.org/v3-flatcontainer/$nugetPackage/$Version/$nugetPackage.$Version.nupkg"
-        try {
-            $response = Invoke-WebRequest -UseBasicParsing -Method Head -Uri $url -TimeoutSec 60
-        }
-        catch {
-            throw "NuGet.org does not serve '$package' ${Version}: $($_.Exception.Message)"
-        }
-        if ($response.StatusCode -ne 200) {
-            throw "NuGet.org returned HTTP $($response.StatusCode) for '$package' $Version."
-        }
-    }
-
-    Write-Host "Release recovery completed: $($release.url)"
+function Start-PublicationRecovery {
+    param([long]$PublishRun, [long]$ConnectorsRun, [string]$MainCommit, [string]$Approval)
+    if ($Repository -cne 'IoTSharp/SonnetDB' -or $PublishRun -le 0 -or $ConnectorsRun -le 0 -or
+        $PublishRun -eq $ConnectorsRun -or $MainCommit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Incomplete recovery source coordinates.' }
+    $workflow = 'resume-tag-publication.yml'
+    $fields = @("tag=$Tag", "source_sha=$commitSha", "publish_run=$PublishRun", "connectors_run=$ConnectorsRun")
+    if ($Approval) { $fields += "approved_plan_sha256=$Approval" }
+    $run = Start-Preflight -Workflow $workflow -Fields $fields -Ref 'main' -RunCommit $MainCommit
+    Wait-ForSuccessfulRun -Run $run -Description 'Tag publication recovery'
+    if ($Approval) { Write-Host "Inspect the public readback and consumer receipts at $($run.url)." }
+    else { Write-Host "Review only. Inspect plan.json at $($run.url) before independently approving its digest." }
 }
 
-$commitSha = Get-RemoteTagCommit -TargetRepository $Repository -TargetTag $Tag
+if (($Resume -or $Offline) -and [string]::IsNullOrWhiteSpace($RecoveryEvidencePath)) {
+    throw 'Resume and offline recovery require an approved -RecoveryEvidencePath. No external action was attempted.'
+}
+$evidence = if ($RecoveryEvidencePath) { Read-RecoveryEvidence $RecoveryEvidencePath }
+$v2 = $null -ne $evidence -and $evidence.schemaVersion -eq 2
+$commitSha = if (-not $Offline) { Get-RemoteTagCommit -TargetRepository $Repository -TargetTag $Tag }
+elseif ($v2) { $evidence.target.commitSha } else { $evidence.commitSha }
+if ($v2) {
+    if (-not $ApprovedPlanSha256) { throw 'A v2 recovery plan requires independent -ApprovedPlanSha256.' }
+    $approved = Read-TaggedPublicationManifest -Path $RecoveryEvidencePath -ExpectedSha256 $ApprovedPlanSha256
+    $target = $approved.target
+    if ($target.repository -cne $Repository -or $target.tag -cne $Tag -or $target.version -cne $Version -or
+        $target.commitSha -cne $commitSha -or $target.commitSha -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Approved recovery target conflict.' }
+    $null = Assert-TaggedPublicationPolicyBoundary $approved.currentReadiness $approved.frozenReadiness $Repository $commitSha $Version $target.currentMainCommit
+    if ($Offline -or -not $Resume) {
+        return [pscustomobject]@{ state = 'PLAN_DIGEST_VERIFIED'; target = $target; externalWriteAuthorized = $false }
+    }
+    Assert-GitHubCli
+    Start-PublicationRecovery $target.publishRun $target.connectorsRun $target.currentMainCommit $ApprovedPlanSha256
+    return
+}
+if ($ApprovedPlanSha256) { throw 'Only a verified v2 plan can authorize recovery.' }
 $plan = [pscustomobject]@{
     Repository = $Repository
     Tag = $Tag
     Version = $Version
     CommitSha = $commitSha
     PreflightWorkflows = @('publish.yml', 'connectors-release.yml', 'docker-publish.yml')
-    TaggedWorkflowOrder = @('publish.yml', 'docker-publish.yml', 'connectors-release.yml')
+    RecoveryWorkflow = 'resume-tag-publication.yml'
     MutatesTag = $false
     ExternalWriteAuthorized = $false
     OfflineOnly = [bool]$Offline
 }
 
-Write-Host "Resolved $Tag to $commitSha."
+Write-Host "Recovery target $Tag at $commitSha (offline = $Offline)."
 Write-Host 'Recovery always reuses this exact tag and commit; it never creates, deletes, or moves tags.'
-
-if (($Resume -or $Offline) -and [string]::IsNullOrWhiteSpace($RecoveryEvidencePath)) {
-    throw 'Resume and offline recovery require an approved -RecoveryEvidencePath. No external action was attempted.'
-}
 
 $offlineAdmission = $null
 if (-not [string]::IsNullOrWhiteSpace($RecoveryEvidencePath)) {
@@ -575,7 +520,7 @@ if (-not [string]::IsNullOrWhiteSpace($RecoveryEvidencePath)) {
 }
 
 if (-not $Resume) {
-    Write-Host 'Plan only. Re-run with -Resume, an approved offline evidence bundle and authenticated gh to dispatch preflights and recover the tagged workflows.'
+    Write-Host 'Plan only. Legacy evidence can dispatch a review. Only a separately approved v2 plan enables publication.'
     $plan
     return
 }
@@ -586,6 +531,9 @@ if ($Offline) {
     return
 }
 
+$publishSource = @($evidence.sources | Where-Object { $_.run.path -ceq '.github/workflows/publish.yml' })
+$connectorSource = @($evidence.sources | Where-Object { $_.run.path -ceq '.github/workflows/connectors-release.yml' })
+if ($publishSource.Count -ne 1 -or $connectorSource.Count -ne 1) { throw 'Review requires both original tag-push sources.' }
 Assert-GitHubCli
 $preflights = if ($ReuseSuccessfulPreflight) {
     @(
@@ -606,8 +554,5 @@ foreach ($preflight in $preflights) {
 }
 Assert-ReleaseReadiness
 
-# Publish owns GitHub Release creation. Connector assets wait for it, so it resumes last.
-foreach ($workflow in @('publish.yml', 'docker-publish.yml', 'connectors-release.yml')) {
-    Resume-TaggedRun -Workflow $workflow
-}
-Assert-PublishedRelease
+# The tag-push runs are immutable sources. Never replay their bulk publication jobs.
+Start-PublicationRecovery $publishSource[0].run.id $connectorSource[0].run.id $offlineAdmission.currentMainCommit ''

@@ -1,0 +1,148 @@
+name: Review and recover tag publication
+run-name: Recover ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing immutable release tag
+        required: true
+        type: string
+      source_sha:
+        description: Full commit SHA for the existing tag
+        required: true
+        type: string
+      publish_run:
+        description: Original Publish tag-push run ID
+        required: true
+        type: string
+      connectors_run:
+        description: Original Connectors Release tag-push run ID
+        required: true
+        type: string
+      approved_plan_sha256:
+        description: Leave empty for review. To apply, supply the independently reviewed plan.json SHA-256.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-refs/tags/${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RECOVERY_TAG: ${{ inputs.tag }}
+  SOURCE_SHA: ${{ inputs.source_sha }}
+  PUBLISH_RUN: ${{ inputs.publish_run }}
+  CONNECTORS_RUN: ${{ inputs.connectors_run }}
+  APPROVAL: ${{ inputs.approved_plan_sha256 }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  review:
+    name: Verify origin, both policies and remote inventory
+    if: github.repository == 'IoTSharp/SonnetDB' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: frozen-policy
+          persist-credentials: false
+      - name: Build an exact review plan without publishing
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./eng/invoke-tag-publication.ps1 -Mode Review -FrozenRoot frozen-policy `
+            -Tag $env:RECOVERY_TAG -SourceSha $env:SOURCE_SHA -PublishRun $env:PUBLISH_RUN `
+            -ConnectorsRun $env:CONNECTORS_RUN -ApprovedPlanSha256 $env:APPROVAL
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: recovery-plan
+          path: artifacts/recovery/plan.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: recovery-readiness
+          path: artifacts/recovery/*/readiness.json
+          if-no-files-found: warn
+
+  apply:
+    name: Apply approved recovery
+    needs: review
+    if: inputs.approved_plan_sha256 != '' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      release_id: ${{ steps.apply.outputs.release_id }}
+      release_digest: ${{ steps.apply.outputs.release_digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: recovery-plan
+          path: artifacts/recovery
+      - name: Reconcile and publish missing operations
+        id: apply
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          ./eng/invoke-tag-publication.ps1 -Mode Apply -Tag $env:RECOVERY_TAG `
+            -SourceSha $env:SOURCE_SHA -PublishRun $env:PUBLISH_RUN `
+            -ConnectorsRun $env:CONNECTORS_RUN -ApprovedPlanSha256 $env:APPROVAL
+      - name: SonnetDB journal v1 ${{ steps.apply.outputs.journal }}
+        if: always()
+        shell: pwsh
+        run: Write-Host 'Recorded the requests dispatched by this run.'
+
+  verify:
+    name: Public results and fresh NuGet.org consumers
+    needs: apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: recovery-plan
+          path: artifacts/recovery
+      - name: Independently read public package bytes and assets
+        shell: pwsh
+        env:
+          RELEASE_ID: ${{ needs.apply.outputs.release_id }}
+          RELEASE_DIGEST: ${{ needs.apply.outputs.release_digest }}
+        run: |
+          ./eng/invoke-tag-publication.ps1 -Mode Verify -Tag $env:RECOVERY_TAG `
+            -SourceSha $env:SOURCE_SHA -PublishRun $env:PUBLISH_RUN `
+            -ConnectorsRun $env:CONNECTORS_RUN -ApprovedPlanSha256 $env:APPROVAL
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: recovery-public-readback
+          path: |
+            artifacts/recovery/public.json
+            artifacts/recovery/consumers/result.json
+            artifacts/recovery/consumers/*.log
+          if-no-files-found: error

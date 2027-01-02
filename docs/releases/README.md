@@ -60,19 +60,9 @@ http://127.0.0.1:5080
 
 ### 已有 tag 的恢复
 
-若 tag 已经推送，但发布门禁报告缺少该 tag 提交的候选预检，不要删除、重建或移动 tag。先准备由可信来源生成并独立核验的恢复证据 JSON，再在已认证 GitHub CLI 的工作站执行：
+原始标签的 Publish 与 Connectors Release 均通过平台构建合同，但发布中断时，保留标签和原运行。在 `main` 手动启动 `resume-tag-publication.yml`，提供标签、完整提交 SHA 和两次原始 tag-push 运行 ID，首次留空 `approved_plan_sha256`。核对 `recovery-plan` 中的 `plan.json` 和两份 readiness 报告。确认有发布授权后，使用相同输入和独立审核的文件 SHA-256 再次发起新运行。恢复只补齐核实缺失的 NuGet 包和 Release 资产，Docker 需单独处理。
 
-```powershell
-.\eng\recover-tagged-release.ps1 -Tag v4.0.0 -Resume -RecoveryEvidencePath <approved-evidence.json>
-```
-
-恢复证据绑定 repository、tag、版本、精确 commit、批准 manifest、候选制品和当前/冻结 readiness。`-Resume` 没有 `-RecoveryEvidencePath` 会 fail-closed；如只需在本地核验证据而不调用 GitHub CLI，可追加 `-Offline`，该模式不会执行任何外部写入。
-
-如果候选预检已经成功而只需重新验证 readiness，可追加 `-ReuseSuccessfulPreflight`。脚本会校验并复用最新成功的同 commit 预检，不会再次 dispatch。
-
-正常发布在上传前复核标签和文件清单，不允许跳过重复包或覆盖同名资产。若发布已部分完成或写入结果未知，先逐项核对公开包的来源提交、有效载荷和 Release 资产摘要。不要直接重跑写入。下述恢复工具的离线合同与真实中断恢复验收分别记录，后者见 [#402](https://github.com/IoTSharp/SonnetDB/issues/402)。
-
-脚本先从远端解析 tag 的精确 commit，再在该 tag 上运行 `Publish`、`Connectors Release` 和 `Docker Publish` 的非发布预检，拒绝不唯一或失败的 run。每个 workflow 状态查询都受 `DiscoveryTimeoutMinutes` 和最大轮询次数限制，超时会停止恢复。三个预检成功后，它会先用同一 commit/version 运行完整发布就绪核验；未满足的 CI、Parity 或 artifact 证据会写入 `artifacts/tagged-release-recovery/` 并停止，不会进入发布。通过后才按 `Publish`、`Docker Publish`、`Connectors Release` 的顺序重跑原 tag workflow，最后核对 GitHub Release 不是 draft、对应版本的 NuGet 库存可下载（4.0 七包，5.0 十包，5.2.0 起十一包），以及全部 bundle、installer、校验和和连接器资产已经上传。它不会创建、删除或移动 tag；默认不带 `-Resume` 时只显示解析出的 commit 和执行计划。
+[恢复策略与操作步骤](publication-recovery-policy.md)列出来源记录、旧版证据、未知结果和重新验收的处理方法。缺少可信上传记录的旧标签不能直接恢复。`recover-tagged-release.ps1 -Offline` 仅做本地检查，`-Resume` 不再批量重跑原发布任务。受控失败预发布的实际验收由 [#402](https://github.com/IoTSharp/SonnetDB/issues/402) 单独跟踪。
 
 ## 本地 Windows 打包
 

@@ -125,12 +125,18 @@ jobs:
         run: ./eng/verify-release-artifacts.ps1 -Stage connectors -Version '${{ steps.metadata.outputs.version }}' -Rid '${{ matrix.rid }}' -ArtifactRoot 'artifacts/release/connectors/${{ matrix.rid }}'
 
       - name: Upload connector packages
+        id: publication
         if: steps.metadata.outputs.tasks == 'all'
         uses: actions/upload-artifact@v7
         with:
           name: connectors-${{ steps.metadata.outputs.version }}-${{ matrix.rid }}
           path: artifacts/release/connectors/${{ matrix.rid }}/*.zip
           if-no-files-found: error
+
+      - name: SonnetDB artifact v1 ${{ steps.publication.outputs.artifact-id }} ${{ steps.publication.outputs.artifact-digest }}
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        run: Write-Host 'Recorded tag upload provenance.'
 
   github-release:
     name: Upload Connector Release Assets

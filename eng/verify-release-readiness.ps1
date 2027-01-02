@@ -112,6 +112,7 @@ $ready = @($checks | Where-Object { -not $_.ready }).Count -eq 0 -and $errors.Co
 $report = [ordered]@{
     schemaVersion = 1; status = if ($ready) { 'READY' } else { 'NOT_READY' }
     repository = $Repository; commitSha = $CommitSha; version = $Version; source = 'github'
+    policyRevision = 'tag-publication-v1'
     generatedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
     workflows = $checks.ToArray(); issues = $errors.ToArray(); observations = $observations.ToArray()
     boundary = 'Release readiness requires the candidate workflows and raw Parity evidence. Seven-day scheduled Parity is a non-blocking observation. Quick profiles do not establish fixed-hardware capacity, clean offline installation, model quality or production acceptance.'

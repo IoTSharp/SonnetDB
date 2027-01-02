@@ -96,11 +96,18 @@ jobs:
           if-no-files-found: error
 
       - name: Upload NuGet artifacts
+        id: publication
         uses: actions/upload-artifact@v7
         with:
           name: nuget-packages-${{ steps.version.outputs.version }}
           path: artifacts/release/nuget/*
           if-no-files-found: error
+
+      # The attempt-specific job record binds the immutable ZIP to this upload.
+      - name: SonnetDB artifact v1 ${{ steps.publication.outputs.artifact-id }} ${{ steps.publication.outputs.artifact-digest }}
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        run: Write-Host 'Recorded tag upload provenance.'
 
   bundles:
     name: Release Bundles (${{ matrix.rid }})
@@ -198,6 +205,7 @@ jobs:
           Write-Host "Studio bundle and MSI verified: $version"
 
       - name: Upload release artifacts
+        id: publication
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ needs.nuget.outputs.version }}-${{ matrix.rid }}
@@ -210,6 +218,11 @@ jobs:
             artifacts/release/installers/${{ matrix.rid }}/*.rpm
             artifacts/release/installers/${{ matrix.rid }}/*.sha256
           if-no-files-found: error
+
+      - name: SonnetDB artifact v1 ${{ steps.publication.outputs.artifact-id }} ${{ steps.publication.outputs.artifact-digest }}
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        run: Write-Host 'Recorded tag upload provenance.'
 
   publish-nuget:
     name: Publish verified NuGet packages
