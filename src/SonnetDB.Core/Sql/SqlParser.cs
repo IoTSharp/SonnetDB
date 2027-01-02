@@ -262,7 +262,9 @@ public sealed class SqlParser
         if (IsIdentifier("start"))
         {
             Advance();
-            ExpectIdentifier("transaction", "START 后面期望 TRANSACTION");
+            if (Current.Kind != TokenKind.KeywordTransaction && !IsIdentifier("transaction"))
+                throw Error("START 后面期望 TRANSACTION");
+            Advance();
             return new BeginTransactionStatement();
         }
 
