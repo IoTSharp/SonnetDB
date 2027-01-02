@@ -7,6 +7,7 @@
 
 ## [Unreleased]
 
+- GH-Issue #495 扩展 PostgreSQL 风格物化视图创建语法，支持输出列名列表、`WITH DATA` 和 `WITH NO DATA`。显式 `WITH DATA` 在创建时发布首个快照，列名和创建数据模式写入物化视图目录 v2，并继续读取旧 v1 目录。列名在后续全量刷新和重开后保持，省略创建数据子句继续保留 SonnetDB 的延迟刷新兼容行为。
 - GH-Issue #496 统一嵌入式与远程 ADO.NET 多语句 `CommandText` 合同。脚本按同一 SQL 词法边界预检，支持关系 DDL、DML、SELECT 和事务控制，参数按全脚本出现序号冻结与绑定，远程通过 `/v1/db/{db}/sql/batch` 执行。新增 128 条语句和 1,048,576 个 UTF-8 字节共享限制，补充结果组、失败前缀、事务冲突、REST/Frame、嵌入式和 Server 回归。
 - 关系表 DDL workspace 扩展支持 `CREATE/DROP VIEW` 与 `CREATE/DROP MATERIALIZED VIEW`，提交 journal 同步发布视图定义和物化视图快照目录，回滚与重开继续保持原子边界。`REFRESH MATERIALIZED VIEW` 明确保持事务外执行，并补充 Core、嵌入式 ADO.NET 与文档回归。
 - SQL 支持 `ALTER TABLE schema.table DROP CONSTRAINT constraint` 的两段关系表名称，并在约束删除与主键迁移中保持完整的 schema/table 身份。跨 schema 同名表的约束操作只影响显式指定的目标。

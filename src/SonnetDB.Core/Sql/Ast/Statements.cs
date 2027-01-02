@@ -140,13 +140,23 @@ public sealed record CreateViewStatement(
     public bool NameIsQuoted { get; init; }
 }
 
+/// <summary>CREATE MATERIALIZED VIEW 的创建时数据模式。</summary>
+public enum MaterializedViewCreateDataMode
+{
+    /// <summary>省略子句时保留 SonnetDB 的延迟刷新兼容行为。</summary>
+    LegacyDeferred,
+    /// <summary>创建时执行查询并发布首个快照。</summary>
+    WithData,
+    /// <summary>创建定义但不执行查询，首次刷新前不可读取。</summary>
+    WithNoData,
+}
+
 /// <summary>
-/// <c>CREATE MATERIALIZED VIEW [IF NOT EXISTS] name AS SELECT ...</c>。
-/// 创建操作只持久化定义；首个可读代际由显式 <c>REFRESH MATERIALIZED VIEW</c> 发布。
+/// <c>CREATE MATERIALIZED VIEW [IF NOT EXISTS] name [(column, ...)] AS SELECT ... [WITH DATA|WITH NO DATA]</c>。
 /// </summary>
 /// <param name="Name">物化视图名称。</param>
 /// <param name="Query">已解析的 SELECT 定义。</param>
-/// <param name="DefinitionSql">不含 CREATE 前缀的原始 SELECT 文本。</param>
+/// <param name="DefinitionSql">不含 CREATE 前缀和创建数据子句的原始 SELECT 文本。</param>
 /// <param name="IfNotExists">同名物化视图已存在时是否视为成功。</param>
 public sealed record CreateMaterializedViewStatement(
     string Name,
@@ -156,6 +166,12 @@ public sealed record CreateMaterializedViewStatement(
 {
     /// <summary>物化视图名称是否使用双引号。</summary>
     public bool NameIsQuoted { get; init; }
+
+    /// <summary>显式的物化视图输出列名列表；为空时沿用查询输出列名。</summary>
+    public IReadOnlyList<string> ColumnNames { get; init; } = Array.Empty<string>();
+
+    /// <summary>创建时是否填充物化视图。</summary>
+    public MaterializedViewCreateDataMode CreateDataMode { get; init; } = MaterializedViewCreateDataMode.LegacyDeferred;
 }
 
 /// <summary>SQL 过程参数支持的标量类型。</summary>

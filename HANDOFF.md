@@ -9393,3 +9393,13 @@ daily原稿续接预占传原ID与固定deadline，attempt70540bf5-ba40-4668-aa8
 - ADO 与 Server 共用 128 条顶层语句和 1,048,576 个 UTF-8 字节上限。远程普通脚本通过 `/v1/db/{db}/sql/batch`，事务绑定的无控制脚本按结果组延迟执行。嵌入式路径完整预检后按相同结果合同执行，`RecordsAffected` 对当前结果组保持真实值。取消、超时、断开和损坏响应没有自动重放。
 - 验证收据：`dotnet restore SonnetDB.slnx` **PASS**；完整 `dotnet build SonnetDB.slnx --no-restore -c Release` **PASS**，0 error，保留既有 `MSB3277` 依赖版本冲突 1 warning；规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` **PASS**，保留 workspace loading warning；嵌入式多结果与 Issue #496 定向回归 **47/47 PASS**；远程 REST/Frame ADO 回归 **104/104 PASS**；Server 共享批次限制 **1/1 PASS**。
 - 运行期间创建的 Issue #496 临时日志已清理。未执行完整 solution test、正式 NuGet/Server 镜像验证、NativeAOT 发布、EF Core 真实迁移消费者、生产部署、强杀/掉电、长稳、容量、现场或人工验收。本轮没有外部写入，也没有更新 GitHub Issue。
+
+## 2027-01-02（Asia/Shanghai）Issue #495 PostgreSQL 风格物化视图创建数据子句与列名首片
+
+- 当前工作树基线为 `main@6399e0db0e36b27b18ff0be572c28aacd8a369e3`，`origin/main` 与本地 HEAD 一致。本轮保留 `HANDOFF.md` 既有并行历史改动，未提交、推送、发布、部署或修改远端 Issue。
+- #495 第一片扩展 `CREATE MATERIALIZED VIEW` AST 和 parser，支持输出列名列表、`WITH DATA`、`WITH NO DATA` 以及带 CTE 的 SELECT 定义。省略创建数据子句继续保留 SonnetDB 原有延迟刷新兼容行为，显式 `WITH DATA` 在创建时执行查询并发布首个代际，显式 `WITH NO DATA` 保持首次刷新前不可扫描。
+- `MaterializedViewDefinition` 持久化列名和创建数据模式。`materialized-views.sdbmv` 写入 v2，继续读取旧 v1，并对新增字段保持 CRC 校验。列名在首次创建、后续全量刷新和数据库重开后保持。失败的 `WITH DATA` 创建会清理已写入的定义和代际。
+- `docs/sql-reference.md` 和 `CHANGELOG.md` `[Unreleased]` 已同步第一片实际合同。现有事务内 `REFRESH` 测试断言按当前稳定 `NotSupportedException` 合同修正，未修改并行 ADO/Server 文件。
+- 验证收据：Core Release build **PASS，0 warning/0 error**；Core test assembly 使用 `BuildProjectReferences=false` 构建 **PASS，0 warning/0 error**；物化视图定向回归 **19/19 PASS**；物化视图加 DDL workspace 回归 **36/36 PASS**；parser 加物化视图回归 **116/116 PASS**；完整 solution restore **PASS**；规定 `dotnet format SonnetDB.slnx --verify-no-changes --no-restore --severity warn --exclude extensions/` 长超时复跑 **PASS**，仅保留既有 workspace loading warning；`git diff --check` **PASS**。
+- 本轮未覆盖 `CREATE OR REPLACE MATERIALIZED VIEW`、`REFRESH MATERIALIZED VIEW CONCURRENTLY`、增量刷新、自动调度刷新和 `CASCADE`。这些能力需要分别定义列/类型兼容、并发读锁、变更日志和单节点调度恢复合同，未把 parser 别名或全量刷新伪装成已实现能力。
+- 完整 solution test、完整 Server/远程 ADO、NativeAOT 发布、正式 NuGet/镜像、真实迁移消费者、强杀/掉电、容量、生产和现场验收仍未执行。工作树中除本轮 #495 源码、Core 测试和文档外仍有并行 `HANDOFF.md` 历史改动，下一次若继续实现应先重读 status、HEAD、origin 和文件归属。

@@ -1019,10 +1019,13 @@ public static partial class SqlExecutor
             throw new InvalidOperationException($"materialized view '{statement.Name}' 已存在。");
         }
 
+        ValidateMaterializedViewColumnList(statement);
         var definition = MaterializedViewDefinition.Create(
             statement.Name,
             statement.DefinitionSql,
-            statement.Query);
+            statement.Query,
+            statement.ColumnNames,
+            statement.CreateDataMode);
         var analysis = ViewDependencyCollector.Analyze(BindSelectNames(tsdb, statement.Query));
         ValidateViewDependencies(
             tsdb,
@@ -1030,8 +1033,59 @@ public static partial class SqlExecutor
             analysis.Dependencies,
             analysis.GraphDependencies,
             "materialized view");
-        tsdb.MaterializedViews.Create(definition);
-        return definition;
+
+        bool created = false;
+        try
+        {
+            tsdb.MaterializedViews.Create(definition);
+            created = true;
+            if (statement.CreateDataMode == MaterializedViewCreateDataMode.WithData)
+            {
+                tsdb.MaterializedViews.Refresh(
+                    definition.Name,
+                    () => ExecuteSelect(tsdb, definition.Query));
+                return tsdb.MaterializedViews.Catalog.TryGet(definition.Name) ?? definition;
+            }
+            return definition;
+        }
+        catch (Exception createException)
+        {
+            if (!created)
+                throw;
+            try
+            {
+                tsdb.MaterializedViews.Drop(definition.Name);
+            }
+            catch (Exception cleanupException)
+            {
+                throw new AggregateException(
+                    $"materialized view '{definition.Name}' 创建失败，且失败定义无法清理。",
+                    createException,
+                    cleanupException);
+            }
+            throw;
+        }
+    }
+
+    private static void ValidateMaterializedViewColumnList(CreateMaterializedViewStatement statement)
+    {
+        ArgumentNullException.ThrowIfNull(statement);
+        if (statement.ColumnNames.Count == 0)
+            return;
+
+        SelectStatement query = statement.Query;
+        if (query.SetOperations.Count != 0
+            || query.Unions is { Count: > 0 }
+            || query.Projections.Any(static projection => projection.Expression is StarExpression))
+        {
+            return;
+        }
+
+        if (query.Projections.Count != statement.ColumnNames.Count)
+        {
+            throw new InvalidOperationException(
+                $"materialized view '{statement.Name}' 的列定义列表包含 {statement.ColumnNames.Count} 列，但 SELECT 输出 {query.Projections.Count} 列。");
+        }
     }
 
     private static RowsAffectedExecutionResult ExecuteRefreshMaterializedView(

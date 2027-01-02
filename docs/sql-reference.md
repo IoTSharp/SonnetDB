@@ -450,16 +450,22 @@ DROP VIEW IF EXISTS active_devices;
 
 ### 物化视图
 
-物化视图保存 SELECT 定义和最近一次成功刷新的物理结果。创建只登记定义，不隐式执行查询；首次读取前必须显式刷新：
+物化视图保存 SELECT 定义和最近一次成功刷新的物理结果。为保持 SonnetDB 既有兼容行为，省略创建数据子句时只登记定义，首次读取前必须显式刷新。显式 `WITH DATA` 会在创建语句中执行查询并发布首个代际，显式 `WITH NO DATA` 只登记定义并保持首次刷新前不可扫描：
 
 ```sql
-CREATE MATERIALIZED VIEW active_device_cache AS
-SELECT id, name, site_id
-FROM active_devices;
+CREATE MATERIALIZED VIEW active_device_cache (device_id, device_name, site_id)
+AS SELECT id, name, site_id FROM active_devices
+WITH DATA;
 
-REFRESH MATERIALIZED VIEW active_device_cache;
-SELECT name FROM active_device_cache ORDER BY id;
+CREATE MATERIALIZED VIEW deferred_device_cache (device_id, device_name)
+AS SELECT id, name FROM active_devices
+WITH NO DATA;
+
+REFRESH MATERIALIZED VIEW deferred_device_cache;
+SELECT name FROM deferred_device_cache ORDER BY device_id;
 ```
+
+列定义列表只包含输出列名，类型、可空性和其它声明元数据继续从 SELECT 输出推断。显式列名会持久化，并在后续全量刷新、关闭重开和快照读取中保持。列数可以在静态可知的投影上创建时校验，包含 `*` 或集合运算的查询会在实际刷新时校验。
 
 基础数据后续变化不会自动进入已发布快照。再次执行 `REFRESH MATERIALIZED VIEW` 会全量计算一个新代际；新代际完整写入并落盘后才原子切换读指针。刷新期间读者继续读取旧代际，刷新失败也保留旧代际，并把状态改为 `failed`、记录错误。尚无成功代际时读取会明确提示先刷新。
 
@@ -479,11 +485,11 @@ DROP MATERIALIZED VIEW IF EXISTS active_device_cache;
 
 当前行为与限制：
 
-- 定义目录和物理结果位于独立的 `materialized-views/`；目录和快照均有版本与 CRC，不修改已有表、measurement、document 或 Segment 格式。
+- 定义目录和物理结果位于独立的 `materialized-views/`；定义目录当前写入 v2 并继续读取旧 v1，目录和快照均有版本与 CRC，不修改已有表、measurement、document 或 Segment 格式。
 - 物化快照是只读关系源，可参与外层过滤、投影、聚合、子查询和关系 JOIN；定义本身仍复用现有表、measurement、document、逻辑视图和当前 SELECT 执行路径。
 - 定义不能包含参数占位符、未知数据源或自引用；物化视图与基础对象、逻辑视图共用名称空间和依赖删除/ALTER 保护。
 - `REFRESH` 需要数据库写权限，不能在活动轻事务内执行，同一物化视图不允许并发刷新；`SHOW`、`DESCRIBE` 和读取只需要读权限并继续经过现有 Frame、MCP、Copilot 与审计入口。
-- 首版只支持显式全量刷新。不支持增量刷新、定时调度、后台自动刷新、`OR REPLACE`、`CASCADE` 或跨数据库依赖。
+- 当前支持全量刷新以及创建时 `WITH DATA`、`WITH NO DATA` 和输出列名列表。不支持增量刷新、定时调度、后台自动刷新、`OR REPLACE`、`CASCADE` 或跨数据库依赖。
 - 关系表轻事务的 DDL workspace 支持 `CREATE/DROP VIEW` 与 `CREATE/DROP MATERIALIZED VIEW`。这些语句与同一事务内的关系表 DDL、DML 一起提交或回滚，并在 workspace journal 恢复后保持目录一致。`REFRESH MATERIALIZED VIEW` 会生成新的物理代际，必须在 `BEGIN` 前或 `COMMIT`/`ROLLBACK` 后执行。
 
 ### SQL 存储过程

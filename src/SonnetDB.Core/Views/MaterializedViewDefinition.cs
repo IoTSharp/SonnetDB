@@ -1,5 +1,6 @@
 using SonnetDB.Sql;
 using SonnetDB.Sql.Ast;
+using SonnetDB.Sql.Execution;
 
 namespace SonnetDB.Views;
 
@@ -14,6 +15,8 @@ public sealed class MaterializedViewDefinition
         string definitionSql,
         SelectStatement query,
         IReadOnlyList<string> dependencies,
+        IReadOnlyList<string> columnNames,
+        MaterializedViewCreateDataMode createDataMode,
         long definitionVersion,
         long createdAtUtcTicks,
         MaterializedViewRefreshStatus status,
@@ -28,6 +31,8 @@ public sealed class MaterializedViewDefinition
         DefinitionSql = definitionSql;
         Query = query;
         Dependencies = dependencies;
+        ColumnNames = columnNames;
+        CreateDataMode = createDataMode;
         DefinitionVersion = definitionVersion;
         CreatedAtUtcTicks = createdAtUtcTicks;
         Status = status;
@@ -52,6 +57,12 @@ public sealed class MaterializedViewDefinition
 
     /// <summary>物化视图直接引用的数据源名称，按字典序排列。</summary>
     public IReadOnlyList<string> Dependencies { get; }
+
+    /// <summary>显式声明的物化视图输出列名；为空时沿用 SELECT 输出列名。</summary>
+    public IReadOnlyList<string> ColumnNames { get; }
+
+    /// <summary>创建时的数据模式。</summary>
+    public MaterializedViewCreateDataMode CreateDataMode { get; }
 
     /// <summary>定义版本；首版固定为 1，未来定义变更只允许递增。</summary>
     public long DefinitionVersion { get; }
@@ -93,7 +104,13 @@ public sealed class MaterializedViewDefinition
         ArgumentException.ThrowIfNullOrWhiteSpace(definitionSql);
         var query = SqlParser.Parse(definitionSql) as SelectStatement
             ?? throw new ArgumentException("物化视图定义必须是 SELECT 语句。", nameof(definitionSql));
-        return Create(name, definitionSql, query, createdAtUtcTicks);
+        return Create(
+            name,
+            definitionSql,
+            query,
+            Array.Empty<string>(),
+            MaterializedViewCreateDataMode.LegacyDeferred,
+            createdAtUtcTicks);
     }
 
     internal static MaterializedViewDefinition Create(
@@ -101,10 +118,29 @@ public sealed class MaterializedViewDefinition
         string definitionSql,
         SelectStatement query,
         long createdAtUtcTicks = 0)
+        => Create(
+            name,
+            definitionSql,
+            query,
+            Array.Empty<string>(),
+            MaterializedViewCreateDataMode.LegacyDeferred,
+            createdAtUtcTicks);
+
+    internal static MaterializedViewDefinition Create(
+        string name,
+        string definitionSql,
+        SelectStatement query,
+        IReadOnlyList<string> columnNames,
+        MaterializedViewCreateDataMode createDataMode,
+        long createdAtUtcTicks = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(definitionSql);
         ArgumentNullException.ThrowIfNull(query);
+        ArgumentNullException.ThrowIfNull(columnNames);
+        ValidateColumnNames(columnNames);
+        if (!Enum.IsDefined(createDataMode))
+            throw new ArgumentOutOfRangeException(nameof(createDataMode));
         long createdAt = createdAtUtcTicks == 0 ? DateTime.UtcNow.Ticks : createdAtUtcTicks;
         ValidateTicks(createdAt, nameof(createdAtUtcTicks));
 
@@ -118,6 +154,8 @@ public sealed class MaterializedViewDefinition
             definitionSql.Trim(),
             query,
             analysis.Dependencies,
+            columnNames.ToArray(),
+            createDataMode,
             definitionVersion: 1,
             createdAt,
             MaterializedViewRefreshStatus.Uninitialized,
@@ -140,13 +178,19 @@ public sealed class MaterializedViewDefinition
         long rowCount,
         long lastRefreshAtUtcTicks,
         long lastSuccessfulRefreshAtUtcTicks,
-        string? lastError)
+        string? lastError,
+        IReadOnlyList<string>? columnNames = null,
+        MaterializedViewCreateDataMode createDataMode = MaterializedViewCreateDataMode.LegacyDeferred)
     {
         if (storageId == Guid.Empty)
             throw new InvalidDataException("MaterializedViewCatalog: storage id 不能为空。");
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(definitionSql);
         ArgumentNullException.ThrowIfNull(persistedDependencies);
+        columnNames ??= Array.Empty<string>();
+        ValidateColumnNames(columnNames);
+        if (!Enum.IsDefined(createDataMode))
+            throw new InvalidDataException($"MaterializedViewCatalog: 未知创建数据模式 {(byte)createDataMode}。");
         if (definitionVersion <= 0)
             throw new InvalidDataException("MaterializedViewCatalog: definition version 必须为正数。");
         ValidateTicks(createdAtUtcTicks, nameof(createdAtUtcTicks));
@@ -173,6 +217,8 @@ public sealed class MaterializedViewDefinition
             definitionSql.Trim(),
             query,
             analysis.Dependencies,
+            columnNames.ToArray(),
+            createDataMode,
             definitionVersion,
             createdAtUtcTicks,
             status,
@@ -210,6 +256,19 @@ public sealed class MaterializedViewDefinition
             lastError: error);
     }
 
+    internal SelectExecutionResult ApplyColumnNames(SelectExecutionResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (ColumnNames.Count == 0)
+            return result;
+        if (result.Columns.Count != ColumnNames.Count)
+        {
+            throw new InvalidOperationException(
+                $"物化视图 '{Name}' 的列定义列表包含 {ColumnNames.Count} 列，但查询输出 {result.Columns.Count} 列。");
+        }
+        return result with { Columns = ColumnNames };
+    }
+
     private MaterializedViewDefinition Copy(
         MaterializedViewRefreshStatus? status = null,
         long? activeGeneration = null,
@@ -223,6 +282,8 @@ public sealed class MaterializedViewDefinition
             DefinitionSql,
             Query,
             Dependencies,
+            ColumnNames,
+            CreateDataMode,
             DefinitionVersion,
             CreatedAtUtcTicks,
             status ?? Status,
@@ -231,6 +292,18 @@ public sealed class MaterializedViewDefinition
             lastRefreshAtUtcTicks ?? LastRefreshAtUtcTicks,
             lastSuccessfulRefreshAtUtcTicks ?? LastSuccessfulRefreshAtUtcTicks,
             lastError);
+
+    private static void ValidateColumnNames(IReadOnlyList<string> columnNames)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string columnName in columnNames)
+        {
+            if (string.IsNullOrWhiteSpace(columnName))
+                throw new ArgumentException("物化视图列名不能为空。", nameof(columnNames));
+            if (!seen.Add(columnName))
+                throw new ArgumentException($"物化视图列名 '{columnName}' 重复。", nameof(columnNames));
+        }
+    }
 
     private static void ValidateTicks(long value, string parameterName)
     {

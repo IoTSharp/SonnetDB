@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Data.Common;
 using System.IO.Hashing;
+using System.Text;
 using SonnetDB.Data;
 using SonnetDB.Engine;
 using SonnetDB.Model;
@@ -190,6 +191,125 @@ public sealed class SqlExecutorMaterializedViewTests : IDisposable
     }
 
     [Fact]
+    public void ParseMaterializedViewStatements_WithCreateDataModesAndColumnNames_ReturnsTypedAst()
+    {
+        var withData = Assert.IsType<CreateMaterializedViewStatement>(SqlParser.Parse("""
+            CREATE MATERIALIZED VIEW device_snapshot (device_id, device_name)
+            AS SELECT id, name FROM devices WITH DATA
+            """));
+        Assert.Equal(["device_id", "device_name"], withData.ColumnNames);
+        Assert.Equal(MaterializedViewCreateDataMode.WithData, withData.CreateDataMode);
+        Assert.Equal("SELECT id, name FROM devices", withData.DefinitionSql);
+
+        var withNoData = Assert.IsType<CreateMaterializedViewStatement>(SqlParser.Parse("""
+            CREATE MATERIALIZED VIEW empty_snapshot
+            AS SELECT id FROM devices WITH NO DATA
+            """));
+        Assert.Empty(withNoData.ColumnNames);
+        Assert.Equal(MaterializedViewCreateDataMode.WithNoData, withNoData.CreateDataMode);
+
+        var withCte = Assert.IsType<CreateMaterializedViewStatement>(SqlParser.Parse("""
+            CREATE MATERIALIZED VIEW cte_snapshot (value)
+            AS WITH source AS (SELECT 1 AS value)
+            SELECT value FROM source WITH NO DATA
+            """));
+        Assert.Equal(MaterializedViewCreateDataMode.WithNoData, withCte.CreateDataMode);
+        Assert.Contains("WITH source AS", withCte.DefinitionSql, StringComparison.Ordinal);
+
+        Assert.Throws<SqlParseException>(() => SqlParser.Parse(
+            "CREATE MATERIALIZED VIEW invalid () AS SELECT 1"));
+        Assert.Throws<SqlParseException>(() => SqlParser.Parse(
+            "CREATE MATERIALIZED VIEW invalid (value, VALUE) AS SELECT 1, 2"));
+    }
+
+    [Fact]
+    public void MaterializedView_WithData_PopulatesImmediatelyAndPreservesColumnNamesAcrossRefreshAndReopen()
+    {
+        using (var database = Tsdb.Open(Options()))
+        {
+            SqlExecutor.Execute(database,
+                "CREATE TABLE devices (id INT, name STRING, PRIMARY KEY (id))");
+            SqlExecutor.Execute(database,
+                "INSERT INTO devices (id, name) VALUES (1, 'pump'), (2, 'fan')");
+
+            var definition = Assert.IsType<MaterializedViewDefinition>(SqlExecutor.Execute(database, """
+                CREATE MATERIALIZED VIEW device_snapshot (device_id, device_name)
+                AS SELECT id, name FROM devices WITH DATA
+                """));
+
+            Assert.Equal(MaterializedViewCreateDataMode.WithData, definition.CreateDataMode);
+            Assert.Equal(MaterializedViewRefreshStatus.Ready, definition.Status);
+            Assert.Equal(["device_id", "device_name"], definition.ColumnNames);
+            Assert.Equal(["device_id", "device_name"], Select(database, "SELECT * FROM device_snapshot").Columns);
+            Assert.Equal(2, Select(database, "SELECT * FROM device_snapshot").Rows.Count);
+
+            SqlExecutor.Execute(database,
+                "INSERT INTO devices (id, name) VALUES (3, 'boiler')");
+            SqlExecutor.Execute(database, "REFRESH MATERIALIZED VIEW device_snapshot");
+            var refreshed = Select(database, "SELECT * FROM device_snapshot");
+            Assert.Equal(["device_id", "device_name"], refreshed.Columns);
+            Assert.Equal(3, refreshed.Rows.Count);
+        }
+
+        using (var reopened = Tsdb.Open(Options()))
+        {
+            var definition = reopened.MaterializedViews.Catalog.TryGet("device_snapshot");
+            Assert.NotNull(definition);
+            Assert.Equal(MaterializedViewCreateDataMode.WithData, definition!.CreateDataMode);
+            Assert.Equal(["device_id", "device_name"], definition.ColumnNames);
+            Assert.Equal(["device_id", "device_name"], Select(reopened, "SELECT * FROM device_snapshot").Columns);
+        }
+    }
+
+    [Fact]
+    public void MaterializedView_WithNoData_RemainsUnscannableUntilRefreshAndPersistsMode()
+    {
+        using (var database = Tsdb.Open(Options()))
+        {
+            SqlExecutor.Execute(database,
+                "CREATE TABLE devices (id INT, name STRING, PRIMARY KEY (id))");
+            SqlExecutor.Execute(database,
+                "INSERT INTO devices (id, name) VALUES (1, 'pump')");
+
+            var definition = Assert.IsType<MaterializedViewDefinition>(SqlExecutor.Execute(database, """
+                CREATE MATERIALIZED VIEW empty_snapshot (device_id, device_name)
+                AS SELECT id, name FROM devices WITH NO DATA
+                """));
+
+            Assert.Equal(MaterializedViewCreateDataMode.WithNoData, definition.CreateDataMode);
+            Assert.Equal(MaterializedViewRefreshStatus.Uninitialized, definition.Status);
+            Assert.Equal(0, definition.ActiveGeneration);
+            Assert.Throws<InvalidOperationException>(() =>
+                SqlExecutor.Execute(database, "SELECT * FROM empty_snapshot"));
+
+            SqlExecutor.Execute(database, "REFRESH MATERIALIZED VIEW empty_snapshot");
+            var refreshed = Select(database, "SELECT * FROM empty_snapshot");
+            Assert.Equal(["device_id", "device_name"], refreshed.Columns);
+            Assert.Single(refreshed.Rows);
+        }
+
+        using (var reopened = Tsdb.Open(Options()))
+        {
+            var definition = reopened.MaterializedViews.Catalog.TryGet("empty_snapshot");
+            Assert.NotNull(definition);
+            Assert.Equal(MaterializedViewCreateDataMode.WithNoData, definition!.CreateDataMode);
+            Assert.Equal(["device_id", "device_name"], definition.ColumnNames);
+        }
+    }
+
+    [Fact]
+    public void MaterializedView_ColumnDefinitionList_RejectsStaticallyKnownColumnCountMismatch()
+    {
+        using var database = Tsdb.Open(Options());
+        SqlExecutor.Execute(database,
+            "CREATE TABLE devices (id INT, name STRING, PRIMARY KEY (id))");
+        Assert.Throws<InvalidOperationException>(() => SqlExecutor.Execute(database, """
+            CREATE MATERIALIZED VIEW invalid_snapshot (device_id)
+            AS SELECT id, name FROM devices WITH NO DATA
+            """));
+    }
+
+    [Fact]
     public void MaterializedView_ExplicitRefreshAndReopen_PreservesSnapshotIsolation()
     {
         using (var database = Tsdb.Open(Options()))
@@ -355,7 +475,7 @@ public sealed class SqlExecutorMaterializedViewTests : IDisposable
 
         SqlExecutor.Execute(database,
             "INSERT INTO devices (id, name) VALUES (2, 'fan')");
-        var exception = Assert.Throws<InvalidOperationException>(() =>
+        var exception = Assert.Throws<NotSupportedException>(() =>
             SqlExecutor.ExecuteScript(database, """
                 BEGIN;
                 REFRESH MATERIALIZED VIEW device_cache;
@@ -550,6 +670,32 @@ public sealed class SqlExecutorMaterializedViewTests : IDisposable
     }
 
     [Fact]
+    public void MaterializedViewDefinitionCodec_V2RoundTripsAndReadsLegacyV1()
+    {
+        string path = Path.Combine(_root, "catalog", MaterializedViewDefinitionCodec.FileName);
+        var query = Assert.IsType<SelectStatement>(SqlParser.Parse("SELECT 1 AS value"));
+        var definition = MaterializedViewDefinition.Create(
+            "v2_snapshot",
+            "SELECT 1 AS value",
+            query,
+            ["renamed_value"],
+            MaterializedViewCreateDataMode.WithNoData,
+            DateTime.UtcNow.Ticks);
+        MaterializedViewDefinitionCodec.Save(path, [definition]);
+
+        byte[] v2 = File.ReadAllBytes(path);
+        Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(v2.AsSpan(8, 4)));
+        var loaded = MaterializedViewDefinitionCodec.Load(path).Single();
+        Assert.Equal(["renamed_value"], loaded.ColumnNames);
+        Assert.Equal(MaterializedViewCreateDataMode.WithNoData, loaded.CreateDataMode);
+
+        File.WriteAllBytes(path, BuildLegacyMaterializedViewCatalog());
+        var legacy = MaterializedViewDefinitionCodec.Load(path).Single();
+        Assert.Empty(legacy.ColumnNames);
+        Assert.Equal(MaterializedViewCreateDataMode.LegacyDeferred, legacy.CreateDataMode);
+    }
+
+    [Fact]
     public void MaterializedViewDefinitionCodec_CorruptedPayload_ThrowsInvalidDataException()
     {
         string path = Path.Combine(_root, "catalog", MaterializedViewDefinitionCodec.FileName);
@@ -572,6 +718,71 @@ public sealed class SqlExecutorMaterializedViewTests : IDisposable
 
     private static SelectExecutionResult Result(long value)
         => new(["value"], [new object?[] { value }]);
+
+    private static byte[] BuildLegacyMaterializedViewCatalog()
+    {
+        byte[] payload;
+        using (var stream = new MemoryStream())
+        {
+            WriteGuid(stream, Guid.NewGuid());
+            WriteString(stream, "legacy_snapshot");
+            WriteString(stream, "SELECT 1 AS value");
+            WriteInt32(stream, 0);
+            WriteInt64(stream, 1);
+            WriteInt64(stream, DateTime.UtcNow.Ticks);
+            stream.WriteByte((byte)MaterializedViewRefreshStatus.Uninitialized);
+            WriteInt64(stream, 0);
+            WriteInt64(stream, 0);
+            WriteInt64(stream, 0);
+            WriteInt64(stream, 0);
+            WriteInt32(stream, -1);
+            payload = stream.ToArray();
+        }
+
+        byte[] header = new byte[32];
+        "SDBMVC01"u8.CopyTo(header);
+        BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8, 4), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12, 4), 32);
+        BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16, 4), 1);
+
+        byte[] footer = new byte[16];
+        BinaryPrimitives.WriteUInt32LittleEndian(footer.AsSpan(0, 4), Crc32.HashToUInt32(payload));
+        "SDBMVC01"u8.CopyTo(footer.AsSpan(4));
+
+        using var result = new MemoryStream();
+        result.Write(header);
+        result.Write(payload);
+        result.Write(footer);
+        return result.ToArray();
+    }
+
+    private static void WriteGuid(Stream stream, Guid value)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        value.TryWriteBytes(bytes);
+        stream.Write(bytes);
+    }
+
+    private static void WriteString(Stream stream, string value)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        WriteInt32(stream, bytes.Length);
+        stream.Write(bytes);
+    }
+
+    private static void WriteInt32(Stream stream, int value)
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
+        stream.Write(bytes);
+    }
+
+    private static void WriteInt64(Stream stream, long value)
+    {
+        Span<byte> bytes = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(bytes, value);
+        stream.Write(bytes);
+    }
 
     private static int HeaderOffset(byte[] bytes)
     {

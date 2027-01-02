@@ -151,7 +151,7 @@ public sealed class MaterializedViewManager
         string generationPath = GetGenerationPath(started.StorageId, generation);
         try
         {
-            SelectExecutionResult result = materialize();
+            SelectExecutionResult result = started.ApplyColumnNames(materialize());
             MaterializedViewSnapshotCodec.Save(generationPath, result);
             long completedAt = DateTime.UtcNow.Ticks;
             lock (_schemaSync)

@@ -311,11 +311,16 @@ public sealed class SqlDdlTransactionWorkspaceTests : IDisposable
                 Execute("CREATE VIEW item_view AS SELECT id,name FROM items");
                 Assert.NotNull(transaction.DdlWorkspace);
                 Assert.NotNull(transaction.DdlWorkspace!.Database.Views.Catalog.TryGet("item_view"));
-                Execute("CREATE MATERIALIZED VIEW item_snapshot AS SELECT id,name FROM items");
+                Execute("CREATE MATERIALIZED VIEW item_snapshot (item_id,item_name) AS SELECT id,name FROM items WITH DATA");
                 Execute("COMMIT");
 
                 Assert.NotNull(database.Views.Catalog.TryGet("item_view"));
                 Assert.NotNull(database.MaterializedViews.Catalog.TryGet("item_snapshot"));
+                var stagedSnapshot = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(
+                    database,
+                    "SELECT * FROM item_snapshot"));
+                Assert.Equal(["item_id", "item_name"], stagedSnapshot.Columns);
+                Assert.Single(stagedSnapshot.Rows);
             }
             finally
             {
@@ -332,6 +337,9 @@ public sealed class SqlDdlTransactionWorkspaceTests : IDisposable
         Assert.NotNull(reopened.MaterializedViews.Catalog.TryGet("item_snapshot"));
         var result = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(reopened, "SELECT name FROM item_view"));
         Assert.Equal(new object?[] { "one" }, result.Rows.Single());
+        var snapshot = Assert.IsType<SelectExecutionResult>(SqlExecutor.Execute(reopened, "SELECT * FROM item_snapshot"));
+        Assert.Equal(["item_id", "item_name"], snapshot.Columns);
+        Assert.Equal(new object?[] { 1L, "one" }, snapshot.Rows.Single());
     }
 
     /// <summary>视图 workspace 中的后续 DDL 失败时，表、视图和物化视图都不泄漏到持久目录。</summary>

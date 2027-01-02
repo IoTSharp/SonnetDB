@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Hashing;
 using System.Text;
 using SonnetDB.Sql;
+using SonnetDB.Sql.Ast;
 
 namespace SonnetDB.Views;
 
@@ -13,7 +14,8 @@ public static class MaterializedViewDefinitionCodec
     /// <summary>物化视图目录文件名。</summary>
     public const string FileName = "materialized-views.sdbmv";
 
-    private const int FormatVersion = 1;
+    private const int FormatVersion = 2;
+    private const int MinimumReadableFormatVersion = 1;
     private const int HeaderSize = 32;
     private const int FooterSize = 16;
     private const int MaxDefinitionCount = 100_000;
@@ -21,6 +23,7 @@ public static class MaterializedViewDefinitionCodec
     private const int MaxDefinitionBytes = 4 * 1024 * 1024;
     private const int MaxErrorBytes = 1024 * 1024;
     private const int MaxDependencyCount = 100_000;
+    private const int MaxColumnCount = 100_000;
     private static readonly byte[] Magic = "SDBMVC01"u8.ToArray();
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -80,7 +83,7 @@ public static class MaterializedViewDefinitionCodec
         if (!header[..Magic.Length].SequenceEqual(Magic))
             throw new InvalidDataException("MaterializedViewCatalog: invalid header magic.");
         int version = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(8, 4));
-        if (version != FormatVersion)
+        if (version < MinimumReadableFormatVersion || version > FormatVersion)
             throw new InvalidDataException($"MaterializedViewCatalog: unsupported format version {version}.");
         int headerSize = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(12, 4));
         if (headerSize != HeaderSize)
@@ -119,6 +122,28 @@ public static class MaterializedViewDefinitionCodec
             long lastRefreshAt = ReadInt64(source, crc, $"definition {index} last refresh");
             long lastSuccessfulRefreshAt = ReadInt64(source, crc, $"definition {index} last successful refresh");
             string? lastError = ReadString(source, crc, MaxErrorBytes, $"definition {index} last error", nullable: true);
+            IReadOnlyList<string> columnNames = Array.Empty<string>();
+            MaterializedViewCreateDataMode createDataMode = MaterializedViewCreateDataMode.LegacyDeferred;
+            if (version >= 2)
+            {
+                int columnCount = ReadInt32(source, crc, $"definition {index} column count");
+                if (columnCount is < 0 or > MaxColumnCount)
+                    throw new InvalidDataException($"MaterializedViewCatalog: invalid column count {columnCount}.");
+                var persistedColumnNames = new string[columnCount];
+                for (int columnIndex = 0; columnIndex < columnCount; columnIndex++)
+                {
+                    persistedColumnNames[columnIndex] = ReadString(
+                        source,
+                        crc,
+                        MaxNameBytes,
+                        $"definition {index} column {columnIndex}")!;
+                }
+                byte createDataModeValue = ReadByte(source, crc, $"definition {index} create data mode");
+                createDataMode = (MaterializedViewCreateDataMode)createDataModeValue;
+                if (!Enum.IsDefined(createDataMode))
+                    throw new InvalidDataException($"MaterializedViewCatalog: unknown create data mode {createDataModeValue}.");
+                columnNames = persistedColumnNames;
+            }
 
             if (!names.Add(name))
                 throw new InvalidDataException($"MaterializedViewCatalog: duplicate name '{name}'.");
@@ -138,7 +163,9 @@ public static class MaterializedViewDefinitionCodec
                     rowCount,
                     lastRefreshAt,
                     lastSuccessfulRefreshAt,
-                    lastError));
+                    lastError,
+                    columnNames,
+                    createDataMode));
             }
             catch (Exception exception) when (exception is ArgumentException or SqlParseException or InvalidDataException)
             {
@@ -174,6 +201,8 @@ public static class MaterializedViewDefinitionCodec
         var crc = new Crc32();
         foreach (var definition in definitions.OrderBy(static item => item.Name, StringComparer.Ordinal))
         {
+            if (definition.ColumnNames.Count > MaxColumnCount)
+                throw new InvalidDataException($"物化视图列数量超过上限 {MaxColumnCount}。");
             WriteGuid(destination, crc, definition.StorageId);
             WriteString(destination, crc, definition.Name, MaxNameBytes, nullable: false);
             WriteString(destination, crc, definition.DefinitionSql, MaxDefinitionBytes, nullable: false);
@@ -188,6 +217,10 @@ public static class MaterializedViewDefinitionCodec
             WriteInt64(destination, crc, definition.LastRefreshAtUtcTicks);
             WriteInt64(destination, crc, definition.LastSuccessfulRefreshAtUtcTicks);
             WriteString(destination, crc, definition.LastError, MaxErrorBytes, nullable: true);
+            WriteInt32(destination, crc, definition.ColumnNames.Count);
+            foreach (string columnName in definition.ColumnNames)
+                WriteString(destination, crc, columnName, MaxNameBytes, nullable: false);
+            WriteByte(destination, crc, (byte)definition.CreateDataMode);
         }
 
         Span<byte> footer = stackalloc byte[FooterSize];

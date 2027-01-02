@@ -1097,18 +1097,67 @@ public sealed class SqlParser
         Advance(); // VIEW 保持为非保留标识符。
         bool ifNotExists = ParseOptionalIfNotExists();
         string name = ExpectIdentifierName(out bool nameIsQuoted);
+        var columnNames = new List<string>();
+        if (Current.Kind == TokenKind.LeftParen)
+        {
+            Advance();
+            if (Current.Kind == TokenKind.RightParen)
+                throw Error("CREATE MATERIALIZED VIEW 输出列名列表不能为空");
+
+            var seenColumnNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (true)
+            {
+                string columnName = ExpectIdentifierName();
+                if (!seenColumnNames.Add(columnName))
+                    throw Error($"CREATE MATERIALIZED VIEW 输出列名 '{columnName}' 重复");
+                columnNames.Add(columnName);
+                if (Current.Kind != TokenKind.Comma)
+                    break;
+                Advance();
+                if (Current.Kind == TokenKind.RightParen)
+                    throw Error("CREATE MATERIALIZED VIEW 输出列名列表不能以逗号结尾");
+            }
+            Expect(TokenKind.RightParen);
+        }
+
         Expect(TokenKind.KeywordAs);
-        if (Current.Kind != TokenKind.KeywordSelect)
+        if (Current.Kind != TokenKind.KeywordSelect && Current.Kind != TokenKind.KeywordWith)
             throw Error("CREATE MATERIALIZED VIEW ... AS 后面期望 SELECT");
 
         int definitionStart = Current.Position;
         int definitionTokenStart = _index;
-        var query = ParseSelect();
+        SelectStatement query = Current.Kind == TokenKind.KeywordWith
+            ? ParseWithSelect()
+            : ParseSelect();
         int definitionEnd = Current.Position;
         string definitionSql = _source is null
             ? FormatTokenRange(definitionTokenStart, _index)
             : _source[definitionStart..definitionEnd].Trim();
-        return new CreateMaterializedViewStatement(name, query, definitionSql, ifNotExists) { NameIsQuoted = nameIsQuoted };
+
+        MaterializedViewCreateDataMode createDataMode = MaterializedViewCreateDataMode.LegacyDeferred;
+        if (Current.Kind == TokenKind.KeywordWith)
+        {
+            Advance();
+            bool noData = false;
+            if (IsIdentifier("no"))
+            {
+                noData = true;
+                Advance();
+            }
+            if (!IsIdentifier("data"))
+                throw Error("CREATE MATERIALIZED VIEW WITH 后面期望 DATA 或 NO DATA");
+            Advance();
+            createDataMode = noData
+                ? MaterializedViewCreateDataMode.WithNoData
+                : MaterializedViewCreateDataMode.WithData;
+        }
+
+        return new CreateMaterializedViewStatement(name, query, definitionSql, ifNotExists)
+        {
+            NameIsQuoted = nameIsQuoted,
+            ColumnNames = columnNames,
+            CreateDataMode = createDataMode,
+        };
     }
 
     private RefreshMaterializedViewStatement ParseRefreshMaterializedView()
