@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 2,
+  "label": "parity",
+  "message": "0%",
+  "color": "red",
+  "profile": "full",
+  "requiredReferenceBackends": [
+    "postgres",
+    "redis",
+    "minio",
+    "nats",
+    "influxdb",
+    "victoriametrics",
+    "meilisearch",
+    "qdrant",
+    "clickhouse",
+    "mongodb"
+  ],
+  "status": "failing",
+  "passRate": 0,
+  "totalScenarios": 0,
+  "passedScenarios": 0,
+  "skippedScenarios": 0,
+  "failedScenarios": 0,
+  "warningOnlyScenarios": 0,
+  "generatedAtUtc": "2027-01-02T08:53:44.5604560Z",
+  "repository": "IoTSharp/SonnetDB",
+  "runId": "53274635883",
+  "runNumber": "234",
+  "commitSha": "cbec21f8493688af923639c195859ad9979a8dd1",
+  "badgeUrl": "https://img.shields.io/badge/parity-0%25-red",
+  "suites": [],
+  "gateFailures": [
+    {
+      "gate": "infrastructure",
+      "suite": "postgres",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'postgres'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "redis",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'redis'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "minio",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'minio'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "nats",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'nats'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "influxdb",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'influxdb'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "victoriametrics",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'victoriametrics'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "meilisearch",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'meilisearch'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "qdrant",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'qdrant'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "clickhouse",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'clickhouse'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "mongodb",
+      "scenario": "reference-execution",
+      "reason": "Profile 'full' requires at least one successful scenario on reference 'mongodb'.",
+      "gap_reason": "required_reference_not_executed"
+    },
+    {
+      "gate": "infrastructure",
+      "suite": "dotnet-build",
+      "scenario": "parity-projects",
+      "reason": "dotnet build exited with code 1",
+      "gap_reason": "build_failed"
+    }
+  ],
+  "performanceWarnings": []
+}
